@@ -1,0 +1,231 @@
+import AVFoundation
+import AppKit
+import ApplicationServices
+import Foundation
+import IOKit.hidsystem
+import Observation
+
+/// Murmur needs three *separate* macOS permissions. They are granted independently, they fail
+/// differently, and two of them cannot be re-checked reliably without a relaunch. This type is
+/// the single place that knows the difference (PRD §6).
+///
+/// Background for anyone new to macOS: all three live in a system database called **TCC**
+/// (Transparency, Consent and Control). TCC keys its decisions off the app's *bundle
+/// identifier plus its code signature*. That has two consequences that bite during development:
+///
+///  1. Re-signing the app with a different identity looks like a brand-new app to TCC, so all
+///     grants vanish. Murmur always signs ad-hoc with a fixed bundle ID to keep this stable.
+///  2. Once macOS has cached a "yes" for a running process, revoking it in System Settings
+///     often doesn't take effect until relaunch — and vice versa.
+@MainActor
+@Observable
+public final class PermissionsManager {
+
+    public enum Status: Equatable, Sendable {
+        /// Never asked. We can still show the system prompt.
+        case notDetermined
+        case granted
+        /// The user said no, or the grant was revoked. Only System Settings can fix it now.
+        case denied
+
+        public var isGranted: Bool { self == .granted }
+    }
+
+    public enum Permission: String, CaseIterable, Identifiable, Sendable {
+        case microphone
+        case accessibility
+        case inputMonitoring
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .microphone: return "Microphone"
+            case .accessibility: return "Accessibility"
+            case .inputMonitoring: return "Input Monitoring"
+            }
+        }
+
+        public var why: String {
+            switch self {
+            case .microphone:
+                return "To hear you while you hold the dictation key. Audio is transcribed on this Mac and never uploaded."
+            case .accessibility:
+                return "To type the transcribed text into whichever app you're using, and to avoid pasting into password fields."
+            case .inputMonitoring:
+                return "To notice your dictation key even when Murmur isn't the app in front."
+            }
+        }
+
+        /// Deep link into the exact System Settings pane. These URLs are stable across
+        /// macOS 13–26 even though the Settings app was rewritten in between.
+        public var settingsURL: URL? {
+            switch self {
+            case .microphone:
+                return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            case .accessibility:
+                return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            case .inputMonitoring:
+                return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+            }
+        }
+
+        /// Whether granting this permission needs the app relaunched before it takes effect.
+        ///
+        /// Accessibility and Input Monitoring are both checked by the kernel when the event tap
+        /// is *created*; flipping the switch afterwards does not retroactively bless a live
+        /// process. Murmur tries to re-create the tap in place first and only then offers to
+        /// relaunch, but we tell the user up front so a failure isn't mysterious.
+        public var mayRequireRelaunch: Bool {
+            switch self {
+            case .microphone: return false
+            case .accessibility, .inputMonitoring: return true
+            }
+        }
+    }
+
+    public private(set) var microphone: Status = .notDetermined
+    public private(set) var accessibility: Status = .notDetermined
+    public private(set) var inputMonitoring: Status = .notDetermined
+
+    /// Set once we observe a permission flip from denied → granted while running, meaning the
+    /// event tap probably needs to be rebuilt or the app relaunched.
+    public private(set) var needsRelaunch = false
+
+    private var pollTimer: Timer?
+    private var lastAccessibility: Status = .notDetermined
+    private var lastInputMonitoring: Status = .notDetermined
+
+    public init() {
+        refresh()
+        lastAccessibility = accessibility
+        lastInputMonitoring = inputMonitoring
+    }
+
+    // MARK: - Reading state
+
+    public func status(for permission: Permission) -> Status {
+        switch permission {
+        case .microphone: return microphone
+        case .accessibility: return accessibility
+        case .inputMonitoring: return inputMonitoring
+        }
+    }
+
+    public var allGranted: Bool {
+        microphone.isGranted && accessibility.isGranted && inputMonitoring.isGranted
+    }
+
+    public var missing: [Permission] {
+        Permission.allCases.filter { !status(for: $0).isGranted }
+    }
+
+    /// Re-read all three from the system. Cheap; safe to call often.
+    public func refresh() {
+        microphone = Self.microphoneStatus()
+        accessibility = AXIsProcessTrusted() ? .granted : .denied
+        inputMonitoring = Self.inputMonitoringStatus()
+
+        // A grant that appears while we're running means our event tap was created without it.
+        if lastAccessibility != .granted && accessibility == .granted { needsRelaunch = true }
+        if lastInputMonitoring != .granted && inputMonitoring == .granted { needsRelaunch = true }
+        lastAccessibility = accessibility
+        lastInputMonitoring = inputMonitoring
+    }
+
+    private static func microphoneStatus() -> Status {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return .granted
+        case .notDetermined: return .notDetermined
+        case .denied, .restricted: return .denied
+        @unknown default: return .denied
+        }
+    }
+
+    private static func inputMonitoringStatus() -> Status {
+        switch IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) {
+        case kIOHIDAccessTypeGranted: return .granted
+        case kIOHIDAccessTypeDenied: return .denied
+        default: return .notDetermined
+        }
+    }
+
+    // MARK: - Requesting
+
+    /// Ask for a permission. Returns the status *after* the attempt.
+    ///
+    /// Only Microphone has a real in-app prompt with a callback. Accessibility shows a system
+    /// alert that links to Settings but never calls us back; Input Monitoring shows a similar
+    /// one-shot alert. For those two the honest flow is: fire the prompt, then poll.
+    @discardableResult
+    public func request(_ permission: Permission) async -> Status {
+        switch permission {
+        case .microphone:
+            if microphone == .notDetermined {
+                _ = await AVCaptureDevice.requestAccess(for: .audio)
+            } else if microphone == .denied {
+                openSettings(for: .microphone)
+            }
+
+        case .accessibility:
+            if accessibility != .granted {
+                // Passing the prompt option shows the "Murmur would like to control this
+                // computer" alert. If the user already denied once, macOS silently does
+                // nothing — so we also open the pane.
+                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(options)
+                openSettings(for: .accessibility)
+            }
+
+        case .inputMonitoring:
+            if inputMonitoring != .granted {
+                let granted = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+                if !granted { openSettings(for: .inputMonitoring) }
+            }
+        }
+
+        refresh()
+        murmurLog(.info, Log.permissions, "permissions",
+                  "requested \(permission.rawValue) -> \(status(for: permission))")
+        return status(for: permission)
+    }
+
+    public func openSettings(for permission: Permission) {
+        guard let url = permission.settingsURL else { return }
+        murmurLog(.info, Log.permissions, "permissions", "opening settings pane for \(permission.rawValue)")
+        NSWorkspace.shared.open(url)
+    }
+
+    // MARK: - Polling
+
+    /// Watch for changes while a permissions UI is on screen, so the user can flip a switch in
+    /// System Settings and see Murmur notice without clicking "Recheck".
+    public func startPolling(interval: TimeInterval = 1.0) {
+        stopPolling()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    public func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    // MARK: - Relaunch
+
+    /// Relaunch the app in place. Used after Accessibility / Input Monitoring are granted,
+    /// because a live process keeps the access level it had when its event tap was created.
+    public func relaunch() {
+        let url = Bundle.main.bundleURL
+        murmurLog(.info, Log.permissions, "permissions", "relaunching \(url.path)")
+
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in
+            Task { @MainActor in
+                NSApplication.shared.terminate(nil)
+            }
+        }
+    }
+}

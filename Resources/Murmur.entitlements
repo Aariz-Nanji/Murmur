@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The App Sandbox MUST stay off. A sandboxed process cannot create the CGEventTap that
+	     reads the hotkey globally, and cannot synthesise the Cmd-V that inserts text into
+	     another app. This is exactly why Mac App Store distribution is a non-goal (PRD §6). -->
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+
+	<!-- Hardened Runtime is enabled at signing time (codesign --options runtime). Under the
+	     Hardened Runtime, microphone access requires this entitlement even when unsandboxed. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+</dict>
+</plist>

@@ -1,0 +1,357 @@
+import AppKit
+import Foundation
+import Observation
+import OSLog
+
+/// The single source of truth for "what is Murmur doing right now", and the orchestrator that
+/// walks one dictation from key-down to inserted text (PRD §4.3).
+///
+/// Everything here is `@MainActor`. Audio arrives on a real-time thread and transcription runs
+/// on an actor, but the *state* lives in one place on the main actor so the menu bar, the HUD
+/// and the settings window can never disagree about it (§7.3).
+@MainActor
+@Observable
+public final class DictationEngine {
+
+    public enum State: Equatable, Sendable {
+        case idle
+        /// Capturing audio. `isToggle` distinguishes hands-free mode for the HUD.
+        case recording(isToggle: Bool)
+        case transcribing
+        case inserting
+        /// Nothing intelligible was said (FR-3).
+        case empty
+        case error(String)
+
+        public var isRecording: Bool {
+            if case .recording = self { return true }
+            return false
+        }
+
+        public var isBusy: Bool {
+            switch self {
+            case .recording, .transcribing, .inserting: return true
+            case .idle, .empty, .error: return false
+            }
+        }
+    }
+
+    public private(set) var state: State = .idle {
+        didSet {
+            guard state != oldValue else { return }
+            hud.update(for: state, level: recorder.level, elapsed: elapsedRecordingTime)
+        }
+    }
+
+    /// Result of the most recent dictation, for the menu and diagnostics.
+    public private(set) var lastResult: TranscriptionResult?
+    /// Samples from the most recent recording, kept so the debug menu can write a WAV (M3).
+    public private(set) var lastSamples: [Float] = []
+    /// End-to-end milliseconds from key release to text inserted, for the §7.2 budget.
+    public private(set) var lastLatencyMilliseconds: Double?
+
+    public let recorder: AudioRecorder
+    public let models: ModelManager
+    public let hotkeys: HotkeyManager
+    public let permissions: PermissionsManager
+
+    private let settings: Settings
+    private let hud: RecordingHUDController
+    private var clipboardInjector = ClipboardInjector()
+    private var accessibilityInjector = AccessibilityInjector()
+
+    /// Captured at key-down so we know where the user *started* talking (FR-4).
+    private var target: InjectionTarget?
+    private var recordingStartedAt: Date?
+    private var releasedAt: Date?
+    private var isToggleSession = false
+    private var transcriptionTask: Task<Void, Never>?
+
+    public init(
+        settings: Settings = .shared,
+        permissions: PermissionsManager? = nil,
+        models: ModelManager? = nil,
+        hud: RecordingHUDController? = nil
+    ) {
+        self.settings = settings
+        self.permissions = permissions ?? PermissionsManager()
+        self.models = models ?? ModelManager(engine: settings.engine)
+        self.hud = hud ?? RecordingHUDController()
+        self.recorder = AudioRecorder()
+        self.hotkeys = HotkeyManager(
+            configuration: settings.hotkey,
+            stateMachineConfiguration: settings.hotkeyStateMachineConfiguration
+        )
+
+        recorder.maxDuration = settings.maxRecordingDuration
+        clipboardInjector.restoreDelay = settings.pasteboardRestoreDelay
+        clipboardInjector.requireSameTarget = settings.requireSameTarget
+
+        recorder.onLevel = { [weak self] level in
+            guard let self, self.state.isRecording else { return }
+            self.hud.update(for: self.state, level: level, elapsed: self.elapsedRecordingTime)
+        }
+    }
+
+    // MARK: - Lifecycle
+
+    /// Called once at launch: start the event tap, pre-warm audio, load the model.
+    public func start() {
+        AppPaths.ensureDirectories()
+        permissions.refresh()
+
+        recorder.prewarm()
+        models.load()
+        startHotkeys()
+
+        murmurLog(.info, Log.engine, "engine", "engine started; hotkey \(settings.hotkey.displayName)")
+    }
+
+    /// (Re)create the event tap. Called at launch, after permissions change, and when the user
+    /// picks a different hotkey.
+    @discardableResult
+    public func startHotkeys() -> HotkeyManager.TapState {
+        hotkeys.configuration = settings.hotkey
+        return hotkeys.start { [weak self] action in
+            self?.handle(action)
+        }
+    }
+
+    public func applySettings() {
+        recorder.maxDuration = settings.maxRecordingDuration
+        clipboardInjector.restoreDelay = settings.pasteboardRestoreDelay
+        clipboardInjector.requireSameTarget = settings.requireSameTarget
+        if hotkeys.configuration != settings.hotkey {
+            startHotkeys()
+        }
+        if models.engine != settings.engine {
+            models.use(settings.engine)
+        }
+    }
+
+    public func shutdown() {
+        transcriptionTask?.cancel()
+        hotkeys.stop()
+        recorder.cancel()
+        hud.dismiss()
+    }
+
+    // MARK: - Menu-driven control
+
+    /// Backing for the "Start / Stop Dictation" menu item (FR-6).
+    public func toggleFromMenu() {
+        if state.isRecording {
+            stopAndTranscribe()
+        } else {
+            beginRecording(isToggle: true)
+        }
+    }
+
+    public func cancel() {
+        guard state.isBusy else { return }
+        transcriptionTask?.cancel()
+        recorder.cancel()
+        hotkeys.resetState()
+        reset(to: .idle)
+        murmurLog(.info, Log.engine, "engine", "dictation cancelled")
+    }
+
+    // MARK: - Hotkey actions
+
+    private func handle(_ action: HotkeyStateMachine.Action) {
+        switch action {
+        case .none:
+            break
+        case .startRecording:
+            guard settings.holdEnabled || settings.toggleEnabled else { return }
+            beginRecording(isToggle: false)
+        case .enterToggle:
+            guard settings.toggleEnabled else { return }
+            isToggleSession = true
+            state = .recording(isToggle: true)
+            murmurLog(.info, Log.engine, "engine", "entered toggle mode")
+        case .stopAndTranscribe:
+            if !settings.holdEnabled && !isToggleSession {
+                discardRecording(reason: "hold-to-talk is disabled")
+                return
+            }
+            stopAndTranscribe()
+        case .discard:
+            discardRecording(reason: "too short or cancelled")
+        }
+    }
+
+    // MARK: - Recording
+
+    private func beginRecording(isToggle: Bool) {
+        guard !state.isBusy else { return }
+
+        // Capture the target *now*, while the user is still looking at the app they mean.
+        target = InjectionTarget.current()
+        isToggleSession = isToggle
+
+        guard permissions.microphone.isGranted else {
+            showError("Murmur needs microphone access. Open Permissions from the menu bar to grant it.")
+            return
+        }
+
+        do {
+            try recorder.start()
+            recordingStartedAt = Date()
+            state = .recording(isToggle: isToggle)
+            playSound(.start)
+            murmurLog(.info, Log.engine, "engine",
+                      "recording started for \(target?.displayName ?? "unknown app")")
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            showError(message)
+        }
+    }
+
+    private func discardRecording(reason: String) {
+        guard state.isRecording else { return }
+        recorder.cancel()
+        reset(to: .idle)
+        murmurLog(.debug, Log.engine, "engine", "discarded recording: \(reason)")
+    }
+
+    private func stopAndTranscribe() {
+        guard state.isRecording else { return }
+
+        releasedAt = Date()
+        let samples = recorder.stop()
+        lastSamples = samples
+        playSound(.stop)
+
+        let duration = Double(samples.count) / AudioRecorder.targetSampleRate
+        guard duration >= settings.minRecordingDuration else {
+            murmurLog(.info, Log.engine, "engine",
+                      String(format: "ignored %.2f s recording (minimum is %.2f s)", duration, settings.minRecordingDuration))
+            reset(to: .idle)
+            return
+        }
+
+        guard let transcriber = models.transcriber else {
+            showError(models.state.isBusy ? "The speech model is still loading." : "The speech model isn't loaded.")
+            return
+        }
+
+        state = .transcribing
+        let capturedTarget = target
+        let releaseTime = releasedAt ?? Date()
+
+        transcriptionTask = Task { [weak self] in
+            await self?.runTranscription(
+                samples: samples,
+                transcriber: transcriber,
+                target: capturedTarget,
+                releasedAt: releaseTime
+            )
+        }
+    }
+
+    private func runTranscription(
+        samples: [Float],
+        transcriber: any Transcriber,
+        target: InjectionTarget?,
+        releasedAt: Date
+    ) async {
+        let signpostID = Log.signposter.makeSignpostID()
+        let interval = Log.signposter.beginInterval("dictation", id: signpostID)
+        defer { Log.signposter.endInterval("dictation", interval) }
+
+        do {
+            let result = try await transcriber.transcribe(samples)
+            guard !Task.isCancelled else { return }
+
+            guard let cleaned = TextPostProcessor.process(result.text) else {
+                murmurLog(.info, Log.engine, "engine", "transcript was empty after post-processing")
+                state = .empty
+                scheduleReset(after: 1.6)
+                return
+            }
+
+            lastResult = TranscriptionResult(
+                text: cleaned,
+                duration: result.duration,
+                processingTime: result.processingTime,
+                engine: result.engine,
+                confidence: result.confidence
+            )
+
+            state = .inserting
+            try await injector().insert(cleaned, target: target)
+
+            let latency = Date().timeIntervalSince(releasedAt) * 1000
+            lastLatencyMilliseconds = latency
+            murmurLog(.info, Log.engine, "engine", String(
+                format: "dictation complete: %.1f s audio, %.0f ms inference, %.0f ms end-to-end, %d characters",
+                result.duration, result.processingTime * 1000, latency, cleaned.count
+            ))
+            if latency > 1000 {
+                murmurLog(.error, Log.engine, "engine",
+                          String(format: "latency budget exceeded: %.0f ms (target 800 ms)", latency))
+            }
+
+            reset(to: .idle)
+        } catch is CancellationError {
+            reset(to: .idle)
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            showError(message)
+        }
+    }
+
+    private func injector() -> any TextInjector {
+        switch settings.insertionStrategy {
+        case .clipboard: return clipboardInjector
+        case .accessibility: return accessibilityInjector
+        }
+    }
+
+    // MARK: - State helpers
+
+    private var elapsedRecordingTime: TimeInterval {
+        guard let recordingStartedAt else { return 0 }
+        return Date().timeIntervalSince(recordingStartedAt)
+    }
+
+    private func showError(_ message: String) {
+        murmurLog(.error, Log.engine, "engine", message)
+        state = .error(message)
+        scheduleReset(after: 2.5)
+    }
+
+    private func scheduleReset(after seconds: TimeInterval) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard let self else { return }
+            switch self.state {
+            case .error, .empty: self.reset(to: .idle)
+            default: break
+            }
+        }
+    }
+
+    private func reset(to newState: State) {
+        state = newState
+        target = nil
+        recordingStartedAt = nil
+        isToggleSession = false
+        if newState == .idle { hud.dismiss() }
+    }
+
+    // MARK: - Sounds
+
+    private enum Chime {
+        case start, stop
+    }
+
+    private func playSound(_ chime: Chime) {
+        guard settings.playSounds else { return }
+        // System sounds rather than bundled assets: no resources to ship, and they already
+        // match whatever the user's system volume and output device are doing.
+        let name = chime == .start ? "Tink" : "Pop"
+        NSSound(named: name)?.play()
+    }
+}

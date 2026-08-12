@@ -1,0 +1,337 @@
+import AppKit
+import SwiftUI
+
+/// First-run setup (§3.4, M1).
+///
+/// The goal is that a user never has to go hunting in System Settings on their own: every step
+/// shows its real current status, a button that opens the exact pane, and a re-check. Where a
+/// relaunch is genuinely required — which is normal for Accessibility and Input Monitoring —
+/// it says so and offers to do it.
+struct OnboardingView: View {
+    @Bindable var state: AppState
+
+    @State private var step: Step = .welcome
+    @State private var testFieldText = ""
+    @State private var sawKeyDown = false
+    @State private var sawKeyUp = false
+
+    enum Step: Int, CaseIterable {
+        case welcome, microphone, accessibility, inputMonitoring, model, tryIt
+
+        var title: String {
+            switch self {
+            case .welcome: return "Welcome to Murmur"
+            case .microphone: return "Microphone"
+            case .accessibility: return "Accessibility"
+            case .inputMonitoring: return "Input Monitoring"
+            case .model: return "Speech model"
+            case .tryIt: return "Try it"
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollView {
+                content
+                    .padding(24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider()
+            footer
+        }
+        .onAppear {
+            state.engine.permissions.startPolling()
+        }
+        .onDisappear {
+            state.engine.permissions.stopPolling()
+            state.engine.hotkeys.isCapturingForTest = false
+        }
+    }
+
+    // MARK: - Chrome
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "waveform")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(step.title).font(.headline)
+                Text("Step \(step.rawValue + 1) of \(Step.allCases.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            ProgressView(value: Double(step.rawValue), total: Double(Step.allCases.count - 1))
+                .frame(width: 120)
+        }
+        .padding(20)
+    }
+
+    private var footer: some View {
+        HStack {
+            if step != .welcome {
+                Button("Back") { move(-1) }
+            }
+            Spacer()
+            if step == .tryIt {
+                Button("Done") {
+                    state.settings.hasCompletedOnboarding = true
+                    OnboardingPresenter.shared.close()
+                }
+                .keyboardShortcut(.defaultAction)
+            } else {
+                Button("Continue") { move(1) }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+    }
+
+    private func move(_ delta: Int) {
+        let next = min(max(step.rawValue + delta, 0), Step.allCases.count - 1)
+        step = Step(rawValue: next) ?? .welcome
+        state.engine.hotkeys.isCapturingForTest = (step == .tryIt)
+    }
+
+    // MARK: - Steps
+
+    @ViewBuilder
+    private var content: some View {
+        switch step {
+        case .welcome: welcomeStep
+        case .microphone: permissionStep(.microphone)
+        case .accessibility: permissionStep(.accessibility)
+        case .inputMonitoring: permissionStep(.inputMonitoring)
+        case .model: modelStep
+        case .tryIt: tryItStep
+        }
+    }
+
+    private var welcomeStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Hold a key. Talk. Your words appear wherever you're typing.")
+                .font(.title3)
+
+            Text("""
+                Murmur transcribes speech entirely on this Mac. No account, no API key, and \
+                after the one-time model download it makes no network requests at all.
+
+                Setting up takes about two minutes: three macOS permissions, then a model \
+                download. macOS asks for each permission separately — Murmur will take you \
+                straight to the right settings pane each time.
+                """)
+            .foregroundStyle(.secondary)
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(PermissionsManager.Permission.allCases) { permission in
+                        HStack(spacing: 10) {
+                            statusIcon(state.engine.permissions.status(for: permission))
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(permission.title).font(.callout)
+                                Text(permission.why)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    private func permissionStep(_ permission: PermissionsManager.Permission) -> some View {
+        let status = state.engine.permissions.status(for: permission)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 10) {
+                statusIcon(status)
+                Text(statusText(status)).font(.title3)
+            }
+
+            Text(permission.why)
+                .foregroundStyle(.secondary)
+
+            if permission.mayRequireRelaunch {
+                Label(
+                    "macOS only applies this to apps when they start, so Murmur may need to relaunch afterwards.",
+                    systemImage: "info.circle"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Button(status == .notDetermined ? "Grant Access" : "Open System Settings") {
+                    Task { await state.engine.permissions.request(permission) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(status == .granted)
+
+                Button("Recheck") {
+                    state.engine.permissions.refresh()
+                    if permission == .inputMonitoring || permission == .accessibility {
+                        // Rebuilding the tap in place sometimes works without a relaunch;
+                        // try that before telling the user to restart.
+                        state.engine.startHotkeys()
+                    }
+                }
+
+                if state.engine.permissions.needsRelaunch && permission.mayRequireRelaunch {
+                    Button("Relaunch Murmur") {
+                        state.engine.permissions.relaunch()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            if permission == .inputMonitoring {
+                GroupBox("How to grant it") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("1. Click the button above — System Settings opens on the right pane.")
+                        Text("2. Find **Murmur** in the list and switch it on.")
+                        Text("3. If macOS asks you to quit and reopen Murmur, use the Relaunch button here.")
+                    }
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                }
+            }
+        }
+    }
+
+    private var modelStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            switch state.engine.models.state {
+            case .ready:
+                HStack(spacing: 10) {
+                    statusIcon(.granted)
+                    Text("Speech model ready").font(.title3)
+                }
+                Text("Using \(state.engine.models.engine.displayName), \(state.engine.models.diskUsageDescription) on disk.")
+                    .foregroundStyle(.secondary)
+
+            case .downloading(let progress):
+                Text("Downloading the speech model").font(.title3)
+                ProgressView(value: progress.fraction) {
+                    Text(progress.description).font(.caption)
+                }
+                Text("About 600 MB, once. After this Murmur never touches the network again.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+            case .loading, .warmingUp:
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(state.engine.models.state.summary)
+                }
+
+            case .failed(let message):
+                HStack(spacing: 10) {
+                    statusIcon(.denied)
+                    Text("Model download failed").font(.title3)
+                }
+                Text(message).font(.callout).foregroundStyle(.secondary)
+                Button("Try again") { state.engine.models.load() }
+                    .buttonStyle(.borderedProminent)
+
+            case .idle:
+                Text("Murmur needs a speech model before it can transcribe.").font(.title3)
+                Text("The download is about 600 MB and happens once.")
+                    .foregroundStyle(.secondary)
+                Button("Download now") { state.engine.models.load() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    private var tryItStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Hold \(state.settings.hotkey.displayName) and say something.")
+                .font(.title3)
+
+            // FR-1: prove the tap actually receives both edges before blaming the user.
+            GroupBox("Hotkey test") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 16) {
+                        checkRow("Key press received", done: sawKeyDown)
+                        checkRow("Key release received", done: sawKeyUp)
+                    }
+                    if sawKeyDown && sawKeyUp {
+                        Label("Your hotkey works.", systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                            .font(.callout)
+                    } else {
+                        Text("Nothing yet — hold and release \(state.settings.hotkey.displayName).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if sawKeyDown == false {
+                GroupBox("If nothing happens") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Something else may have claimed the key. The usual culprits are **Raycast**, **Alfred** and **Karabiner-Elements** — all three can bind bare modifiers or double-taps.")
+                        Text("Check their settings, or pick a different key in Murmur's Dictation settings. Right ⌥ is a good second choice.")
+                        Button("Open Dictation Settings") {
+                            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                        }
+                        .buttonStyle(.link)
+                    }
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Then try dictating here:").font(.callout)
+                TextEditor(text: $testFieldText)
+                    .font(.body)
+                    .frame(height: 90)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.separator))
+            }
+        }
+        .onAppear {
+            state.engine.hotkeys.isCapturingForTest = true
+            state.engine.hotkeys.testObserver = { event in
+                switch event {
+                case .keyDown: sawKeyDown = true
+                case .keyUp: sawKeyUp = true
+                default: break
+                }
+            }
+        }
+    }
+
+    // MARK: - Bits
+
+    private func checkRow(_ label: String, done: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle.dashed")
+                .foregroundStyle(done ? .green : .secondary)
+            Text(label).font(.callout)
+        }
+    }
+
+    private func statusIcon(_ status: PermissionsManager.Status) -> some View {
+        Image(systemName: status == .granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+            .foregroundStyle(status == .granted ? Color.green : (status == .denied ? .red : .orange))
+            .font(.system(size: 16))
+    }
+
+    private func statusText(_ status: PermissionsManager.Status) -> String {
+        switch status {
+        case .granted: return "Granted"
+        case .denied: return "Not granted"
+        case .notDetermined: return "Not asked yet"
+        }
+    }
+}

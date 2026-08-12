@@ -1,0 +1,12 @@
+# Build products
+.build/
+build/
+*.xcodeproj/
+DerivedData/
+
+# macOS
+.DS_Store
+
+# Xcode user state
+xcuserdata/
+*.xcuserstate
