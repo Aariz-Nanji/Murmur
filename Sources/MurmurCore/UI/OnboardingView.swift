@@ -167,7 +167,15 @@ struct OnboardingView: View {
 
             HStack {
                 Button(status == .notDetermined ? "Grant Access" : "Open System Settings") {
-                    Task { await state.engine.permissions.request(permission) }
+                    Task {
+                        let result = await state.engine.permissions.request(permission)
+                        // The audio engine deliberately doesn't touch the microphone until
+                        // it's allowed to; now that it is, warm it up so the user's first
+                        // dictation is as fast as every one after it.
+                        if permission == .microphone, result == .granted {
+                            state.engine.recorder.prewarm()
+                        }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(status == .granted)

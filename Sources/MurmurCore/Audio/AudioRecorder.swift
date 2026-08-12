@@ -69,11 +69,24 @@ public final class AudioRecorder {
     /// `prepare()` allocates the engine's internal buffers and resolves the input device
     /// without opening the microphone — importantly, it does **not** light up the orange
     /// recording indicator. The tap is only installed when the user actually holds the key.
+    ///
+    /// Guarded on permission deliberately: touching `inputNode` makes AVAudioEngine open the
+    /// audio device, which can pop the system microphone prompt. Firing that at launch — before
+    /// onboarding has explained what Murmur is — is exactly the alarming, unexplained prompt
+    /// this app should never produce. So we buffer-allocate now and defer the device work until
+    /// the user has actually said yes.
     public func prewarm() {
         guard !isRunning else { return }
         accumulator.prepare(forSeconds: maxDuration)
+
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            murmurLog(.debug, Log.audio, "audio", "skipping engine pre-warm until microphone access is granted")
+            return
+        }
+
         engine.prepare()
-        murmurLog(.debug, Log.audio, "audio", "engine pre-warmed; input format \(engine.inputNode.inputFormat(forBus: 0))")
+        murmurLog(.debug, Log.audio, "audio",
+                  "engine pre-warmed; input format \(engine.inputNode.inputFormat(forBus: 0))")
     }
 
     // MARK: - Recording

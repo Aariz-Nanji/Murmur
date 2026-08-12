@@ -27,6 +27,10 @@ public struct MurmurApp: App {
 }
 
 /// AppKit lifecycle hooks that SwiftUI's `App` protocol doesn't expose.
+///
+/// `@MainActor` because `NSApplicationDelegate` is a main-actor protocol: without it, Swift 6
+/// rejects the conformance rather than silently letting these run off the main thread.
+@MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {

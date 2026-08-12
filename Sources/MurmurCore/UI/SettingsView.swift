@@ -43,7 +43,10 @@ private struct GeneralSettingsTab: View {
             Section("Recording indicator") {
                 Picker("Position", selection: Binding(
                     get: { state.settings.hudPosition },
-                    set: { state.settings.hudPosition = $0 }
+                    set: {
+                        state.settings.hudPosition = $0
+                        state.engine.applySettings()
+                    }
                 )) {
                     ForEach(HUDPosition.allCases) { position in
                         Text(position.displayName).tag(position)
@@ -66,7 +69,7 @@ private struct DictationSettingsTab: View {
         Form {
             Section("Hotkey") {
                 Picker("Hold to dictate", selection: Binding(
-                    get: { presetSelection },
+                    get: { state.settings.hotkey },
                     set: { applyPreset($0) }
                 )) {
                     ForEach(HotkeyConfig.presets, id: \.self) { preset in
@@ -140,10 +143,6 @@ private struct DictationSettingsTab: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    private var presetSelection: HotkeyConfig {
-        HotkeyConfig.presets.contains(state.settings.hotkey) ? state.settings.hotkey : state.settings.hotkey
     }
 
     private func applyPreset(_ config: HotkeyConfig) {

@@ -49,8 +49,12 @@ public final class HotkeyManager {
 
     private var onAction: ActionHandler?
     private var stateMachine: HotkeyStateMachine
-    private var tap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
+
+    // `nonisolated(unsafe)` so `deinit` — which is never main-actor isolated — can still tear
+    // the tap down. Core Foundation types aren't `Sendable`, but these two are only ever
+    // touched from the main actor or from `deinit`, which by definition has no other referent.
+    private nonisolated(unsafe) var tap: CFMachPort?
+    private nonisolated(unsafe) var runLoopSource: CFRunLoopSource?
     private var tickTimer: Timer?
     /// Tracks whether we believe the key is currently held, so a `flagsChanged` that no longer
     /// contains our modifier is recognised as a release even if we missed an edge.

@@ -5,7 +5,7 @@ let package = Package(
     name: "Murmur",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "Murmur", targets: ["MurmurMain"])
+        .executable(name: "Murmur", targets: ["Murmur"])
     ],
     dependencies: [
         // Parakeet TDT v3 on CoreML / Neural Engine — the speech engine.
@@ -24,7 +24,7 @@ let package = Package(
         ),
         // Thin shim: just calls MurmurApp.main().
         .executableTarget(
-            name: "MurmurMain",
+            name: "Murmur",
             dependencies: ["MurmurCore"]
         ),
         .testTarget(

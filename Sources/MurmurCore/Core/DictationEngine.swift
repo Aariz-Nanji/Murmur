@@ -65,6 +65,13 @@ public final class DictationEngine {
     private var recordingStartedAt: Date?
     private var releasedAt: Date?
     private var isToggleSession = false
+
+    /// Bumped for every dictation. An async transcription only writes back to `state` if its
+    /// generation is still the current one — otherwise a slow transcription finishing after
+    /// the user has already started talking again would stomp the new recording's HUD.
+    private var generation = 0
+    /// The in-flight transcription, if any. New ones chain onto it rather than running
+    /// concurrently: two overlapping clipboard round-trips would fight over the pasteboard.
     private var transcriptionTask: Task<Void, Never>?
 
     public init(
@@ -86,6 +93,7 @@ public final class DictationEngine {
         recorder.maxDuration = settings.maxRecordingDuration
         clipboardInjector.restoreDelay = settings.pasteboardRestoreDelay
         clipboardInjector.requireSameTarget = settings.requireSameTarget
+        self.hud.position = settings.hudPosition
 
         recorder.onLevel = { [weak self] level in
             guard let self, self.state.isRecording else { return }
@@ -121,6 +129,7 @@ public final class DictationEngine {
         recorder.maxDuration = settings.maxRecordingDuration
         clipboardInjector.restoreDelay = settings.pasteboardRestoreDelay
         clipboardInjector.requireSameTarget = settings.requireSameTarget
+        hud.position = settings.hudPosition
         if hotkeys.configuration != settings.hotkey {
             startHotkeys()
         }
@@ -184,7 +193,12 @@ public final class DictationEngine {
     // MARK: - Recording
 
     private func beginRecording(isToggle: Bool) {
-        guard !state.isBusy else { return }
+        // Deliberately `isRecording` rather than `isBusy`: talking again while the previous
+        // utterance is still transcribing is normal use, and refusing it would look like the
+        // hotkey had died. The generation counter keeps the two from interfering.
+        guard !state.isRecording else { return }
+
+        generation += 1
 
         // Capture the target *now*, while the user is still looking at the app they mean.
         target = InjectionTarget.current()
@@ -239,13 +253,19 @@ public final class DictationEngine {
         state = .transcribing
         let capturedTarget = target
         let releaseTime = releasedAt ?? Date()
+        let capturedGeneration = generation
+        let previous = transcriptionTask
 
         transcriptionTask = Task { [weak self] in
+            // Serialise: overlapping clipboard round-trips would fight over the pasteboard,
+            // and the second one would snapshot the first one's transcript as the "original".
+            await previous?.value
             await self?.runTranscription(
                 samples: samples,
                 transcriber: transcriber,
                 target: capturedTarget,
-                releasedAt: releaseTime
+                releasedAt: releaseTime,
+                generation: capturedGeneration
             )
         }
     }
@@ -254,11 +274,15 @@ public final class DictationEngine {
         samples: [Float],
         transcriber: any Transcriber,
         target: InjectionTarget?,
-        releasedAt: Date
+        releasedAt: Date,
+        generation capturedGeneration: Int
     ) async {
         let signpostID = Log.signposter.makeSignpostID()
         let interval = Log.signposter.beginInterval("dictation", id: signpostID)
         defer { Log.signposter.endInterval("dictation", interval) }
+
+        /// True while this dictation is still the one the UI should be reflecting.
+        var isCurrent: Bool { capturedGeneration == generation }
 
         do {
             let result = try await transcriber.transcribe(samples)
@@ -266,8 +290,10 @@ public final class DictationEngine {
 
             guard let cleaned = TextPostProcessor.process(result.text) else {
                 murmurLog(.info, Log.engine, "engine", "transcript was empty after post-processing")
-                state = .empty
-                scheduleReset(after: 1.6)
+                if isCurrent {
+                    state = .empty
+                    scheduleReset(after: 1.6, generation: capturedGeneration)
+                }
                 return
             }
 
@@ -279,7 +305,9 @@ public final class DictationEngine {
                 confidence: result.confidence
             )
 
-            state = .inserting
+            // The text still gets inserted even if the user has started a new recording —
+            // they said it, they should get it. Only the *display* defers to the newer one.
+            if isCurrent { state = .inserting }
             try await injector().insert(cleaned, target: target)
 
             let latency = Date().timeIntervalSince(releasedAt) * 1000
@@ -293,12 +321,16 @@ public final class DictationEngine {
                           String(format: "latency budget exceeded: %.0f ms (target 800 ms)", latency))
             }
 
-            reset(to: .idle)
+            if isCurrent { reset(to: .idle) }
         } catch is CancellationError {
-            reset(to: .idle)
+            if isCurrent { reset(to: .idle) }
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            showError(message)
+            if isCurrent {
+                showError(message)
+            } else {
+                murmurLog(.error, Log.engine, "engine", "superseded dictation failed: \(message)")
+            }
         }
     }
 
@@ -319,13 +351,14 @@ public final class DictationEngine {
     private func showError(_ message: String) {
         murmurLog(.error, Log.engine, "engine", message)
         state = .error(message)
-        scheduleReset(after: 2.5)
+        scheduleReset(after: 2.5, generation: generation)
     }
 
-    private func scheduleReset(after seconds: TimeInterval) {
+    /// Clear a transient HUD state after a moment — but only if nothing newer has happened.
+    private func scheduleReset(after seconds: TimeInterval, generation capturedGeneration: Int) {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            guard let self else { return }
+            guard let self, capturedGeneration == self.generation else { return }
             switch self.state {
             case .error, .empty: self.reset(to: .idle)
             default: break
