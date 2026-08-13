@@ -9,8 +9,8 @@ import ServiceManagement
 /// a SwiftUI view, and so defaults live in exactly one place.
 @MainActor
 @Observable
-public final class Settings {
-    public static let shared = Settings()
+public final class AppSettings {
+    public static let shared = AppSettings()
 
     private let defaults: UserDefaults
 

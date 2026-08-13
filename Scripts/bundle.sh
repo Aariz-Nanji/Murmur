@@ -20,15 +20,14 @@ cd "$ROOT"
 
 APP_NAME="Murmur"
 BUNDLE_ID="com.aariznanji.murmur"
-BUILD_DIR=".build/${CONFIG}"
 APP="build/${APP_NAME}.app"
 
-echo "==> Building ${APP_NAME} (${CONFIG})"
-swift build -c "${CONFIG}" --product "${APP_NAME}"
+# build.sh picks SwiftPM or raw swiftc depending on what works, and prints the binary path.
+BINARY="$(Scripts/build.sh "${CONFIG}" | tail -1)"
+BUILD_DIR="$(dirname "${BINARY}")"
 
-BINARY="${BUILD_DIR}/${APP_NAME}"
 if [[ ! -f "${BINARY}" ]]; then
-  echo "error: expected binary at ${BINARY}" >&2
+  echo "error: expected a binary at ${BINARY}" >&2
   exit 1
 fi
 
@@ -68,6 +67,14 @@ if [[ -f "build/${APP_NAME}.icns" ]]; then
   cp "build/${APP_NAME}.icns" "${APP}/Contents/Resources/${APP_NAME}.icns"
 fi
 
+# About Resources/Murmur.entitlements — it deliberately carries no XML comments, because the
+# entitlement parser codesign hands the plist to (AMFI) rejects them outright with an unhelpful
+# "syntax error". What the two keys mean:
+#   app-sandbox = false      The sandbox forbids both the CGEventTap that reads the hotkey
+#                            globally and the synthetic Cmd-V that inserts text into other
+#                            apps. This is why the Mac App Store is a non-goal.
+#   device.audio-input       Under the Hardened Runtime (enabled below via --options runtime)
+#                            microphone access needs this even in an unsandboxed app.
 echo "==> Signing (ad-hoc, hardened runtime)"
 # --options runtime enables the Hardened Runtime, which the microphone entitlement requires.
 # --force replaces any existing signature. Deep-sign nested code first, then the bundle.

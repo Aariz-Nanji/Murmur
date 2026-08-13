@@ -16,11 +16,11 @@ help: ## Show this help
 
 .PHONY: build
 build: ## Compile the executable
-	swift build -c $(CONFIG) --product $(APP)
+	@Scripts/build.sh $(CONFIG)
 
 .PHONY: test
 test: ## Run the unit tests (pure logic; no permissions needed)
-	swift test
+	@Scripts/run-tests.sh
 
 .PHONY: icon
 icon: ## Generate the app icon (.icns)

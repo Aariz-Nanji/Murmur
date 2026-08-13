@@ -14,7 +14,13 @@ final class AudioBufferTests: XCTestCase {
     }
 
     func testRMSOfFullScaleSineIsRootHalf() {
-        let sine = (0..<16_000).map { sinf(2 * .pi * 440 * Float($0) / 16_000) }
+        // Split out rather than written inline: the one-liner version pushes the type
+        // checker into an exponential search over the numeric literals.
+        let sampleRate: Float = 16_000
+        let frequency: Float = 440
+        let sine: [Float] = (0..<16_000).map { index in
+            sinf(2 * Float.pi * frequency * Float(index) / sampleRate)
+        }
         XCTAssertEqual(AudioLevelMeter.rms(sine), 0.7071, accuracy: 0.01)
     }
 

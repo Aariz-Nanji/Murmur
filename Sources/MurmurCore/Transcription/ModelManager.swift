@@ -162,6 +162,7 @@ public final class ModelManager {
         state = isDownloaded ? .loading : .downloading(ModelLoadProgress(fraction: 0, phase: .preparing))
 
         do {
+            #if canImport(FluidAudio)
             if let parakeet = transcriber as? ParakeetTranscriber {
                 try await parakeet.prepare { [weak self] progress in
                     Task { @MainActor in
@@ -174,13 +175,18 @@ public final class ModelManager {
             } else {
                 try await transcriber.prepare()
             }
+            #else
+            try await transcriber.prepare()
+            #endif
 
             state = .warmingUp
             await transcriber.warmUp()
 
             self.transcriber = transcriber
             state = .ready
-            murmurLog(.info, Log.model, "model", "\(engine.rawValue) ready")
+            // Report what actually loaded, not what was requested — those differ whenever a
+            // fallback kicked in, and a log that hides that is worse than no log.
+            murmurLog(.info, Log.model, "model", "\(transcriber.engine.rawValue) ready")
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             state = .failed(message)
@@ -189,6 +195,7 @@ public final class ModelManager {
     }
 
     private func makeTranscriber() -> any Transcriber {
+        #if canImport(FluidAudio)
         switch engine {
         case .parakeet: return ParakeetTranscriber()
         case .stub: return StubTranscriber()
@@ -197,5 +204,14 @@ public final class ModelManager {
             murmurLog(.error, Log.model, "model", "WhisperKit is not available in this build; using Parakeet")
             return ParakeetTranscriber()
         }
+        #else
+        // Built without the ASR SDK. Everything except transcription still works, so run the
+        // test engine rather than pretending to be broken.
+        if engine != .stub {
+            murmurLog(.error, Log.model, "model",
+                      "this build has no speech engine linked; using the test engine instead")
+        }
+        return StubTranscriber()
+        #endif
     }
 }

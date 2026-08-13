@@ -55,7 +55,7 @@ public final class DictationEngine {
     public let hotkeys: HotkeyManager
     public let permissions: PermissionsManager
 
-    private let settings: Settings
+    private let settings: AppSettings
     private let hud: RecordingHUDController
     private var clipboardInjector = ClipboardInjector()
     private var accessibilityInjector = AccessibilityInjector()
@@ -75,7 +75,7 @@ public final class DictationEngine {
     private var transcriptionTask: Task<Void, Never>?
 
     public init(
-        settings: Settings = .shared,
+        settings: AppSettings = .shared,
         permissions: PermissionsManager? = nil,
         models: ModelManager? = nil,
         hud: RecordingHUDController? = nil

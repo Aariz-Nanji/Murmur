@@ -1,4 +1,6 @@
-import AVFoundation
+// AVAudioPCMBuffer predates Sendable annotation; the converter input block below is
+// invoked synchronously on the calling thread despite being typed @Sendable.
+@preconcurrency import AVFoundation
 import Accelerate
 import Foundation
 
@@ -35,7 +37,11 @@ public final class AudioRecorder {
     }
 
     /// What the ASR models expect.
-    public static let targetSampleRate: Double = 16_000
+    ///
+    /// `nonisolated` because the audio thread, the transcribers and the WAV writer all need it
+    /// and none of them are on the main actor. It's an immutable constant, so there is nothing
+    /// for isolation to protect.
+    public nonisolated static let targetSampleRate: Double = 16_000
 
     private let engine = AVAudioEngine()
     private let accumulator = SampleAccumulator(sampleRate: targetSampleRate)
@@ -234,6 +240,13 @@ private final class TapProcessor: @unchecked Sendable {
     private let onLevel: @Sendable (Float) -> Void
 
     private var meter = AudioLevelMeter()
+    /// The buffer the converter's input block should hand over next.
+    ///
+    /// Instance state rather than a local captured by the block: the block is typed `@Sendable`
+    /// by the SDK even though it's invoked synchronously, and capturing a mutable local in it
+    /// is a data race as far as the compiler is concerned. Confining it to this
+    /// audio-thread-only object is both correct and quiet.
+    private var pendingInput: AVAudioPCMBuffer?
     /// Emit ~30 level updates a second rather than one per buffer (FR-2).
     private var framesSinceLevelUpdate = 0
     private let framesBetweenLevelUpdates = Int(AudioRecorder.targetSampleRate / 30)
@@ -257,17 +270,19 @@ private final class TapProcessor: @unchecked Sendable {
               let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
         else { return }
 
-        var consumed = false
+        pendingInput = buffer
         var error: NSError?
-        let status = converter.convert(to: output, error: &error) { _, statusOut in
-            if consumed {
+        let status = converter.convert(to: output, error: &error) { [self] _, statusOut in
+            guard let next = pendingInput else {
+                // Already handed this buffer over; the converter wants more than we have.
                 statusOut.pointee = .noDataNow
                 return nil
             }
-            consumed = true
+            pendingInput = nil
             statusOut.pointee = .haveData
-            return buffer
+            return next
         }
+        pendingInput = nil
 
         guard status != .error, error == nil, output.frameLength > 0,
               let channel = output.floatChannelData?[0]

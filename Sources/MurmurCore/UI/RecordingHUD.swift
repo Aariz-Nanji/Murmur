@@ -58,10 +58,15 @@ public final class RecordingHUDController {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = fadeDuration
             panel.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            // Only actually hide if nothing asked us to come back during the fade.
-            guard let self, !self.isVisible else { return }
-            panel.orderOut(nil)
+        } completionHandler: {
+            // The completion handler is typed as a plain `@Sendable` closure even though
+            // AppKit always runs it on the main thread, so hop explicitly rather than
+            // asserting isolation we can't prove.
+            Task { @MainActor [weak self] in
+                // Only actually hide if nothing asked us to come back during the fade.
+                guard let self, !self.isVisible else { return }
+                panel.orderOut(nil)
+            }
         }
     }
 

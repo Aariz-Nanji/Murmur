@@ -12,7 +12,7 @@ import Security
 @MainActor
 public enum Diagnostics {
 
-    public static func report(for engine: DictationEngine, settings: Settings = .shared) -> String {
+    public static func report(for engine: DictationEngine, settings: AppSettings = .shared) -> String {
         var lines: [String] = []
 
         lines.append("Murmur diagnostics")

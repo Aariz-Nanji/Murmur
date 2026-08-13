@@ -110,7 +110,7 @@ public final class LogFile: @unchecked Sendable {
             fileManager.createFile(atPath: url.path, contents: nil)
         }
         handle = try? FileHandle(forWritingTo: url)
-        try? handle?.seekToEnd()
+        _ = try? handle?.seekToEnd()
         pruneOldFiles()
     }
 

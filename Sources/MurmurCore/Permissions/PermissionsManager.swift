@@ -172,7 +172,11 @@ public final class PermissionsManager {
                 // Passing the prompt option shows the "Murmur would like to control this
                 // computer" alert. If the user already denied once, macOS silently does
                 // nothing — so we also open the pane.
-                let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                //
+                // The key is spelled out rather than read from `kAXTrustedCheckOptionPrompt`:
+                // that global is imported as a mutable `var`, which Swift 6 rightly refuses to
+                // treat as concurrency-safe. Its value is API and has never changed.
+                let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
                 _ = AXIsProcessTrustedWithOptions(options)
                 openSettings(for: .accessibility)
             }

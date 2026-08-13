@@ -1,4 +1,11 @@
 import Foundation
+
+// The whole file is conditional on the ASR SDK being linked.
+//
+// Murmur is useful without it — the hotkey, audio capture, HUD and text insertion all work,
+// driven by the test engine — so a build without FluidAudio is a legitimate configuration
+// rather than a broken one. `ModelManager` picks the test engine when this type is absent.
+#if canImport(FluidAudio)
 import FluidAudio
 
 /// The default engine: NVIDIA's Parakeet TDT v3, converted to CoreML and driven by FluidAudio.
@@ -140,3 +147,5 @@ extension ModelLoadProgress {
         }
     }
 }
+
+#endif

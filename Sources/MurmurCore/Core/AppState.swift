@@ -12,14 +12,14 @@ import Observation
 public final class AppState {
     public static let shared = AppState()
 
-    public let settings = Settings.shared
+    public let settings = AppSettings.shared
     public let engine: DictationEngine
 
     /// Set while the onboarding window should be on screen.
     public var isShowingOnboarding = false
 
     private init() {
-        engine = DictationEngine(settings: Settings.shared)
+        engine = DictationEngine(settings: AppSettings.shared)
     }
 
     public func start() {

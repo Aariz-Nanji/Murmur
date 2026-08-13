@@ -1,5 +1,7 @@
 import AppKit
-import CoreGraphics
+// CGEvent is a Core Foundation type the SDK never annotated for Sendable. The tap
+// callback is delivered on the main run loop, so passing it across is safe.
+@preconcurrency import CoreGraphics
 import Foundation
 
 /// Owns the `CGEventTap` that lets Murmur see the dictation key even when it isn't the front
