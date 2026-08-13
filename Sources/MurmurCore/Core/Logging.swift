@@ -44,6 +44,9 @@ public final class LogFile: @unchecked Sendable {
     /// Verbose logging writes `.debug` lines to the file too. Off by default (FR-7 Advanced).
     public var verbose: Bool = false
 
+    /// Mirror every line to stderr, synchronously. Debug aid only; see `murmurLog`.
+    public static let stderrEnabled = ProcessInfo.processInfo.environment["MURMUR_STDERR_LOG"] != nil
+
     private lazy var formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -144,6 +147,13 @@ public func murmurLog(
     case .error: logger.error("\(message, privacy: .public)")
     }
     LogFile.shared.write(level, category, message)
+
+    // Synchronous, unbuffered escape hatch. The other two sinks are asynchronous, so if the
+    // process dies mid-startup they can both lose the very lines that explain why. Enabled
+    // with MURMUR_STDERR_LOG=1 when running the binary straight from a terminal.
+    if LogFile.stderrEnabled {
+        FileHandle.standardError.write(Data("[\(level.rawValue)] [\(category)] \(message)\n".utf8))
+    }
 }
 
 /// Well-known on-disk locations. Kept in one place so nothing hard-codes a path twice.

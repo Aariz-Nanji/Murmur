@@ -16,9 +16,17 @@ SDK="$(xcrun --show-sdk-path)"
 TARGET="arm64-apple-macos14.0"
 OUT="build/tests"
 
-if xcrun --find xctest >/dev/null 2>&1 && swift package describe >/dev/null 2>&1; then
+# A swift.org toolchain gives us a working SwiftPM, but `swift test` on macOS still needs
+# XCTest.framework, which only Xcode provides. So SwiftPM alone isn't enough here.
+SWIFT="swift"
+for candidate in /Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/swift \
+                 "$HOME/Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/swift"; do
+  [[ -x "$candidate" ]] && SWIFT="$candidate" && break
+done
+
+if xcrun --find xctest >/dev/null 2>&1 && "$SWIFT" package describe >/dev/null 2>&1; then
   echo "==> Running tests with SwiftPM"
-  exec swift test
+  exec "$SWIFT" test
 fi
 
 echo "==> XCTest.framework unavailable; using the bundled harness"

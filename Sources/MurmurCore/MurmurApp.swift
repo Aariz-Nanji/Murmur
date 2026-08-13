@@ -52,6 +52,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if AppState.shared.isShowingOnboarding {
             OnboardingPresenter.show()
         }
+
+        if ProcessInfo.processInfo.environment["MURMUR_SELFTEST_CLICK"] != nil {
+            SelfTest.clickOnboardingButtons()
+        }
     }
 
     public func applicationWillTerminate(_ notification: Notification) {

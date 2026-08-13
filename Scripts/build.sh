@@ -22,9 +22,22 @@ CONFIG="${1:-release}"
 SDK="$(xcrun --show-sdk-path)"
 TARGET="arm64-apple-macos14.0"
 
-if swift package describe >/dev/null 2>&1; then
+# Prefer a swift.org toolchain if one is installed. The SwiftPM inside the Command Line Tools
+# is currently broken (see below), and a downloaded toolchain is self-consistent, so this is
+# what actually builds the speech engine.
+SWIFT="swift"
+for candidate in /Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/swift \
+                 "$HOME/Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/swift"; do
+  if [[ -x "$candidate" ]]; then
+    SWIFT="$candidate"
+    break
+  fi
+done
+
+if "$SWIFT" package describe >/dev/null 2>&1; then
   echo "==> Building with SwiftPM ($CONFIG)"
-  swift build -c "$CONFIG" --product Murmur
+  [[ "$SWIFT" != "swift" ]] && echo "    toolchain: $("$SWIFT" --version | head -1)"
+  "$SWIFT" build -c "$CONFIG" --product Murmur
   echo "$ROOT/.build/$CONFIG/Murmur"
   exit 0
 fi

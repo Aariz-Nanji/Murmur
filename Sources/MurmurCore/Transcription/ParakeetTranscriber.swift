@@ -50,10 +50,8 @@ public actor ParakeetTranscriber: Transcriber {
             let models = try await AsrModels.downloadAndLoad(
                 to: modelDirectory,
                 version: .v3,
-                progressHandler: progress.map { handler in
-                    { (update: DownloadProgress) in
-                        handler(ModelLoadProgress(update))
-                    }
+                progressHandler: progress.map { handler -> ProgressHandler in
+                    { update in handler(ModelLoadProgress(update)) }
                 }
             )
             let manager = AsrManager(config: .default, models: models)
