@@ -80,32 +80,44 @@ public final class ModelManager {
         self.engine = engine
     }
 
+    /// Where the model files actually ended up.
+    ///
+    /// FluidAudio treats the directory it is handed as `<root>/<something>` and writes into
+    /// `<root>/<repo-name>` — so the models land *beside* the folder we name, not inside it.
+    /// Rather than hard-code a repo name that could change with the model version, look for
+    /// any folder under Application Support that contains compiled CoreML models.
+    public var modelDirectories: [URL] {
+        let root = AppPaths.applicationSupport
+        let contents = (try? FileManager.default.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey]
+        )) ?? []
+
+        return contents.filter { url in
+            guard url.hasDirectoryPath, url.lastPathComponent != "Logs" else { return false }
+            let inner = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+            return inner.contains { $0.hasSuffix(".mlmodelc") || $0.hasSuffix(".mlpackage") }
+        }
+    }
+
     /// True when the model files are already on disk, so we can tell the user whether the
     /// first launch is going to involve a 600 MB download.
     public var isDownloaded: Bool {
-        let directory = AppPaths.models
-        guard let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
-            return false
-        }
-        return contents.contains { $0.hasSuffix(".mlmodelc") || $0.hasSuffix(".mlpackage") }
-            || contents.contains { name in
-                let sub = directory.appendingPathComponent(name)
-                let subContents = (try? FileManager.default.contentsOfDirectory(atPath: sub.path)) ?? []
-                return subContents.contains { $0.hasSuffix(".mlmodelc") }
-            }
+        !modelDirectories.isEmpty
     }
 
     /// Bytes currently used by downloaded models, for the Settings pane.
     public var diskUsage: Int64 {
-        guard let enumerator = FileManager.default.enumerator(
-            at: AppPaths.models,
-            includingPropertiesForKeys: [.fileSizeKey],
-            options: []
-        ) else { return 0 }
         var total: Int64 = 0
-        for case let url as URL in enumerator {
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-            total += Int64(size)
+        for directory in modelDirectories {
+            guard let enumerator = FileManager.default.enumerator(
+                at: directory,
+                includingPropertiesForKeys: [.fileSizeKey],
+                options: []
+            ) else { continue }
+            for case let url as URL in enumerator {
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                total += Int64(size)
+            }
         }
         return total
     }
@@ -148,9 +160,12 @@ public final class ModelManager {
         let previous = transcriber
         transcriber = nil
         state = .idle
+        let directories = modelDirectories
         Task { [weak self] in
             await previous?.shutdown()
-            try? FileManager.default.removeItem(at: AppPaths.models)
+            for directory in directories {
+                try? FileManager.default.removeItem(at: directory)
+            }
             AppPaths.ensureDirectories()
             self?.load()
         }

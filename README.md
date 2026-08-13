@@ -257,19 +257,32 @@ description check covers the cases that matter.
 
 ## Status
 
-MVP milestones from the PRD. "Written" means the code exists and compiles; "accepted" means
-the PRD's acceptance test was actually run on real hardware.
+MVP milestones from the PRD. "Built" means the code exists and compiles clean under Swift 6
+strict concurrency. "Verified" means the PRD's acceptance test was actually run on hardware —
+not reasoned about.
 
-| Milestone | Written | Accepted |
+| Milestone | Built | Verified |
 |---|---|---|
-| **M0** Scaffold — menu bar app, no dock icon, `make run` | ✅ | — |
-| **M1** Permissions — all three, with onboarding | ✅ | — |
-| **M2** Hotkey — state machine + unit tests, tap disable-recovery | ✅ | — |
-| **M3** Audio — 16 kHz mono capture, level metering, WAV output | ✅ | — |
-| **M4** Transcription — Parakeet, download, launch-time warm-up | ✅ | — |
-| **M5** Insertion — clipboard round-trip, secure-field refusal | ✅ | — |
-| **M6** HUD & polish — all states, Settings, launch at login | ✅ | — |
-| **M7** Ship — ad-hoc signed bundle, this README | ✅ | — |
+| **M0** Scaffold — menu bar app, no dock icon, `make run` | ✅ | ✅ launches as a `UIElement` accessory process, no Dock tile, ad-hoc signed |
+| **M1** Permissions — all three, with onboarding | ✅ | partial — microphone grant confirmed working; Accessibility and Input Monitoring not yet granted |
+| **M2** Hotkey — state machine + unit tests, tap disable-recovery | ✅ | unit tests ✅ (20 cases, §7.1); the event tap needs Input Monitoring, so the live hotkey is untested |
+| **M3** Audio — 16 kHz capture, level metering, WAV output | ✅ | ❌ needs the hotkey |
+| **M4** Transcription — Parakeet, download, launch warm-up | ✅ | model downloads (471 MB), loads in 0.17 s from cache, warm-up inference 86 ms, stays resident. Transcription accuracy/latency untested — needs audio |
+| **M5** Insertion — clipboard round-trip, secure-field refusal | ✅ | ❌ needs Accessibility |
+| **M6** HUD & polish — all states, Settings, launch at login | ✅ | ❌ needs a dictation to run |
+| **M7** Ship — ad-hoc signed bundle, this README | ✅ | bundle builds, signs and verifies; second-machine install untested |
+
+### Known issues
+
+- **A button press in onboarding crashed once** (`EXC_BREAKPOINT` inside SwiftUI's own
+  main-actor assertion, no Murmur frames on the stack). Not reproduced since; a headless probe
+  replicating the app's SwiftUI structure does not crash. The most likely contributor is
+  `AudioRecorder.prewarm()` being called synchronously from a button action — audio-device
+  setup can block the main thread for a long time. Moving audio engine setup off the main actor
+  is the fix if it recurs.
+- **Rebuilding revokes permissions.** Each build produces a different ad-hoc signature, and
+  macOS keys TCC grants to the signature. Expect to re-grant after `make install`. This is
+  inherent to ad-hoc signing, not a bug.
 
 Phase 2 (specced in the PRD, not built): AI cleanup pass, custom vocabulary, history,
 app-aware formatting.
