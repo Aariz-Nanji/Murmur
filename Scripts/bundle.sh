@@ -83,7 +83,20 @@ if [[ -d "${APP}/Contents/Frameworks" ]]; then
     | xargs -0 -I{} codesign --force --sign - --timestamp=none --options runtime {} 2>/dev/null || true
 fi
 
-codesign --force --sign - \
+# Prefer a stable local identity when one exists (Scripts/setup-signing.sh). Ad-hoc signing
+# produces a new signature on every build, and macOS revokes every TCC permission when the
+# signature changes — so on a development machine, ad-hoc means re-granting Accessibility and
+# Input Monitoring after every single build. Falls back to ad-hoc when the identity is absent,
+# which is what a fresh clone or a CI machine will do.
+SIGN_IDENTITY="-"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "Murmur Local Signing"; then
+  SIGN_IDENTITY="Murmur Local Signing"
+  echo "    identity: ${SIGN_IDENTITY} (permissions survive rebuilds)"
+else
+  echo "    identity: ad-hoc (run Scripts/setup-signing.sh to keep permissions across rebuilds)"
+fi
+
+codesign --force --sign "${SIGN_IDENTITY}" \
   --identifier "${BUNDLE_ID}" \
   --entitlements Resources/Murmur.entitlements \
   --options runtime \

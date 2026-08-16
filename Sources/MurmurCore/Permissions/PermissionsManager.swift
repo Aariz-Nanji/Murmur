@@ -183,8 +183,19 @@ public final class PermissionsManager {
 
         case .inputMonitoring:
             if inputMonitoring != .granted {
+                // This is what asks macOS to show the "Murmur would like to receive keystrokes"
+                // prompt, and — importantly — what registers Murmur in the Input Monitoring
+                // list at all. Opening System Settings in the same breath used to dismiss that
+                // prompt before the user could answer it, so give it a moment to appear and
+                // only fall back to the settings pane if it changed nothing.
                 let granted = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
-                if !granted { openSettings(for: .inputMonitoring) }
+                if !granted {
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    refresh()
+                    if inputMonitoring != .granted {
+                        openSettings(for: .inputMonitoring)
+                    }
+                }
             }
         }
 
@@ -232,6 +243,23 @@ public final class PermissionsManager {
             }
         }
         relaunch()
+    }
+
+    /// Show Murmur.app selected in Finder.
+    ///
+    /// Needed more often than it should be: macOS frequently declines to auto-populate an
+    /// ad-hoc signed app into the Accessibility and Input Monitoring lists, leaving the `+`
+    /// button and a file picker as the only route. Revealing the bundle means the user can drag
+    /// it straight in rather than hunting for it.
+    public func revealAppInFinder() {
+        let url = Bundle.main.bundleURL
+        murmurLog(.info, Log.permissions, "permissions", "revealing \(url.path) in Finder")
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// The path a user has to point the file picker at.
+    public var appPath: String {
+        Bundle.main.bundleURL.path
     }
 
     public func openSettings(for permission: Permission) {

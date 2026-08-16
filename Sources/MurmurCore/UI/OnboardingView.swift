@@ -224,12 +224,34 @@ struct OnboardingView: View {
                 }
             }
 
-            if permission == .inputMonitoring {
-                GroupBox("How to grant it") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("1. Click the button above — System Settings opens on the right pane.")
-                        Text("2. Find **Murmur** in the list and switch it on.")
-                        Text("3. If macOS asks you to quit and reopen Murmur, use the Relaunch button here.")
+            if permission.mayRequireRelaunch {
+                GroupBox("If Murmur isn't in the list") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("macOS often won't add Murmur to this list on its own. That's expected for an app signed the way Murmur is, and not a sign anything is wrong — you add it by hand once.")
+
+                        Text("1. In System Settings, click the **+** button under the list.")
+                        Text("2. Press **⇧⌘G** in the file picker and paste the path below, or use the button to reveal Murmur in Finder and drag it in.")
+                        Text("3. Make sure the switch next to Murmur is **on**, then come back and click **Relaunch Murmur**.")
+
+                        HStack(spacing: 8) {
+                            Text(state.engine.permissions.appPath)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Button("Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(state.engine.permissions.appPath, forType: .string)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        Button("Show Murmur in Finder") {
+                            state.engine.permissions.revealAppInFinder()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
                     .font(.caption)
                     .frame(maxWidth: .infinity, alignment: .leading)
