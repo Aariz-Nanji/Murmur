@@ -23,10 +23,18 @@ public final class AppState {
     }
 
     public func start() {
+        applyActivationPolicy()
         engine.start()
         if !settings.hasCompletedOnboarding || !engine.permissions.allGranted {
             isShowingOnboarding = true
         }
+    }
+
+    /// Accessory (menu bar only) or regular (Dock icon + ⌘-Tab), per the user's preference.
+    public func applyActivationPolicy() {
+        let policy: NSApplication.ActivationPolicy = settings.showInDock ? .regular : .accessory
+        NSApp.setActivationPolicy(policy)
+        murmurLog(.info, Log.app, "app", "activation policy: \(settings.showInDock ? "regular (Dock icon)" : "accessory (menu bar only)")")
     }
 
     // MARK: - Architecture check (PRD §2)

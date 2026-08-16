@@ -10,18 +10,21 @@ struct HUDContentView: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.regularMaterial)
+            // A capsule rather than a rounded rectangle: it reads as a floating status pill
+            // instead of a miniature window, which is the difference between "the OS is doing
+            // something" and "an app has opened on top of my work".
+            Capsule(style: .continuous)
+                .fill(.thickMaterial)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(.white.opacity(0.08), lineWidth: 1)
+                    Capsule(style: .continuous)
+                        .strokeBorder(.primary.opacity(0.10), lineWidth: 0.5)
                 )
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                .shadow(color: .black.opacity(0.28), radius: 16, y: 6)
 
             content
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
         }
-        .padding(6)
+        .padding(8)
         .animation(.easeOut(duration: 0.15), value: model.presentation)
     }
 
@@ -45,13 +48,14 @@ struct HUDContentView: View {
 
     private func recording(isToggle: Bool) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "mic.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.red)
-                .symbolEffect(.pulse, options: .repeating)
+            // A steady red dot, the universal "recording" signal, rather than a mic glyph.
+            Circle()
+                .fill(.red)
+                .frame(width: 9, height: 9)
+                .shadow(color: .red.opacity(0.6), radius: 4)
 
             LevelMeter(levels: model.levels)
-                .frame(height: 26)
+                .frame(height: 24)
 
             if isToggle {
                 VStack(alignment: .trailing, spacing: 1) {

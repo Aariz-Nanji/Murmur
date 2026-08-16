@@ -38,6 +38,17 @@ private struct GeneralSettingsTab: View {
                     get: { state.settings.playSounds },
                     set: { state.settings.playSounds = $0 }
                 ))
+
+                Toggle("Show Murmur in the Dock", isOn: Binding(
+                    get: { state.settings.showInDock },
+                    set: {
+                        state.settings.showInDock = $0
+                        state.applyActivationPolicy()
+                    }
+                ))
+                Text("Off by default so Murmur stays out of the way. Turn this on to reach it from the Dock and ⌘-Tab instead of the menu bar.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Recording indicator") {

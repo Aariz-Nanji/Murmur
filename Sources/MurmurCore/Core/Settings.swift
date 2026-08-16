@@ -28,6 +28,7 @@ public final class AppSettings {
         static let verboseLogging = "verboseLogging"
         static let requireSameTarget = "requireSameTarget"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
+        static let showInDock = "showInDock"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -45,6 +46,7 @@ public final class AppSettings {
             Key.verboseLogging: false,
             Key.requireSameTarget: false,
             Key.hasCompletedOnboarding: false,
+            Key.showInDock: false,
         ])
         LogFile.shared.verbose = defaults.bool(forKey: Key.verboseLogging)
     }
@@ -94,6 +96,16 @@ public final class AppSettings {
     public var playSounds: Bool {
         get { defaults.bool(forKey: Key.playSounds) }
         set { defaults.set(newValue, forKey: Key.playSounds) }
+    }
+
+    /// Show a Dock icon and appear in the ⌘-Tab switcher.
+    ///
+    /// Off by default: Murmur is designed to be invisible until you talk to it (goal G4), and
+    /// a dictation tool you never click doesn't earn a Dock tile. But "invisible" also means
+    /// "hard to find when you *do* want it", so this is a switch rather than a decree.
+    public var showInDock: Bool {
+        get { defaults.bool(forKey: Key.showInDock) }
+        set { defaults.set(newValue, forKey: Key.showInDock) }
     }
 
     public var hudPosition: HUDPosition {

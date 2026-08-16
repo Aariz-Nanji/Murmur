@@ -80,7 +80,7 @@ struct OnboardingView: View {
             if step == .tryIt {
                 Button("Done") {
                     state.settings.hasCompletedOnboarding = true
-                    OnboardingPresenter.shared.close()
+                    OnboardingPresenter.close()
                 }
                 .keyboardShortcut(.defaultAction)
             } else {
@@ -157,12 +157,23 @@ struct OnboardingView: View {
                 .foregroundStyle(.secondary)
 
             if permission.mayRequireRelaunch {
-                Label(
-                    "macOS only applies this to apps when they start, so Murmur may need to relaunch afterwards.",
-                    systemImage: "info.circle"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    Label(
+                        "Tick the box in System Settings, then click **Relaunch Murmur** below. macOS decides what an app is allowed to do when it starts, so a running app usually can't see a permission you just granted.",
+                        systemImage: "info.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    if !state.engine.permissions.duplicateCopies.isEmpty {
+                        Label(
+                            "There is more than one copy of Murmur on this Mac, and System Settings shows them under the same name — so it's easy to tick the wrong one. Keep only \(Bundle.main.bundleURL.path) and delete the others, then try again.",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
+                }
             }
 
             HStack {
@@ -189,11 +200,27 @@ struct OnboardingView: View {
                     }
                 }
 
-                if state.engine.permissions.needsRelaunch && permission.mayRequireRelaunch {
+                if permission.mayRequireRelaunch {
                     Button("Relaunch Murmur") {
                         state.engine.permissions.relaunch()
                     }
                     .buttonStyle(.bordered)
+                }
+            }
+
+            if permission.mayRequireRelaunch, status != .granted {
+                GroupBox("Still not working?") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("macOS remembers permissions per app *signature*. Rebuilding Murmur from source changes that signature, which can leave a ticked box in System Settings that no longer applies to the app you're running.")
+                        Text("This clears Murmur's entries so you can grant them fresh. It only affects Murmur.")
+                        Button("Reset Murmur's Permissions and Relaunch") {
+                            state.engine.permissions.resetAllAndRelaunch()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .font(.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
                 }
             }
 
@@ -289,7 +316,7 @@ struct OnboardingView: View {
                         Text("Something else may have claimed the key. The usual culprits are **Raycast**, **Alfred** and **Karabiner-Elements** — all three can bind bare modifiers or double-taps.")
                         Text("Check their settings, or pick a different key in Murmur's Dictation settings. Right ⌥ is a good second choice.")
                         Button("Open Dictation Settings") {
-                            NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                            WindowPresenter.settings.show()
                         }
                         .buttonStyle(.link)
                     }

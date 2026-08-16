@@ -25,8 +25,8 @@ struct MenuBarView: View {
 
         Divider()
 
-        SettingsLink {
-            Text("Settings…")
+        Button("Settings…") {
+            WindowPresenter.settings.show()
         }
         .keyboardShortcut(",", modifiers: .command)
 

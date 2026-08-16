@@ -194,6 +194,46 @@ public final class PermissionsManager {
         return status(for: permission)
     }
 
+    /// Other copies of Murmur installed on this Mac.
+    ///
+    /// This matters more than it sounds. System Settings lists every copy under the same name
+    /// "Murmur", so a user with a build folder *and* an /Applications install can easily tick
+    /// the box for the copy that isn't running — and then reasonably conclude the app is
+    /// broken. Detecting it lets the UI say so instead of leaving them stuck.
+    public var duplicateCopies: [URL] {
+        guard let identifier = Bundle.main.bundleIdentifier else { return [] }
+        let mine = Bundle.main.bundleURL.standardizedFileURL
+        return NSWorkspace.shared.urlsForApplications(withBundleIdentifier: identifier)
+            .map(\.standardizedFileURL)
+            .filter { $0 != mine }
+    }
+
+    /// Clear every TCC grant for Murmur and restart.
+    ///
+    /// The escape hatch for the situation this app is unusually prone to: because Murmur is
+    /// ad-hoc signed, every rebuild produces a new signature, and macOS can be left holding a
+    /// ticked checkbox that refers to a signature no longer in use. There is no API for this —
+    /// `tccutil` is the only tool that can do it — so we shell out.
+    public func resetAllAndRelaunch() {
+        guard let identifier = Bundle.main.bundleIdentifier else { return }
+
+        for service in ["Microphone", "Accessibility", "ListenEvent"] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            process.arguments = ["reset", service, identifier]
+            do {
+                try process.run()
+                process.waitUntilExit()
+                murmurLog(.info, Log.permissions, "permissions",
+                          "tccutil reset \(service) -> exit \(process.terminationStatus)")
+            } catch {
+                murmurLog(.error, Log.permissions, "permissions",
+                          "tccutil reset \(service) failed: \(error.localizedDescription)")
+            }
+        }
+        relaunch()
+    }
+
     public func openSettings(for permission: Permission) {
         guard let url = permission.settingsURL else { return }
         murmurLog(.info, Log.permissions, "permissions", "opening settings pane for \(permission.rawValue)")

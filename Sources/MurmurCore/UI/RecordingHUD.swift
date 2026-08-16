@@ -21,7 +21,9 @@ public final class RecordingHUDController {
     /// without a relaunch.
     public var position: HUDPosition = .bottomCenter
 
-    private let size = CGSize(width: 220, height: 64)
+    /// Pill proportions: wide enough for a waveform to read as motion, short enough to sit
+    /// under whatever you're typing without covering it.
+    private let size = CGSize(width: 240, height: 56)
     /// Distance from the screen edge. Far enough above the Dock to clear it.
     private let edgeInset: CGFloat = 120
     private let fadeDuration: TimeInterval = 0.12

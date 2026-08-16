@@ -20,9 +20,8 @@ public struct MurmurApp: App {
                 .accessibilityLabel("Murmur")
         }
 
-        Settings {
-            SettingsView(state: state)
-        }
+        // No `Settings` scene: an accessory app can't reliably open one. Settings is a plain
+        // NSWindow, opened by WindowPresenter, same as onboarding.
     }
 }
 
@@ -38,11 +37,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             AppState.showUnsupportedHardwareAlert()
             return
         }
-
-        // Accessory: menu bar item, no Dock tile, never becomes the "active app" in the way a
-        // normal app does. `LSUIElement` already does this; setting it explicitly also covers
-        // the case where the binary is run outside a bundle during development.
-        NSApp.setActivationPolicy(.accessory)
 
         murmurLog(.info, Log.app, "app",
                   "Murmur \(Bundle.main.shortVersion) launched on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
@@ -73,54 +67,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Owns the onboarding window.
-///
-/// Deliberately an `NSWindow` we create ourselves rather than a SwiftUI `Window` scene: an
-/// accessory app (`LSUIElement`) has no reliable way to ask SwiftUI to open a scene from
-/// AppKit code, and a menu bar app needs to open this window from a menu item, at first
-/// launch, and when the user re-opens the app from Finder. Owning the window makes all three
-/// paths the same one line.
+/// Backwards-compatible shim for the onboarding window.
 @MainActor
-public final class OnboardingPresenter {
-    public static let shared = OnboardingPresenter()
-    private var window: NSWindow?
-
-    public static func show() { shared.present() }
-
-    public func present() {
-        AppState.shared.isShowingOnboarding = true
-
-        if let window {
-            // An accessory app must activate itself, or the window opens behind everything.
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-            return
-        }
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
-            styleMask: [.titled, .closable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Welcome to Murmur"
-        window.titlebarAppearsTransparent = true
-        window.isReleasedWhenClosed = false
-        window.center()
-        window.contentView = NSHostingView(
-            rootView: OnboardingView(state: AppState.shared)
-                .frame(width: 620, height: 560)
-        )
-        self.window = window
-
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    public func close() {
-        window?.close()
-        AppState.shared.isShowingOnboarding = false
-    }
+public enum OnboardingPresenter {
+    public static func show() { WindowPresenter.onboarding.show() }
+    public static func close() { WindowPresenter.onboarding.close() }
 }
 
 extension Bundle {
