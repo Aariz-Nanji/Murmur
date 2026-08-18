@@ -48,15 +48,21 @@ echo "    (no speech engine will be linked — see README)"
 OUT="build/$CONFIG"
 mkdir -p "$OUT"
 
-sources=()
-while IFS= read -r file; do sources+=("$file"); done < <(find Sources/MurmurCore -name "*.swift" | sort)
+# SwiftPM splits the app into three targets: MurmurKit (cross-platform logic), MurmurCore
+# (the macOS app) and a thin executable, so that tests can import the libraries and the iPhone
+# app can depend on MurmurKit alone. Without SwiftPM there is one module, so `import MurmurKit`
+# and `import MurmurCore` have nothing to resolve to. Strip them from generated copies —
+# mirroring the tree rather than flattening it, so two files may share a basename.
+GEN="$OUT/gen"
+rm -rf "$GEN"
 
-# SwiftPM splits the app into a MurmurCore library plus a thin executable so the tests can
-# import the library. Without SwiftPM there is one module, so `import MurmurCore` has nothing
-# to resolve to — strip it from the generated copy of the entry point.
-mkdir -p "$OUT/entry"
-sed 's/^import MurmurCore$//' Sources/Murmur/main.swift > "$OUT/entry/main.swift"
-sources+=("$OUT/entry/main.swift")
+sources=()
+while IFS= read -r file; do
+  generated="$GEN/${file#Sources/}"
+  mkdir -p "$(dirname "$generated")"
+  sed -E 's/^(@testable )?import Murmur(Core|Kit)$//' "$file" > "$generated"
+  sources+=("$generated")
+done < <(find Sources -name "*.swift" | sort)
 
 flags=(-sdk "$SDK" -target "$TARGET" -swift-version 6 -module-name Murmur)
 if [[ "$CONFIG" == "release" ]]; then

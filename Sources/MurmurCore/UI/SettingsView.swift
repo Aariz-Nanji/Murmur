@@ -1,4 +1,5 @@
 import AppKit
+import MurmurKit
 import SwiftUI
 
 /// The Settings window (FR-7). Four tabs, everything persisted through `Settings`.

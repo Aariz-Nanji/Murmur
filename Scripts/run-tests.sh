@@ -37,25 +37,31 @@ mkdir -p "$OUT"
 
 # The pure-logic types under test, plus what they depend on. Deliberately not the whole app:
 # these tests must run with no permissions, no audio device and no model.
+#
+# Most of these now live in MurmurKit (the cross-platform target) rather than MurmurCore; the
+# harness flattens both into one module anyway, so the split only shows up in these paths and
+# in which `@testable import` each test file writes.
 SOURCES=(
   Sources/MurmurCore/Input/HotkeyStateMachine.swift
-  Sources/MurmurCore/Transcription/TextPostProcessor.swift
-  Sources/MurmurCore/Audio/AudioLevelMeter.swift
-  Sources/MurmurCore/Audio/SampleAccumulator.swift
+  Sources/MurmurKit/Transcription/TextPostProcessor.swift
+  Sources/MurmurKit/Audio/AudioFormat.swift
+  Sources/MurmurKit/Audio/AudioLevelMeter.swift
+  Sources/MurmurKit/Audio/SampleAccumulator.swift
 )
 
 TESTS=(Tests/MurmurTests/*.swift)
 HARNESS=(Tests/Harness/XCTest.swift Tests/Harness/main.swift)
 
-# `@testable import MurmurCore` in the test files needs a module of that name to exist, so the
-# sources under test are compiled into the same module and the import is neutralised.
+# `@testable import MurmurCore` / `MurmurKit` in the test files needs a module of that name to
+# exist, so the sources under test are compiled into the same module and the imports are
+# neutralised. MurmurKit's own sources carry no `import MurmurKit`, so nothing else to strip.
 mkdir -p "$OUT/src"
 for file in "${SOURCES[@]}"; do
   cp "$file" "$OUT/src/$(basename "$file")"
 done
 mkdir -p "$OUT/tests"
 for file in "${TESTS[@]}"; do
-  sed 's/^@testable import MurmurCore$//; s/^import XCTest$/import Foundation/' "$file" > "$OUT/tests/$(basename "$file")"
+  sed -E 's/^@testable import Murmur(Core|Kit)$//; s/^import XCTest$/import Foundation/' "$file" > "$OUT/tests/$(basename "$file")"
 done
 
 swiftc \

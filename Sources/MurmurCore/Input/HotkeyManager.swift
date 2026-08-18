@@ -3,6 +3,7 @@ import AppKit
 // callback is delivered on the main run loop, so passing it across is safe.
 @preconcurrency import CoreGraphics
 import Foundation
+import MurmurKit
 
 /// Owns the `CGEventTap` that lets Murmur see the dictation key even when it isn't the front
 /// app, and feeds what it sees into `HotkeyStateMachine` (FR-1).

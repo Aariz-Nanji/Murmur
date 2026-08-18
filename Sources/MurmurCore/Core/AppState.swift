@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MurmurKit
 import Observation
 
 /// App-wide state that the SwiftUI scenes read.

@@ -1,5 +1,5 @@
 import XCTest
-@testable import MurmurCore
+@testable import MurmurKit
 
 final class TextPostProcessingTests: XCTestCase {
 

@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import MurmurKit
 
 /// Which app was focused when the user started talking.
 ///

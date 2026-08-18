@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MurmurKit
 
 /// Writes captured samples to a `.wav` file.
 ///
@@ -25,14 +26,14 @@ public enum WAVWriter {
     public static func write(
         samples: [Float],
         to url: URL,
-        sampleRate: Double = AudioRecorder.targetSampleRate
+        sampleRate: Double = AudioFormat.sampleRate
     ) throws -> URL {
         guard !samples.isEmpty else { throw WriteError.noSamples }
 
         guard let sourceFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: sampleRate,
-            channels: 1,
+            channels: AVAudioChannelCount(AudioFormat.channelCount),
             interleaved: false
         ) else { throw WriteError.formatUnavailable }
 
@@ -40,7 +41,7 @@ public enum WAVWriter {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
+            AVNumberOfChannelsKey: AudioFormat.channelCount,
             AVLinearPCMBitDepthKey: 16,
             AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false,

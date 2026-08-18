@@ -1,4 +1,5 @@
 import AppKit
+import MurmurKit
 import SwiftUI
 
 /// Murmur's entry point.

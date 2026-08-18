@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MurmurKit
 
 /// Drives Murmur's own UI programmatically, so failures that only appear on a real click can be
 /// reproduced without a human at the keyboard.

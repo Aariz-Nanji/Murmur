@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import MurmurKit
 
 /// The "compatibility mode" alternative to pasting (FR-4).
 ///

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MurmurKit
 import Observation
 import OSLog
 
@@ -237,7 +238,7 @@ public final class DictationEngine {
         lastSamples = samples
         playSound(.stop)
 
-        let duration = Double(samples.count) / AudioRecorder.targetSampleRate
+        let duration = Double(samples.count) / AudioFormat.sampleRate
         guard duration >= settings.minRecordingDuration else {
             murmurLog(.info, Log.engine, "engine",
                       String(format: "ignored %.2f s recording (minimum is %.2f s)", duration, settings.minRecordingDuration))

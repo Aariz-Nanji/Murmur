@@ -27,7 +27,7 @@ public actor ParakeetTranscriber: Transcriber {
     private let modelDirectory: URL
 
     /// Shortest audio worth sending to the model. Below this the result is always noise.
-    private let minimumSamples = Int(0.2 * AudioRecorder.targetSampleRate)
+    private let minimumSamples = Int(0.2 * AudioFormat.sampleRate)
 
     public init(modelDirectory: URL = AppPaths.models) {
         self.modelDirectory = modelDirectory
@@ -76,7 +76,7 @@ public actor ParakeetTranscriber: Transcriber {
     public func warmUp() async {
         guard manager != nil else { return }
         let started = Date()
-        let silence = [Float](repeating: 0, count: Int(AudioRecorder.targetSampleRate))
+        let silence = [Float](repeating: 0, count: Int(AudioFormat.sampleRate))
         _ = try? await runInference(on: silence)
         murmurLog(.info, Log.asr, "asr",
                   String(format: "warm-up inference took %.0f ms", Date().timeIntervalSince(started) * 1000))
@@ -100,7 +100,7 @@ public actor ParakeetTranscriber: Transcriber {
         let result = try await runInference(on: samples)
         let processingTime = Date().timeIntervalSince(started)
 
-        let duration = Double(samples.count) / AudioRecorder.targetSampleRate
+        let duration = Double(samples.count) / AudioFormat.sampleRate
         murmurLog(.info, Log.asr, "asr", String(
             format: "transcribed %.2f s in %.0f ms (%.0f× real time)",
             duration, processingTime * 1000, processingTime > 0 ? duration / processingTime : 0

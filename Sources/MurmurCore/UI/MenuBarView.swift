@@ -1,4 +1,5 @@
 import AppKit
+import MurmurKit
 import SwiftUI
 
 /// The menu that drops down from the menu bar icon (FR-6).

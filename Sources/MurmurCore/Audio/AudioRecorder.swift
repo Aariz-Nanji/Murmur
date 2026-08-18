@@ -3,6 +3,7 @@
 @preconcurrency import AVFoundation
 import Accelerate
 import Foundation
+import MurmurKit
 
 /// Captures microphone audio as 16 kHz mono Float32 — the format both ASR engines want (FR-2).
 ///
@@ -36,15 +37,8 @@ public final class AudioRecorder {
         }
     }
 
-    /// What the ASR models expect.
-    ///
-    /// `nonisolated` because the audio thread, the transcribers and the WAV writer all need it
-    /// and none of them are on the main actor. It's an immutable constant, so there is nothing
-    /// for isolation to protect.
-    public nonisolated static let targetSampleRate: Double = 16_000
-
     private let engine = AVAudioEngine()
-    private let accumulator = SampleAccumulator(sampleRate: targetSampleRate)
+    private let accumulator = SampleAccumulator(sampleRate: AudioFormat.sampleRate)
     private var processor: TapProcessor?
     private var isRunning = false
     private var routeObserver: NSObjectProtocol?
@@ -112,8 +106,8 @@ public final class AudioRecorder {
 
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
-            sampleRate: Self.targetSampleRate,
-            channels: 1,
+            sampleRate: AudioFormat.sampleRate,
+            channels: AVAudioChannelCount(AudioFormat.channelCount),
             interleaved: false
         ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
             throw RecorderError.converterUnavailable
@@ -161,7 +155,7 @@ public final class AudioRecorder {
         teardown()
         let samples = accumulator.takeSamples()
         murmurLog(.info, Log.audio, "audio",
-                  String(format: "recording stopped; %.2f s captured", Double(samples.count) / Self.targetSampleRate))
+                  String(format: "recording stopped; %.2f s captured", Double(samples.count) / AudioFormat.sampleRate))
         return samples
     }
 
@@ -249,7 +243,7 @@ private final class TapProcessor: @unchecked Sendable {
     private var pendingInput: AVAudioPCMBuffer?
     /// Emit ~30 level updates a second rather than one per buffer (FR-2).
     private var framesSinceLevelUpdate = 0
-    private let framesBetweenLevelUpdates = Int(AudioRecorder.targetSampleRate / 30)
+    private let framesBetweenLevelUpdates = Int(AudioFormat.sampleRate / 30)
 
     init(
         converter: AVAudioConverter,

@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Foundation
+import MurmurKit
 import Security
 
 /// Produces the copyable block behind Settings → "Run Diagnostics" (FR-8).

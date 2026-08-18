@@ -158,10 +158,12 @@ public func murmurLog(
 
 /// Well-known on-disk locations. Kept in one place so nothing hard-codes a path twice.
 public enum AppPaths {
-    /// `~/Library/Application Support/Murmur`
+    /// macOS: `~/Library/Application Support/Murmur`. iOS: the app container's equivalent.
     ///
-    /// The app is unsandboxed (required for event taps, PRD §6), so this is the real user
-    /// Library folder, not a container.
+    /// The Mac app is unsandboxed (required for event taps, PRD §6), so there it resolves to
+    /// the real user Library folder rather than a container. On iOS it is always a container —
+    /// which is why this asks `FileManager` instead of building the path from `NSHomeDirectory`.
+    /// The fallback below only fires if the search-path lookup fails outright.
     public static var applicationSupport: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")

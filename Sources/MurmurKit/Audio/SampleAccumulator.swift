@@ -21,7 +21,7 @@ public final class SampleAccumulator: @unchecked Sendable {
 
     public let sampleRate: Double
 
-    public init(sampleRate: Double = 16_000) {
+    public init(sampleRate: Double = AudioFormat.sampleRate) {
         self.sampleRate = sampleRate
     }
 

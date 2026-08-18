@@ -146,7 +146,7 @@ public actor StubTranscriber: Transcriber {
         try? await Task.sleep(for: .seconds(simulatedLatency))
         return TranscriptionResult(
             text: fixedText,
-            duration: Double(samples.count) / AudioRecorder.targetSampleRate,
+            duration: Double(samples.count) / AudioFormat.sampleRate,
             processingTime: Date().timeIntervalSince(started),
             engine: .stub
         )

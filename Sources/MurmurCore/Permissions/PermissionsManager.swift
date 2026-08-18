@@ -3,6 +3,7 @@ import AppKit
 import ApplicationServices
 import Foundation
 import IOKit.hidsystem
+import MurmurKit
 import Observation
 
 /// Murmur needs three *separate* macOS permissions. They are granted independently, they fail

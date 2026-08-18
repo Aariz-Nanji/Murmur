@@ -24,7 +24,8 @@ public struct ModelLoadProgress: Equatable, Sendable {
         case .downloading(let completed, let total):
             return total > 0 ? "Downloading model (\(completed) of \(total) files)…" : "Downloading model…"
         case .compiling(let name):
-            return "Optimising \(name) for this Mac…"
+            // "this device", not "this Mac": this string is shown on the iPhone too now.
+            return "Optimising \(name) for this device…"
         }
     }
 }

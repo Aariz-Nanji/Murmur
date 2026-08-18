@@ -1,4 +1,5 @@
 import AppKit
+import MurmurKit
 import Observation
 import SwiftUI
 

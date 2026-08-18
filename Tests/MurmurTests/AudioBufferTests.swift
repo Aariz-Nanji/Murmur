@@ -1,7 +1,22 @@
 import XCTest
-@testable import MurmurCore
+@testable import MurmurKit
 
 final class AudioBufferTests: XCTestCase {
+
+    // MARK: - Format constants
+
+    // The sample rate used to live on AudioRecorder, which is macOS-only. These pin the value
+    // in its new home: a silent change here yields chipmunk audio, not a compile error.
+
+    func testTargetSampleRateIsSixteenKilohertzMono() {
+        XCTAssertEqual(AudioFormat.sampleRate, 16_000)
+        XCTAssertEqual(AudioFormat.channelCount, 1)
+    }
+
+    func testAccumulatorDefaultsToTheSharedSampleRate() {
+        let accumulator = SampleAccumulator()
+        XCTAssertEqual(accumulator.sampleRate, AudioFormat.sampleRate)
+    }
 
     // MARK: - Level metering
 
