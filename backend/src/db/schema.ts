@@ -1,0 +1,96 @@
+import {
+  pgTable, pgEnum, uuid, text, integer, timestamp, jsonb, boolean, index, uniqueIndex,
+} from 'drizzle-orm/pg-core'
+import type { TranscriptSegment, NoteSections } from './types'
+
+export const captureTypeEnum = pgEnum('capture_type', ['lecture', 'meeting', 'dictation'])
+export const captureSourceEnum = pgEnum('capture_source', ['ios', 'macos', 'web'])
+
+/**
+ * Lifecycle from spec §3, minus `recording`: that state only ever exists on the device, since
+ * a capture reaches the server no earlier than its first sync. `transcript_only` is the
+ * terminal state when note generation has exhausted its retries — the capture is still
+ * valuable, so this is deliberately not `failed`.
+ */
+export const captureStatusEnum = pgEnum('capture_status', [
+  'transcribing', 'syncing', 'generating', 'ready', 'transcript_only', 'failed',
+])
+
+/**
+ * A registered device. v1 is single-user, so a device row IS the identity; there is no
+ * separate users table yet. Adding one later means a nullable `user_id` column, not a rewrite.
+ */
+export const devices = pgTable('devices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  // SHA-256 of the key. The key itself is shown once at creation and never stored.
+  keyHash: text('key_hash').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+}, (t) => [uniqueIndex('devices_key_hash_idx').on(t.keyHash)])
+
+export const captures = pgTable('captures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /**
+   * The id the recording device generated. Sync retries resend the same clientId, and the
+   * unique index turns a duplicate delivery into an update instead of a second capture.
+   */
+  clientId: uuid('client_id').notNull(),
+  type: captureTypeEnum('type').notNull(),
+  title: text('title').notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+  durationSeconds: integer('duration_seconds').notNull(),
+  source: captureSourceEnum('source').notNull(),
+  status: captureStatusEnum('status').notNull().default('syncing'),
+  // Set only when the user opts into backing up audio (spec §2). Null is the default path.
+  audioBlobUrl: text('audio_blob_url'),
+  deviceId: uuid('device_id').references(() => devices.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('captures_client_id_idx').on(t.clientId),
+  index('captures_started_at_idx').on(t.startedAt),
+])
+
+export const transcripts = pgTable('transcripts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  captureId: uuid('capture_id').notNull()
+    .references(() => captures.id, { onDelete: 'cascade' }),
+  fullText: text('full_text').notNull(),
+  segments: jsonb('segments').$type<TranscriptSegment[]>().notNull().default([]),
+  engine: text('engine').notNull(),
+  language: text('language').notNull().default('en'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex('transcripts_capture_id_idx').on(t.captureId)])
+
+export const bookmarks = pgTable('bookmarks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  captureId: uuid('capture_id').notNull()
+    .references(() => captures.id, { onDelete: 'cascade' }),
+  atMs: integer('at_ms').notNull(),
+  label: text('label'),
+}, (t) => [index('bookmarks_capture_id_idx').on(t.captureId)])
+
+/**
+ * Notes are versioned rather than overwritten: regeneration inserts a new row so output can be
+ * compared across models and a user's edits are never silently destroyed (spec §5).
+ */
+export const notes = pgTable('notes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  captureId: uuid('capture_id').notNull()
+    .references(() => captures.id, { onDelete: 'cascade' }),
+  sections: jsonb('sections').$type<NoteSections>().notNull(),
+  model: text('model').notNull(),
+  promptVersion: text('prompt_version').notNull(),
+  generatedAt: timestamp('generated_at', { withTimezone: true }).notNull().defaultNow(),
+  editedAt: timestamp('edited_at', { withTimezone: true }),
+}, (t) => [index('notes_capture_id_idx').on(t.captureId)])
+
+export const vocabularyTerms = pgTable('vocabulary_terms', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  term: text('term').notNull(),
+  soundsLike: jsonb('sounds_like').$type<string[]>().notNull().default([]),
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex('vocabulary_terms_term_idx').on(t.term)])
