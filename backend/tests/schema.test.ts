@@ -65,8 +65,11 @@ describe('schema', () => {
 
   it('rejects a capture type outside the enum', async () => {
     await expect(db.insert(captures).values({
+      // @ts-expect-error `podcast` is not in the capture_type enum. TypeScript reports the
+      // mismatch against the whole object literal rather than the offending property, so the
+      // directive has to sit here rather than on the `type` line. Silencing the compiler is
+      // the point: the test proves *Postgres* rejects the value, not merely that tsc would.
       clientId: '55555555-5555-5555-5555-555555555555',
-      // @ts-expect-error deliberately invalid to prove the DB constraint bites
       type: 'podcast',
       title: 'x', startedAt: new Date(), durationSeconds: 1, source: 'ios',
     })).rejects.toThrow()
