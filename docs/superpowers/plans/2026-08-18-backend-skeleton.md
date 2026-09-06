@@ -588,7 +588,8 @@ git commit -m "feat(api): add data model with PGlite-backed schema tests"
   - `authenticateRequest(request: Request, db: Database): Promise<AuthResult>` where
     `type AuthResult = { ok: true; deviceId: string } | { ok: false; reason: 'missing' | 'malformed' | 'unknown' | 'revoked' }`
   - `unauthorized(reason: string): Response` — a 401 JSON response
-  - `POST /api/devices` — registers a device, returns the key **once**
+  - `hasBootstrapSecret(request: Request): boolean` — gates device registration
+  - `POST /api/devices` — registers a device, returns the key **once**, behind the bootstrap secret
 
 - [ ] **Step 1: Write the failing auth tests**
 
@@ -600,7 +601,7 @@ import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices } from '@/db/schema'
 import {
-  generateDeviceKey, hashDeviceKey, authenticateRequest,
+  generateDeviceKey, hashDeviceKey, authenticateRequest, hasBootstrapSecret,
 } from '@/auth/deviceKey'
 import type { Database } from '@/db/client'
 
@@ -689,6 +690,41 @@ describe('authenticateRequest', () => {
     expect(after.lastSeenAt).not.toBeNull()
   })
 })
+
+describe('hasBootstrapSecret', () => {
+  const original = process.env.BOOTSTRAP_SECRET
+  afterEach(() => {
+    if (original === undefined) delete process.env.BOOTSTRAP_SECRET
+    else process.env.BOOTSTRAP_SECRET = original
+  })
+
+  function requestWithSecret(secret?: string): Request {
+    return new Request('https://example.test/api/devices', {
+      method: 'POST',
+      headers: secret ? { 'x-bootstrap-secret': secret } : {},
+    })
+  }
+
+  it('fails closed when no secret is configured', () => {
+    delete process.env.BOOTSTRAP_SECRET
+    expect(hasBootstrapSecret(requestWithSecret('anything'))).toBe(false)
+  })
+
+  it('rejects a wrong secret', () => {
+    process.env.BOOTSTRAP_SECRET = 'correct-horse'
+    expect(hasBootstrapSecret(requestWithSecret('wrong-horse'))).toBe(false)
+  })
+
+  it('rejects a missing header', () => {
+    process.env.BOOTSTRAP_SECRET = 'correct-horse'
+    expect(hasBootstrapSecret(requestWithSecret())).toBe(false)
+  })
+
+  it('accepts the configured secret', () => {
+    process.env.BOOTSTRAP_SECRET = 'correct-horse'
+    expect(hasBootstrapSecret(requestWithSecret('correct-horse'))).toBe(true)
+  })
+})
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -701,7 +737,7 @@ Expected: FAIL — cannot resolve `@/auth/deviceKey`.
 `backend/src/auth/deviceKey.ts`:
 
 ```ts
-import { randomBytes, createHash } from 'node:crypto'
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { devices } from '@/db/schema'
 import type { Database } from '@/db/client'
@@ -760,12 +796,37 @@ export async function authenticateRequest(
 export function unauthorized(reason: string): Response {
   return Response.json({ error: 'unauthorized', reason }, { status: 401 })
 }
+
+/**
+ * Gate for device registration.
+ *
+ * `POST /api/devices` mints a credential, so on a public URL it cannot be open — anyone who
+ * found it could enrol their own device and read every capture. v1 is single-user, so rather
+ * than build a login system we require a shared secret set only in the deployment environment.
+ *
+ * Fails closed: if `BOOTSTRAP_SECRET` is unset or empty, registration is refused entirely
+ * rather than silently allowed. A misconfigured deploy should be unusable, not unguarded.
+ */
+export function hasBootstrapSecret(request: Request): boolean {
+  const expected = process.env.BOOTSTRAP_SECRET
+  if (!expected) return false
+
+  const supplied = request.headers.get('x-bootstrap-secret')
+  if (!supplied) return false
+
+  // Compare fixed-length digests so the comparison cannot leak the secret's length or a
+  // matching prefix through timing. `timingSafeEqual` throws on unequal lengths, which is
+  // exactly why we hash first instead of comparing the raw strings.
+  const a = createHash('sha256').update(supplied).digest()
+  const b = createHash('sha256').update(expected).digest()
+  return timingSafeEqual(a, b)
+}
 ```
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `pnpm test tests/auth.test.ts`
-Expected: PASS — 9 tests.
+Expected: PASS — 14 tests.
 
 - [ ] **Step 5: Add the device registration endpoint**
 
@@ -774,7 +835,7 @@ Expected: PASS — 9 tests.
 ```ts
 import { getDb } from '@/db/client'
 import { devices } from '@/db/schema'
-import { generateDeviceKey, hashDeviceKey } from '@/auth/deviceKey'
+import { generateDeviceKey, hashDeviceKey, hasBootstrapSecret } from '@/auth/deviceKey'
 
 /**
  * Register a device and return its key.
@@ -783,10 +844,15 @@ import { generateDeviceKey, hashDeviceKey } from '@/auth/deviceKey'
  * Losing it means registering a new device, which is the correct trade for not keeping
  * credentials in the database.
  *
- * v1 is single-user, so this endpoint is intentionally unauthenticated. Before this backend is
- * exposed to anyone else it MUST be gated (a bootstrap secret, or real accounts).
+ * Gated on `BOOTSTRAP_SECRET`: this endpoint mints credentials, so leaving it open on a public
+ * URL would let anyone enrol a device and read every capture. The 403 deliberately says nothing
+ * about whether the secret is unset or merely wrong.
  */
 export async function POST(request: Request): Promise<Response> {
+  if (!hasBootstrapSecret(request)) {
+    return Response.json({ error: 'forbidden' }, { status: 403 })
+  }
+
   let name = 'Unnamed device'
   try {
     const body = await request.json()
@@ -1471,6 +1537,12 @@ console.log('Migrations applied.')
 ```
 # Provisioned Postgres. Never commit the real value — use `vercel env pull`.
 DATABASE_URL=postgresql://user:password@host/database
+
+# Shared secret required by POST /api/devices. Registration mints a credential, so this gate
+# is what stops a stranger who finds the URL from enrolling their own device. Generate with
+# `openssl rand -base64 32` and set it in the Vercel dashboard. If unset, registration is
+# refused entirely — the endpoint fails closed.
+BOOTSTRAP_SECRET=
 ```
 
 - [ ] **Step 2: Provision Postgres**
@@ -1497,14 +1569,21 @@ pnpm db:migrate
 
 Expected: `Migrations applied.` Verify the tables exist before continuing.
 
-- [ ] **Step 4: Deploy**
+- [ ] **Step 4: Set the bootstrap secret, then deploy**
+
+Generate the secret and set it on Vercel *before* the first deploy, so the device endpoint is
+never live without its gate. Do not paste the value into a chat message or a log.
 
 ```bash
 cd backend
+openssl rand -base64 32           # copy the output
+vercel env add BOOTSTRAP_SECRET   # paste when prompted; scope it to all environments
+printf 'BOOTSTRAP_SECRET=<paste>\n' >> .env.local   # for local dev; .env.local is gitignored
 vercel deploy
 ```
 
-Expected: a preview URL. Record it.
+Expected: a preview URL. Record it. Confirm the variable landed with `vercel env ls` — that
+prints names only, which is the only form safe to show.
 
 - [ ] **Step 5: Smoke-test the deployment**
 
@@ -1515,20 +1594,28 @@ BASE=<the preview URL from step 4>
 curl -s "$BASE/api/health"
 # Expect: {"ok":true,"service":"murmur-api"}
 
-# 2. Register a device; save the key (shown only once)
+# 2. Registration without the bootstrap secret must be refused
+curl -s -o /dev/null -w '%{http_code}\n' -X POST "$BASE/api/devices" \
+  -H 'content-type: application/json' -d '{"name":"should-fail"}'
+# Expect: 403
+
+# 3. Register a device; save the key (shown only once).
+# Read the secret from the environment — never paste it into the command line, where it
+# would land in shell history.
 KEY=$(curl -s -X POST "$BASE/api/devices" \
   -H 'content-type: application/json' \
+  -H "x-bootstrap-secret: $BOOTSTRAP_SECRET" \
   -d '{"name":"smoke-test"}' | python3 -c 'import sys,json; print(json.load(sys.stdin)["key"])')
 
-# 3. Unauthenticated read must be refused
+# 4. Unauthenticated read must be refused
 curl -s -o /dev/null -w '%{http_code}\n' "$BASE/api/captures"
 # Expect: 401
 
-# 4. Authenticated read succeeds
+# 5. Authenticated read succeeds
 curl -s "$BASE/api/captures" -H "authorization: Bearer $KEY"
 # Expect: {"items":[]}
 
-# 5. Sync a capture
+# 6. Sync a capture
 curl -s -X POST "$BASE/api/captures" \
   -H "authorization: Bearer $KEY" -H 'content-type: application/json' \
   -d '{"clientId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","type":"lecture",
@@ -1537,20 +1624,20 @@ curl -s -X POST "$BASE/api/captures" \
        "transcript":{"fullText":"Hello.","segments":[],"engine":"parakeet-tdt-v3"}}'
 # Expect: {"id":"...","created":true}
 
-# 6. Resend the identical payload — idempotency
-#    (repeat command 5 exactly)
+# 7. Resend the identical payload — idempotency
+#    (repeat command 6 exactly)
 # Expect: {"id":"<same id>","created":false}
 
-# 7. Confirm exactly one capture exists
+# 8. Confirm exactly one capture exists
 curl -s "$BASE/api/captures" -H "authorization: Bearer $KEY"
 # Expect: one item titled "Smoke test"
 ```
 
-All seven must behave as stated. Step 6 returning `created:true` twice means idempotency is broken — do not proceed to sub-project 3, because the iPhone's retry queue will duplicate every lecture.
+All eight must behave as stated. Command 7 returning `created:true` twice means idempotency is broken — do not proceed to sub-project 3, because the iPhone's retry queue will duplicate every lecture.
 
 - [ ] **Step 6: Write the README**
 
-`backend/README.md` must document: local setup (`pnpm install`, `vercel env pull`, `pnpm db:migrate`, `pnpm dev`), how to run tests (`pnpm test` — no database needed, PGlite runs in-process), every endpoint with an example request and response, how to register and revoke a device key, and the explicit warning that `POST /api/devices` is unauthenticated in v1 and must be gated before the backend is exposed to anyone else.
+`backend/README.md` must document: local setup (`pnpm install`, `vercel env pull`, `pnpm db:migrate`, `pnpm dev`), how to run tests (`pnpm test` — no database needed, PGlite runs in-process), every endpoint with an example request and response, how to register and revoke a device key (including passing the `x-bootstrap-secret` header), how to generate and set `BOOTSTRAP_SECRET`, and the note that registration fails closed with a 403 when that variable is unset.
 
 - [ ] **Step 7: Commit**
 
