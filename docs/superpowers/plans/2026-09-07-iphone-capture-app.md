@@ -396,6 +396,20 @@ final class BackoffPolicyTests: XCTestCase {
         }
     }
 
+    func testJitterNeverPushesADelayPastTheCeiling() {
+        // The interesting case is an attempt already at the ceiling: jitter applied afterwards
+        // would take it over, making `maximum` a suggestion rather than a bound. Sampled rather
+        // than reasoned about, because the failure is probabilistic.
+        let policy = BackoffPolicy(base: 10, multiplier: 2, maximum: 100, maximumAttempts: 20, jitter: 0.5)
+        for attempt in 1...20 {
+            for _ in 0..<50 {
+                let delay = policy.delay(forAttempt: attempt)
+                XCTAssertLessThanOrEqual(delay, 100)
+                XCTAssertGreaterThanOrEqual(delay, 0)
+            }
+        }
+    }
+
     func testStandardPolicyIsSaneForALecture() {
         let standard = BackoffPolicy.standard
         XCTAssertGreaterThan(standard.maximumAttempts, 5)
@@ -458,8 +472,13 @@ public struct BackoffPolicy: Equatable, Sendable {
         let raw = base * pow(multiplier, Double(n - 1))
         let capped = min(raw, maximum)
         guard jitter > 0 else { return capped }
+
         let spread = capped * jitter
-        return capped + Double.random(in: -spread...spread)
+        let jittered = capped + Double.random(in: -spread...spread)
+        // Clamped *after* jitter, not before. Jittering a value already at the ceiling would
+        // otherwise push it above `maximum` — with the standard policy, up to 12 minutes against
+        // a stated ceiling of 10 — which makes the field a suggestion rather than a bound.
+        return min(maximum, max(0, jittered))
     }
 
     public func shouldRetry(after failures: Int) -> Bool {
@@ -471,7 +490,7 @@ public struct BackoffPolicy: Equatable, Sendable {
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `./Scripts/run-tests.sh`
-Expected: PASS — 7 new tests.
+Expected: PASS — 8 new tests.
 
 - [ ] **Step 5: Commit**
 
