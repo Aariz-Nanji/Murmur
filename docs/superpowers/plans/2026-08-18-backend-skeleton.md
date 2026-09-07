@@ -1426,9 +1426,8 @@ export async function listCaptures(
   return [...byId.values()]
 }
 
-/** The capture types, as a runtime value so a query string can be checked against them. */
-const CAPTURE_TYPES = ['lecture', 'meeting', 'dictation'] as const
-
+// Reuses the `CAPTURE_TYPES` already declared at the top of this file alongside
+// `CapturePayload` — do NOT redeclare it here, that is a TS2451 duplicate declaration.
 export function isCaptureType(value: unknown): value is CapturePayload['type'] {
   return typeof value === 'string' && (CAPTURE_TYPES as readonly string[]).includes(value)
 }

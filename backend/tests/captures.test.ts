@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
-import { devices, captures, transcripts, bookmarks } from '@/db/schema'
+import { devices, captures, transcripts, bookmarks, notes } from '@/db/schema'
 import { generateDeviceKey, hashDeviceKey } from '@/auth/deviceKey'
 import { parseCapturePayload, syncCapture, listCaptures, getCapture, isCaptureType } from '@/api/captures'
 import type { Database } from '@/db/client'
@@ -178,6 +178,25 @@ describe('listCaptures', () => {
 
   it('returns an empty list when there is nothing', async () => {
     expect(await listCaptures(db)).toEqual([])
+  })
+
+  it('lists a capture once even when it has several note versions', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+
+    // Notes are versioned rather than overwritten — regeneration inserts a new row — so a
+    // capture with two versions is normal, not a corruption. The list query joins to notes to
+    // compute `hasNotes`, which fans one capture into one row per note; without the dedup the
+    // user's library would show the same lecture twice.
+    await db.insert(notes).values([
+      { captureId: id, sections: { summary: 'v1' }, model: 'test', promptVersion: '1' },
+      { captureId: id, sections: { summary: 'v2' }, model: 'test', promptVersion: '2' },
+    ])
+
+    const list = await listCaptures(db)
+    expect(list).toHaveLength(1)
+    expect(list[0].hasNotes).toBe(true)
   })
 })
 
