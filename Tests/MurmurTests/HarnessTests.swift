@@ -68,11 +68,16 @@ final class HarnessTests: XCTestCase {
         XCTAssertEqual(unwrapped, 7)
     }
 
-    func testUnwrapOfNilThrowsRatherThanCrashing() {
-        let optional: String? = nil
-        // Force-unwrapping would take the whole run down with it, losing every result after it.
-        XCTAssertThrowsError(try XCTUnwrap(optional))
-    }
+    // There is deliberately no test for `XCTUnwrap(nil)` here.
+    //
+    // Real XCTest records a failure *and* throws, and this harness now matches that. So any test
+    // that unwraps nil fails by definition — it cannot be written as a passing assertion, in
+    // either runner. The behaviour is verified instead by deliberately breaking
+    // `testUnwrapReturnsTheWrappedValue` and confirming the run reports it at the XCTUnwrap line;
+    // see the commit that introduced this file.
+    //
+    // What matters for the suite is that it throws rather than force-unwrapping: a crash would
+    // take the whole process down and lose every result scheduled after it.
 
     // MARK: - Error assertions
 

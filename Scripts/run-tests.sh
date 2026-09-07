@@ -24,12 +24,25 @@ for candidate in /Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/
   [[ -x "$candidate" ]] && SWIFT="$candidate" && break
 done
 
-if xcrun --find xctest >/dev/null 2>&1 && "$SWIFT" package describe >/dev/null 2>&1; then
+# `MURMUR_FORCE_HARNESS=1` runs the bundled harness even when Xcode is available.
+#
+# Worth having, because once Xcode is installed the fallback path stops being exercised and
+# quietly rots — and it is the only thing that works on a machine without Xcode. Running both
+# occasionally is also how a divergence between them gets caught: real XCTest's XCTUnwrap records
+# a failure as well as throwing, and the bundled one originally did not, which meant the same
+# test could pass under one runner and fail under the other.
+if [[ "${MURMUR_FORCE_HARNESS:-0}" != "1" ]] \
+   && xcrun --find xctest >/dev/null 2>&1 \
+   && "$SWIFT" package describe >/dev/null 2>&1; then
   echo "==> Running tests with SwiftPM"
   exec "$SWIFT" test
 fi
 
-echo "==> XCTest.framework unavailable; using the bundled harness"
+if [[ "${MURMUR_FORCE_HARNESS:-0}" == "1" ]]; then
+  echo "==> MURMUR_FORCE_HARNESS=1; using the bundled harness"
+else
+  echo "==> XCTest.framework unavailable; using the bundled harness"
+fi
 # Wipe first: the generated copies below are what actually get compiled, so a stale file left
 # from a deleted test would keep running — and keep failing — long after its source was gone.
 rm -rf "$OUT"
@@ -44,10 +57,28 @@ mkdir -p "$OUT"
 SOURCES=(
   Sources/MurmurCore/Input/HotkeyStateMachine.swift
   Sources/MurmurKit/Transcription/TextPostProcessor.swift
+  Sources/MurmurKit/Transcription/Transcriber.swift
   Sources/MurmurKit/Audio/AudioFormat.swift
   Sources/MurmurKit/Audio/AudioLevelMeter.swift
   Sources/MurmurKit/Audio/SampleAccumulator.swift
 )
+
+# Whole directories, added wholesale rather than file by file.
+#
+# Everything under Capture/ and Sync/ is deliberately dependency-free — Foundation only, no
+# AVFoundation, no FluidAudio, no model — precisely so it can be tested here. Globbing them means
+# adding a new type does not also mean remembering to edit this list, and forgetting to edit it
+# would look like the tests passing rather than like a file that never compiled.
+#
+# Files elsewhere in MurmurKit stay listed explicitly: ParakeetTranscriber pulls in FluidAudio and
+# ModelManager wants a model on disk, neither of which belongs in a suite that must run with no
+# network and no permissions.
+for directory in Sources/MurmurKit/Capture Sources/MurmurKit/Sync; do
+  [[ -d "$directory" ]] || continue
+  while IFS= read -r found; do
+    SOURCES+=("$found")
+  done < <(find "$directory" -name '*.swift' | sort)
+done
 
 TESTS=(Tests/MurmurTests/*.swift)
 HARNESS=(Tests/Harness/XCTest.swift Tests/Harness/main.swift)

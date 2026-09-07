@@ -240,10 +240,10 @@ public func XCTFail(
 /// The difference matters: a force-unwrap of nil takes the process down, so every test scheduled
 /// after it never runs and the report shows a crash rather than one failure.
 ///
-/// Unlike the assertions above, this **throws rather than recording**. The runner catches it and
-/// records using the file and line carried in the error, so the reported location is still the
-/// `XCTUnwrap` call. Throwing is also what lets `XCTAssertThrowsError(try XCTUnwrap(nil))` work,
-/// which is how the harness tests itself.
+/// It both **records a failure and throws**, which is what real XCTest does. Matching that
+/// exactly matters more than it might seem: the point of this harness is that a test behaves
+/// identically here and in Xcode, so a suite cannot pass under one and fail under the other.
+/// An earlier version only threw, and the difference showed up the moment Xcode was installed.
 public func XCTUnwrap<T>(
     _ expression: @autoclosure () throws -> T?,
     _ message: @autoclosure () -> String = "",
@@ -251,11 +251,9 @@ public func XCTUnwrap<T>(
     line: UInt = #line
 ) throws -> T {
     guard let value = try expression() else {
-        throw XCTUnwrapError(
-            message: "XCTUnwrap failed: expected a non-nil value. \(message())",
-            file: file,
-            line: line
-        )
+        let description = "XCTUnwrap failed: expected a non-nil value. \(message())"
+        TestReporter.record(description, file: file, line: line)
+        throw XCTUnwrapError(message: description, file: file, line: line)
     }
     return value
 }
@@ -306,8 +304,9 @@ public func runTestCase(
         try instance.setUpWithError()
         instance.setUp()
         try await body()
-    } catch let error as XCTUnwrapError {
-        TestReporter.record(error.message, file: error.file, line: error.line)
+    } catch is XCTUnwrapError {
+        // Already recorded at the XCTUnwrap call site, with the right line. Recording again here
+        // would report the same failure twice.
     } catch {
         TestReporter.record("test threw an unexpected error: \(error)", file: #filePath, line: #line)
     }
