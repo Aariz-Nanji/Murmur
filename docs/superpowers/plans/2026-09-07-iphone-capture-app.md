@@ -55,7 +55,10 @@ final class CapturePayloadTests: XCTestCase {
             clientId: UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!,
             type: .lecture,
             title: "Organic Chemistry — Week 3",
-            startedAt: Date(timeIntervalSince1970: 1_787_050_800),
+            // 2026-08-18T09:00:00Z. Verify with `date -u -r 1787043600` before changing it —
+            // an epoch constant that silently means a different hour turns a correct formatter
+            // into a mystery timezone bug.
+            startedAt: Date(timeIntervalSince1970: 1_787_043_600),
             durationSeconds: 5400,
             source: .ios,
             transcript: TranscriptPayload(
@@ -273,21 +276,28 @@ public struct CapturePayload: Codable, Equatable, Sendable {
 
     // MARK: - Coders
 
-    /// `.iso8601` alone drops fractional seconds; the backend parses with `new Date(...)`, which
-    /// accepts both, but the on-disk queue compares encoded payloads, so a stable, explicit
-    /// format matters more than what the server tolerates.
-    private static let dateFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        return formatter
-    }()
+    /// `Date.ISO8601FormatStyle`, not `ISO8601DateFormatter`.
+    ///
+    /// The formatter is a class and is not `Sendable`, so holding one in a `static let` is a
+    /// hard compile error under Swift 6 strict concurrency — "may have shared mutable state".
+    /// The format style is a `Sendable` value type and can be shared safely. Reaching for
+    /// `nonisolated(unsafe)` here would silence the compiler by asserting something about
+    /// `ISO8601DateFormatter`'s thread-safety that we have not verified.
+    ///
+    /// Fractional seconds are included because the on-disk queue compares encoded payloads, so a
+    /// stable explicit format matters more than what the server happens to tolerate. Parsing also
+    /// accepts input *without* fractional seconds, so a timestamp that has round-tripped through
+    /// the API still decodes.
+    private static let dateStyle = Date.ISO8601FormatStyle(
+        includingFractionalSeconds: true,
+        timeZone: .gmt
+    )
 
     public static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            try container.encode(dateFormatter.string(from: date))
+            try container.encode(date.formatted(dateStyle))
         }
         return encoder
     }()
@@ -296,7 +306,7 @@ public struct CapturePayload: Codable, Equatable, Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let raw = try decoder.singleValueContainer().decode(String.self)
-            guard let date = dateFormatter.date(from: raw) else {
+            guard let date = try? Date(raw, strategy: dateStyle) else {
                 throw DecodingError.dataCorrupted(.init(
                     codingPath: decoder.codingPath, debugDescription: "bad ISO 8601 date: \(raw)"
                 ))
