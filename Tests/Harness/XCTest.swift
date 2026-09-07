@@ -13,15 +13,54 @@ import Foundation
 
 /// Base class for a group of tests.
 ///
-/// `@objcMembers` (inherited by subclasses) is what lets the runner find `test…` methods
-/// through the Objective-C runtime, which is the same trick real XCTest uses.
+/// Still an `@objcMembers NSObject` subclass so these files remain ordinary XCTest the moment
+/// someone opens the package in Xcode, even though this harness no longer uses the Objective-C
+/// runtime to find tests — see `RegisteredTest` below for why it stopped.
 @objcMembers
 open class XCTestCase: NSObject {
     open func setUp() {}
     open func tearDown() {}
 
+    /// Throwing variants. Real XCTest offers both; a test whose fixture setup can fail — creating
+    /// a temporary directory, say — wants the throwing one so the failure is reported rather than
+    /// silently leaving a broken fixture behind.
+    ///
+    /// This harness calls `setUpWithError()` before `setUp()`, and tears down in the reverse
+    /// order. No suite here overrides both, so the ordering is unobservable in practice; it is
+    /// written down so it stays deliberate rather than accidental.
+    open func setUpWithError() throws {}
+    open func tearDownWithError() throws {}
+
     // `required` so the runner can instantiate a suite from its metatype.
     public required override init() { super.init() }
+}
+
+/// Thrown by `XCTUnwrap`. Carries the call site so the runner reports the line that actually
+/// failed rather than the line inside the runner that caught it.
+public struct XCTUnwrapError: Error {
+    public let message: String
+    public let file: StaticString
+    public let line: UInt
+}
+
+/// One runnable test, as emitted by the generator in `Scripts/run-tests.sh`.
+///
+/// Tests used to be discovered through the Objective-C runtime, the way real XCTest does. That
+/// worked until the suite grew `async` tests: `perform(selector)` is a synchronous message send,
+/// an `async` method is not exposed as a plain selector, and the result was that async tests were
+/// never discovered *and never reported missing*. A suite of them passed having run nothing.
+/// Generating an explicit registry trades a little machinery for the guarantee that every test in
+/// the file is actually called.
+public struct RegisteredTest {
+    public let suite: String
+    public let name: String
+    public let run: () async -> Void
+
+    public init(suite: String, name: String, run: @escaping () async -> Void) {
+        self.suite = suite
+        self.name = name
+        self.run = run
+    }
 }
 
 /// Collects failures for the test currently running.
@@ -192,4 +231,93 @@ public func XCTFail(
     line: UInt = #line
 ) {
     TestReporter.record("XCTFail: \(message())", file: file, line: line)
+}
+
+// MARK: - Unwrapping and error assertions
+
+/// Unwrap an optional, failing the test instead of crashing the whole run.
+///
+/// The difference matters: a force-unwrap of nil takes the process down, so every test scheduled
+/// after it never runs and the report shows a crash rather than one failure.
+///
+/// Unlike the assertions above, this **throws rather than recording**. The runner catches it and
+/// records using the file and line carried in the error, so the reported location is still the
+/// `XCTUnwrap` call. Throwing is also what lets `XCTAssertThrowsError(try XCTUnwrap(nil))` work,
+/// which is how the harness tests itself.
+public func XCTUnwrap<T>(
+    _ expression: @autoclosure () throws -> T?,
+    _ message: @autoclosure () -> String = "",
+    file: StaticString = #filePath,
+    line: UInt = #line
+) throws -> T {
+    guard let value = try expression() else {
+        throw XCTUnwrapError(
+            message: "XCTUnwrap failed: expected a non-nil value. \(message())",
+            file: file,
+            line: line
+        )
+    }
+    return value
+}
+
+/// Assert that an expression throws, optionally inspecting what it threw.
+public func XCTAssertThrowsError<T>(
+    _ expression: @autoclosure () throws -> T,
+    _ message: @autoclosure () -> String = "",
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    _ handler: (any Error) -> Void = { _ in }
+) {
+    do {
+        _ = try expression()
+        TestReporter.record("XCTAssertThrowsError failed: no error was thrown. \(message())",
+                            file: file, line: line)
+    } catch {
+        handler(error)
+    }
+}
+
+public func XCTAssertNoThrow<T>(
+    _ expression: @autoclosure () throws -> T,
+    _ message: @autoclosure () -> String = "",
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    do {
+        _ = try expression()
+    } catch {
+        TestReporter.record("XCTAssertNoThrow failed: threw \(error). \(message())",
+                            file: file, line: line)
+    }
+}
+
+// MARK: - Running one test
+
+/// Runs a single test with its fixture hooks, turning anything thrown into a recorded failure.
+///
+/// Called from the generated registry rather than by hand. `body` is `async throws` so one shape
+/// covers sync, throwing, async and async-throwing tests; the generator emits the matching
+/// `try`/`await` prefix so no call site gets a spurious warning.
+public func runTestCase(
+    _ instance: XCTestCase,
+    _ body: () async throws -> Void
+) async {
+    do {
+        try instance.setUpWithError()
+        instance.setUp()
+        try await body()
+    } catch let error as XCTUnwrapError {
+        TestReporter.record(error.message, file: error.file, line: error.line)
+    } catch {
+        TestReporter.record("test threw an unexpected error: \(error)", file: #filePath, line: #line)
+    }
+
+    // Teardown runs even when the body threw: a test that fails halfway must still release its
+    // temporary directory, or the next test inherits the mess and fails for the wrong reason.
+    instance.tearDown()
+    do {
+        try instance.tearDownWithError()
+    } catch {
+        TestReporter.record("tearDownWithError threw: \(error)", file: #filePath, line: #line)
+    }
 }

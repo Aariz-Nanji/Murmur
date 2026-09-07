@@ -1,11 +1,11 @@
-// Discovers and runs every XCTestCase subclass, the way a test bundle would.
+// Runs every test in the generated registry.
 //
-// Test discovery uses the Objective-C runtime: walk the loaded classes, keep the ones that
-// descend from XCTestCase, and invoke every method whose selector starts with "test". That is
-// the same mechanism real XCTest uses, which is why the test files need no annotations.
+// The registry (`GeneratedRegistry.swift`) is produced by Scripts/run-tests.sh from the test
+// sources immediately before compilation. See `RegisteredTest` in XCTest.swift for why discovery
+// is generated rather than done through the Objective-C runtime — the short version is that
+// `perform(selector)` cannot run an `async` test, and failed to run them *silently*.
 
 import Foundation
-import ObjectiveC
 
 struct TestResult {
     let suite: String
@@ -14,70 +14,28 @@ struct TestResult {
     var passed: Bool { failures.isEmpty }
 }
 
-func discoverSuites() -> [XCTestCase.Type] {
-    // Only look at classes defined in *this* binary. Enumerating every loaded class means
-    // touching Objective-C internals that are not safe to introspect or message — doing so
-    // crashes in the Foundation deallocation machinery.
-    guard let image = class_getImageName(XCTestCase.self) else { return [] }
-
-    var count: UInt32 = 0
-    guard let names = objc_copyClassNamesForImage(image, &count) else { return [] }
-    defer { free(UnsafeMutableRawPointer(names)) }
-
-    var suites: [XCTestCase.Type] = []
-    for index in 0..<Int(count) {
-        let name = String(cString: names[index])
-        guard let candidate = objc_getClass(name) as? AnyClass else { continue }
-
-        // Walk up the hierarchy rather than using `is`, which would need a metatype cast.
-        var superclass: AnyClass? = class_getSuperclass(candidate)
-        while let current = superclass {
-            if current == XCTestCase.self {
-                if let suite = candidate as? XCTestCase.Type { suites.append(suite) }
-                break
-            }
-            superclass = class_getSuperclass(current)
-        }
-    }
-    return suites.sorted { String(describing: $0) < String(describing: $1) }
-}
-
-func testMethods(of suite: XCTestCase.Type) -> [Selector] {
-    var count: UInt32 = 0
-    guard let methods = class_copyMethodList(suite, &count) else { return [] }
-    defer { free(methods) }
-
-    var selectors: [Selector] = []
-    for index in 0..<Int(count) {
-        let selector = method_getName(methods[index])
-        let name = NSStringFromSelector(selector)
-        // Zero-argument methods only: a selector containing ':' takes parameters.
-        if name.hasPrefix("test"), !name.contains(":") {
-            selectors.append(selector)
-        }
-    }
-    return selectors.sorted { NSStringFromSelector($0) < NSStringFromSelector($1) }
-}
-
 // MARK: - Run
 
 var results: [TestResult] = []
 let started = Date()
+let registered = makeRegisteredTests()
 
-for suite in discoverSuites() {
-    let suiteName = String(describing: suite)
-    for selector in testMethods(of: suite) {
-        let instance = suite.init()
-        TestReporter.currentFailures = []
-        instance.setUp()
-        instance.perform(selector)
-        instance.tearDown()
-        results.append(TestResult(
-            suite: suiteName,
-            name: NSStringFromSelector(selector),
-            failures: TestReporter.currentFailures
-        ))
-    }
+// A registry that came back empty means the generator matched nothing — a broken regex, a renamed
+// file, a changed class declaration. Reporting "0 tests passed" as success is precisely the
+// silent-failure mode this harness exists to prevent, so treat it as fatal.
+if registered.isEmpty {
+    print("✗ no tests were discovered — the registry generator matched nothing")
+    exit(1)
+}
+
+for test in registered {
+    TestReporter.currentFailures = []
+    await test.run()
+    results.append(TestResult(
+        suite: test.suite,
+        name: test.name,
+        failures: TestReporter.currentFailures
+    ))
 }
 
 // MARK: - Report
