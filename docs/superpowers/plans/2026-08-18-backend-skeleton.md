@@ -1267,7 +1267,7 @@ git commit -m "feat(api): add idempotent capture sync endpoint"
 Append to `backend/tests/captures.test.ts`:
 
 ```ts
-import { listCaptures, getCapture } from '@/api/captures'
+import { listCaptures, getCapture, isCaptureType } from '@/api/captures'
 
 describe('listCaptures', () => {
   it('returns newest first', async () => {
@@ -1313,6 +1313,21 @@ describe('listCaptures', () => {
   })
 })
 
+describe('isCaptureType', () => {
+  it('accepts every valid capture type', () => {
+    expect(isCaptureType('lecture')).toBe(true)
+    expect(isCaptureType('meeting')).toBe(true)
+    expect(isCaptureType('dictation')).toBe(true)
+  })
+
+  it('rejects anything else, so a bad query string never reaches the enum column', () => {
+    expect(isCaptureType('podcast')).toBe(false)
+    expect(isCaptureType('')).toBe(false)
+    expect(isCaptureType(null)).toBe(false)
+    expect(isCaptureType(3)).toBe(false)
+  })
+})
+
 describe('getCapture', () => {
   it('returns the capture with its transcript and bookmarks', async () => {
     const parsed = parseCapturePayload(validPayload)
@@ -1323,6 +1338,13 @@ describe('getCapture', () => {
     expect(detail?.transcript?.fullText).toBe('Today we cover stereochemistry.')
     expect(detail?.bookmarks).toHaveLength(1)
     expect(detail?.notes).toEqual([])
+  })
+
+  it('returns null for a malformed id rather than erroring', async () => {
+    // Postgres rejects a non-uuid literal against a uuid column with an error, so without a
+    // shape check this would be a 500 instead of a 404.
+    expect(await getCapture(db, 'banana')).toBeNull()
+    expect(await getCapture(db, '123')).toBeNull()
   })
 
   it('returns null for an unknown id', async () => {
@@ -1404,10 +1426,28 @@ export async function listCaptures(
   return [...byId.values()]
 }
 
+/** The capture types, as a runtime value so a query string can be checked against them. */
+const CAPTURE_TYPES = ['lecture', 'meeting', 'dictation'] as const
+
+export function isCaptureType(value: unknown): value is CapturePayload['type'] {
+  return typeof value === 'string' && (CAPTURE_TYPES as readonly string[]).includes(value)
+}
+
+/**
+ * Postgres `uuid` columns reject a malformed literal with an error rather than simply not
+ * matching, so an id from a URL path has to be shape-checked before it reaches a query —
+ * otherwise `/api/captures/banana` is a 500 instead of a 404.
+ */
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 export async function getCapture(
   db: Database,
   id: string,
 ): Promise<CaptureDetail | null> {
+  // A malformed id cannot name a capture, so this is "not found" rather than an error.
+  if (!UUID_PATTERN.test(id)) return null
+
   const [capture] = await db.select().from(captures).where(eq(captures.id, id)).limit(1)
   if (!capture) return null
 
@@ -1446,7 +1486,7 @@ Expected: PASS — all tests across all files.
 Append to `backend/src/app/api/captures/route.ts`:
 
 ```ts
-import { listCaptures } from '@/api/captures'
+import { listCaptures, isCaptureType } from '@/api/captures'
 
 export async function GET(request: Request): Promise<Response> {
   const db = getDb()
@@ -1455,13 +1495,24 @@ export async function GET(request: Request): Promise<Response> {
   if (!auth.ok) return unauthorized(auth.reason)
 
   const url = new URL(request.url)
-  const type = url.searchParams.get('type') ?? undefined
+
+  // `type` reaches an enum column, and Postgres errors on a value outside the enum rather than
+  // returning nothing. Validating here turns `?type=garbage` into a 400 the client can read
+  // instead of a 500 it cannot.
+  const rawType = url.searchParams.get('type')
+  if (rawType !== null && !isCaptureType(rawType)) {
+    return Response.json(
+      { error: 'invalid_type', detail: 'type must be lecture, meeting or dictation' },
+      { status: 400 },
+    )
+  }
+
   const limitParam = Number(url.searchParams.get('limit'))
   const limit = Number.isFinite(limitParam) && limitParam > 0
     ? Math.min(limitParam, 200)
     : undefined
 
-  const items = await listCaptures(db, { type: type as never, limit })
+  const items = await listCaptures(db, { type: rawType ?? undefined, limit })
   return Response.json({ items })
 }
 ```
