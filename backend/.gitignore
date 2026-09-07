@@ -4,6 +4,11 @@ node_modules/
 *.tsbuildinfo
 next-env.d.ts
 
+# Dropped in by the Neon marketplace integration, not part of the application.
+.agents/
+.claude/
+skills-lock.json
+
 # Every real env file. Broad on purpose: a new .env.production must never be
 # committable by accident just because nobody thought to add it here.
 .env*
