@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices, captures, transcripts, bookmarks } from '@/db/schema'
 import { generateDeviceKey, hashDeviceKey } from '@/auth/deviceKey'
-import { parseCapturePayload, syncCapture } from '@/api/captures'
+import { parseCapturePayload, syncCapture, listCaptures, getCapture, isCaptureType } from '@/api/captures'
 import type { Database } from '@/db/client'
 
 let db: Database
@@ -134,5 +134,89 @@ describe('syncCapture', () => {
     expect(await db.select().from(captures)).toHaveLength(0)
     expect(await db.select().from(transcripts)).toHaveLength(0)
     expect(await db.select().from(bookmarks)).toHaveLength(0)
+  })
+})
+
+describe('listCaptures', () => {
+  it('returns newest first', async () => {
+    const base = parseCapturePayload(validPayload)
+    if (!base.ok) throw new Error(base.error)
+    await syncCapture(db, deviceId, base.value)
+
+    const older = parseCapturePayload({
+      ...validPayload,
+      clientId: '88888888-8888-8888-8888-888888888888',
+      title: 'Earlier lecture',
+      startedAt: '2026-08-11T09:00:00.000Z',
+    })
+    if (!older.ok) throw new Error(older.error)
+    await syncCapture(db, deviceId, older.value)
+
+    const list = await listCaptures(db)
+    expect(list).toHaveLength(2)
+    expect(list[0].title).toBe('Organic Chemistry — Week 3')
+    expect(list[1].title).toBe('Earlier lecture')
+    expect(list[0].hasNotes).toBe(false)
+  })
+
+  it('filters by type', async () => {
+    const lecture = parseCapturePayload(validPayload)
+    if (!lecture.ok) throw new Error(lecture.error)
+    await syncCapture(db, deviceId, lecture.value)
+
+    const meeting = parseCapturePayload({
+      ...validPayload,
+      clientId: '77777777-7777-7777-7777-777777777777',
+      type: 'meeting',
+      title: 'Standup',
+    })
+    if (!meeting.ok) throw new Error(meeting.error)
+    await syncCapture(db, deviceId, meeting.value)
+
+    expect(await listCaptures(db, { type: 'meeting' })).toHaveLength(1)
+  })
+
+  it('returns an empty list when there is nothing', async () => {
+    expect(await listCaptures(db)).toEqual([])
+  })
+})
+
+describe('isCaptureType', () => {
+  it('accepts every valid capture type', () => {
+    expect(isCaptureType('lecture')).toBe(true)
+    expect(isCaptureType('meeting')).toBe(true)
+    expect(isCaptureType('dictation')).toBe(true)
+  })
+
+  it('rejects anything else, so a bad query string never reaches the enum column', () => {
+    expect(isCaptureType('podcast')).toBe(false)
+    expect(isCaptureType('')).toBe(false)
+    expect(isCaptureType(null)).toBe(false)
+    expect(isCaptureType(3)).toBe(false)
+  })
+})
+
+describe('getCapture', () => {
+  it('returns the capture with its transcript and bookmarks', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+
+    const detail = await getCapture(db, id)
+    expect(detail?.transcript?.fullText).toBe('Today we cover stereochemistry.')
+    expect(detail?.bookmarks).toHaveLength(1)
+    expect(detail?.notes).toEqual([])
+  })
+
+  it('returns null for a malformed id rather than erroring', async () => {
+    // Postgres rejects a non-uuid literal against a uuid column with an error, so without a
+    // shape check this would be a 500 instead of a 404.
+    expect(await getCapture(db, 'banana')).toBeNull()
+    expect(await getCapture(db, '123')).toBeNull()
+  })
+
+  it('returns null for an unknown id', async () => {
+    const missing = await getCapture(db, '00000000-0000-0000-0000-000000000000')
+    expect(missing).toBeNull()
   })
 })

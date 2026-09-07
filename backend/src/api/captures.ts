@@ -1,5 +1,5 @@
-import { eq } from 'drizzle-orm'
-import { captures, transcripts, bookmarks } from '@/db/schema'
+import { eq, desc, and } from 'drizzle-orm'
+import { captures, transcripts, bookmarks, notes } from '@/db/schema'
 import type { Database } from '@/db/client'
 import type { TranscriptSegment } from '@/db/types'
 
@@ -157,4 +157,113 @@ export async function syncCapture(
 
     return { id: captureId, created: !existing }
   })
+}
+
+export interface CaptureSummary {
+  id: string
+  type: CapturePayload['type']
+  title: string
+  startedAt: Date
+  durationSeconds: number
+  status: string
+  hasNotes: boolean
+}
+
+export interface CaptureDetail extends CaptureSummary {
+  transcript: { fullText: string; segments: TranscriptSegment[]; engine: string } | null
+  bookmarks: { atMs: number; label: string | null }[]
+  notes: { id: string; sections: unknown; model: string; generatedAt: Date }[]
+}
+
+/**
+ * Summaries only — the library view shows dozens of captures and must not drag their full
+ * transcripts across the wire. The detail endpoint fetches the text.
+ */
+export async function listCaptures(
+  db: Database,
+  options: { limit?: number; type?: CapturePayload['type'] } = {},
+): Promise<CaptureSummary[]> {
+  const rows = await db.select({
+    id: captures.id,
+    type: captures.type,
+    title: captures.title,
+    startedAt: captures.startedAt,
+    durationSeconds: captures.durationSeconds,
+    status: captures.status,
+    noteId: notes.id,
+  })
+    .from(captures)
+    .leftJoin(notes, eq(notes.captureId, captures.id))
+    .where(options.type ? eq(captures.type, options.type) : undefined)
+    .orderBy(desc(captures.startedAt))
+    .limit(options.limit ?? 100)
+
+  // The left join yields one row per note, so collapse back to one entry per capture.
+  const byId = new Map<string, CaptureSummary>()
+  for (const row of rows) {
+    const existing = byId.get(row.id)
+    if (existing) {
+      existing.hasNotes = existing.hasNotes || row.noteId !== null
+      continue
+    }
+    byId.set(row.id, {
+      id: row.id,
+      type: row.type,
+      title: row.title,
+      startedAt: row.startedAt,
+      durationSeconds: row.durationSeconds,
+      status: row.status,
+      hasNotes: row.noteId !== null,
+    })
+  }
+  return [...byId.values()]
+}
+
+// Reuses the `CAPTURE_TYPES` declared above (with `CapturePayload`) as the runtime value to
+// check a query string against — declaring it a second time here would redeclare the same
+// block-scoped identifier and fail to compile.
+export function isCaptureType(value: unknown): value is CapturePayload['type'] {
+  return typeof value === 'string' && (CAPTURE_TYPES as readonly string[]).includes(value)
+}
+
+/**
+ * Postgres `uuid` columns reject a malformed literal with an error rather than simply not
+ * matching, so an id from a URL path has to be shape-checked before it reaches a query —
+ * otherwise `/api/captures/banana` is a 500 instead of a 404.
+ */
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export async function getCapture(
+  db: Database,
+  id: string,
+): Promise<CaptureDetail | null> {
+  // A malformed id cannot name a capture, so this is "not found" rather than an error.
+  if (!UUID_PATTERN.test(id)) return null
+
+  const [capture] = await db.select().from(captures).where(eq(captures.id, id)).limit(1)
+  if (!capture) return null
+
+  const [transcript] = await db.select().from(transcripts)
+    .where(eq(transcripts.captureId, id)).limit(1)
+  const marks = await db.select().from(bookmarks).where(eq(bookmarks.captureId, id))
+  const noteRows = await db.select().from(notes)
+    .where(eq(notes.captureId, id)).orderBy(desc(notes.generatedAt))
+
+  return {
+    id: capture.id,
+    type: capture.type,
+    title: capture.title,
+    startedAt: capture.startedAt,
+    durationSeconds: capture.durationSeconds,
+    status: capture.status,
+    hasNotes: noteRows.length > 0,
+    transcript: transcript
+      ? { fullText: transcript.fullText, segments: transcript.segments, engine: transcript.engine }
+      : null,
+    bookmarks: marks.map((m) => ({ atMs: m.atMs, label: m.label })),
+    notes: noteRows.map((n) => ({
+      id: n.id, sections: n.sections, model: n.model, generatedAt: n.generatedAt,
+    })),
+  }
 }
