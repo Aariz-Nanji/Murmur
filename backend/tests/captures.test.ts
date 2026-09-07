@@ -115,4 +115,24 @@ describe('syncCapture', () => {
       .where(eq(transcripts.captureId, id))
     expect(transcript.fullText).toBe('Corrected text.')
   })
+
+  it('rolls back the whole sync when a later write fails', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+
+    // `at_ms` is int4. A value past its range fails at the *last* write in the transaction,
+    // after the capture and transcript rows have already been inserted — which is exactly the
+    // shape of the bug this guards against. Without the transaction a capture would survive
+    // with no transcript: a sync that reports success while having silently lost the recording.
+    const doomed = {
+      ...parsed.value,
+      bookmarks: [{ atMs: 9_999_999_999, label: 'out of int4 range' }],
+    }
+
+    await expect(syncCapture(db, deviceId, doomed)).rejects.toThrow()
+
+    expect(await db.select().from(captures)).toHaveLength(0)
+    expect(await db.select().from(transcripts)).toHaveLength(0)
+    expect(await db.select().from(bookmarks)).toHaveLength(0)
+  })
 })
