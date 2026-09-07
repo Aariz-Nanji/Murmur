@@ -1,7 +1,11 @@
 node_modules/
 .next/
-.env
-.env.local
 .vercel
 *.tsbuildinfo
 next-env.d.ts
+
+# Every real env file. Broad on purpose: a new .env.production must never be
+# committable by accident just because nobody thought to add it here.
+.env*
+# ...except the template, which carries names and comments but no values.
+!.env.example
