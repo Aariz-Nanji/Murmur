@@ -54,30 +54,42 @@ mkdir -p "$OUT"
 # Most of these now live in MurmurKit (the cross-platform target) rather than MurmurCore; the
 # harness flattens both into one module anyway, so the split only shows up in these paths and
 # in which `@testable import` each test file writes.
-SOURCES=(
-  Sources/MurmurCore/Input/HotkeyStateMachine.swift
-  Sources/MurmurKit/Transcription/TextPostProcessor.swift
-  Sources/MurmurKit/Transcription/Transcriber.swift
-  Sources/MurmurKit/Audio/AudioFormat.swift
-  Sources/MurmurKit/Audio/AudioLevelMeter.swift
-  Sources/MurmurKit/Audio/SampleAccumulator.swift
+# Everything in MurmurKit, minus a short exclusion list. Deny-list, not allow-list — the
+# direction matters.
+#
+# This used to be an allow-list, and it failed exactly the way allow-lists do: a new source file
+# was written, the file was never compiled into the harness, and the symptom was "cannot find X in
+# scope" under one runner while `swift test` passed. A file silently missing from the build is the
+# same class of failure as a test that silently never runs, which this harness has already been
+# bitten by once.
+#
+# Inverted, the failure mode inverts with it: a new file is compiled by default, and the only way
+# to lose one is to name it below on purpose.
+EXCLUDED_SOURCES=(
+  # Imports FluidAudio, which the harness has no way to link. Its logic is exercised through the
+  # `Transcriber` protocol and `StubTranscriber` instead.
+  Sources/MurmurKit/Transcription/ParakeetTranscriber.swift
 )
 
-# Whole directories, added wholesale rather than file by file.
-#
-# Everything under Capture/ and Sync/ is deliberately dependency-free — Foundation only, no
-# AVFoundation, no FluidAudio, no model — precisely so it can be tested here. Globbing them means
-# adding a new type does not also mean remembering to edit this list, and forgetting to edit it
-# would look like the tests passing rather than like a file that never compiled.
-#
-# Files elsewhere in MurmurKit stay listed explicitly: ParakeetTranscriber pulls in FluidAudio and
-# ModelManager wants a model on disk, neither of which belongs in a suite that must run with no
-# network and no permissions.
-for directory in Sources/MurmurKit/Capture Sources/MurmurKit/Sync; do
-  [[ -d "$directory" ]] || continue
-  while IFS= read -r found; do
-    SOURCES+=("$found")
-  done < <(find "$directory" -name '*.swift' | sort)
+SOURCES=(
+  Sources/MurmurCore/Input/HotkeyStateMachine.swift
+)
+
+while IFS= read -r found; do
+  skip=""
+  for excluded in "${EXCLUDED_SOURCES[@]}"; do
+    [[ "$found" == "$excluded" ]] && skip=1 && break
+  done
+  [[ -n "$skip" ]] || SOURCES+=("$found")
+done < <(find Sources/MurmurKit -name '*.swift' | sort)
+
+# A stale exclusion is silent rot: the named file gets renamed or deleted, the entry stops
+# matching anything, and nobody notices until something else breaks. Fail loudly instead.
+for excluded in "${EXCLUDED_SOURCES[@]}"; do
+  if [[ ! -f "$excluded" ]]; then
+    echo "Excluded source '$excluded' no longer exists; update EXCLUDED_SOURCES." >&2
+    exit 1
+  fi
 done
 
 TESTS=(Tests/MurmurTests/*.swift)
