@@ -1406,6 +1406,14 @@ public struct SyncOutcome: Equatable, Sendable {
     public let id: String
     /// False when the server already had this `clientId` — a successful idempotent replay.
     public let created: Bool
+
+    // Explicitly public: this is the return type of a public protocol method, and a synthesised
+    // memberwise initialiser is only internal. Without this, nothing outside MurmurKit could
+    // implement `CaptureSyncing` — including a test double in the iOS app target.
+    public init(id: String, created: Bool) {
+        self.id = id
+        self.created = created
+    }
 }
 
 public struct DeviceRegistration: Codable, Equatable, Sendable {
@@ -1740,6 +1748,14 @@ public struct DrainReport: Equatable, Sendable {
     public var synced = 0
     public var deferred = 0
     public var parked = 0
+
+    // Public for the same reason as `SyncOutcome`: a synthesised memberwise initialiser is only
+    // internal, and this is returned from a public API.
+    public init(synced: Int = 0, deferred: Int = 0, parked: Int = 0) {
+        self.synced = synced
+        self.deferred = deferred
+        self.parked = parked
+    }
 }
 
 /// A durable outbox for transcripts.
