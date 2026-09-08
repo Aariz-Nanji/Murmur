@@ -919,6 +919,8 @@ A 90-minute recording cannot be loaded into memory as one `[Float]` array and ha
 
 **Note on segment timing:** segments come from *chunk boundaries*, not from token-level timings. `TranscriptionResult` carries no per-word timing and FluidAudio's Parakeet path does not expose one here. Chunk boundaries are honest about what is known: each segment's `startMs`/`endMs` bound the audio that produced its text.
 
+**Note on memory, so the claim is not overstated:** chunking bounds what the *model* sees. It does not bound what the *process* holds — the caller still passes the whole recording as one `[Float]`, ~344 MB for 90 minutes at 16 kHz, alongside a ~471 MB model. Making the process constant-memory means streaming from the audio file rather than accepting an array, which requires AVFoundation and therefore cannot live in `MurmurKit`. Task 12 is where the whole-array assumption is actually made and where it would be fixed. Recorded here rather than quietly implied to be solved.
+
 **Files:**
 - Create: `Sources/MurmurKit/Transcription/ChunkedTranscriber.swift`
 - Test: `Tests/MurmurTests/ChunkedTranscriberTests.swift`
@@ -1078,11 +1080,22 @@ public enum ChunkPlan {
 
 /// Transcribes a long recording in fixed-length chunks.
 ///
-/// Two reasons this exists rather than one call to `transcribe(_:)`. Memory: a 90-minute
-/// recording at 16 kHz is ~86 million floats, and holding both it and the model's working set is
-/// what makes a phone kill the app. Timeline: the backend and the detail screen both want
-/// `TranscriptSegment`s, and chunk boundaries give honest ones — each segment's times bound
-/// exactly the audio that produced its text.
+/// Two reasons this exists rather than one call to `transcribe(_:)`.
+///
+/// **The model's working set.** Handing Parakeet 90 minutes at once makes its intermediate
+/// tensors enormous; 30-second chunks keep that roughly constant regardless of lecture length.
+///
+/// **The timeline.** The backend and the detail screen both want `TranscriptSegment`s, and chunk
+/// boundaries give honest ones — each segment's times bound exactly the audio that produced its
+/// text. `TranscriptionResult` carries no per-word timing, so this is the finest granularity
+/// that is actually known rather than guessed.
+///
+/// **What this does NOT solve:** the caller still holds the whole recording as one `[Float]`.
+/// At 16 kHz that is ~86 million floats, ~344 MB, for a 90-minute lecture — on top of the
+/// ~471 MB model. Chunking bounds what the *model* sees, not what the *process* holds. Making
+/// the process constant-memory means streaming from the audio file instead of taking an array,
+/// which needs AVFoundation and so cannot live in this target. See Task 12, which decodes the
+/// file; that is where the whole-array assumption is actually made, and where it would be fixed.
 public struct ChunkedTranscriber: Sendable {
 
     private let transcriber: any Transcriber
