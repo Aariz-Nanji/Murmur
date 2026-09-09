@@ -1947,24 +1947,30 @@ things to patch over by excluding files.
 
 - [ ] **Step 2: Create the app project**
 
-In Xcode: File → New → Project → iOS → App.
-- Product Name: `MurmurNotes`
-- Interface: SwiftUI, Language: Swift
-- Save into `ios/`
-- Bundle identifier: `com.aariznanji.murmurnotes`
-- Minimum deployment: iOS 17.0
+The original draft of this step said "In Xcode: File → New → Project". That is unexecutable by
+anything without hands, and this plan is run by agents. The project is therefore checked in as a
+hand-written `project.pbxproj` rather than generated — no XcodeGen dependency, and the file is
+reviewable in a diff like everything else.
 
-Then File → Add Package Dependencies → Add Local → select the repository root, and add the
-`MurmurKit` library to the app target.
+**This step is done by the orchestrator, not a task agent**, because getting a `pbxproj` right is
+iterative and its verification is simply "does `xcodebuild` succeed". See `ios/` in the
+repository. The structure is:
 
-- [ ] **Step 3: Add the capability entries**
+```
+ios/
+  MurmurNotes.xcodeproj/project.pbxproj   # one app target, local SPM dependency on MurmurKit
+  MurmurNotes/MurmurNotesApp.swift
+  MurmurNotes/Info.plist
+```
 
-In the target's Info tab, add:
-- `NSMicrophoneUsageDescription` — "Murmur records lectures and meetings so it can transcribe them on this iPhone."
-- `UIBackgroundModes` → `audio`
-
-The microphone string is user-visible; it must say what the recording is *for*, or the prompt
-reads as a permission grab.
+Key details a reader will want:
+- The app target depends on the **`MurmurKit` library product** via `XCLocalSwiftPackageReference`
+  pointing at the repository root, so there is one copy of the source, not a fork.
+- `IPHONEOS_DEPLOYMENT_TARGET` is 17.0, matching `Package.swift`.
+- `PRODUCT_BUNDLE_IDENTIFIER` is `com.aariznanji.murmurnotes` — deliberately *not* the macOS app's
+  `com.aariznanji.murmur`, which has its own TCC grants that must not be disturbed.
+- `CODE_SIGNING_ALLOWED = NO` for simulator builds, so CI and agents can build without an
+  identity. A physical-device build in Task 12 needs a real one.
 
 - [ ] **Step 4: Write the app entry point**
 
@@ -1994,7 +2000,7 @@ struct MurmurNotesApp: App {
 
 ```bash
 xcodebuild -project ios/MurmurNotes.xcodeproj -scheme MurmurNotes \
-  -destination 'platform=iOS Simulator,name=iPhone 16' build 2>&1 | tail -20
+  -destination 'platform=iOS Simulator,name=iPhone 17' build 2>&1 | tail -20
 ```
 
 Expected: BUILD SUCCEEDED, and the app shows "Audio format: 16000 Hz mono" when run.
@@ -2201,7 +2207,7 @@ public final class AudioRecorderService {
 
 ```bash
 xcodebuild -project ios/MurmurNotes.xcodeproj -scheme MurmurNotes \
-  -destination 'platform=iOS Simulator,name=iPhone 16' build 2>&1 | tail -20
+  -destination 'platform=iOS Simulator,name=iPhone 17' build 2>&1 | tail -20
 ```
 
 Expected: BUILD SUCCEEDED.
@@ -2322,7 +2328,7 @@ enum DeviceEnrolment {
 
 ```bash
 xcodebuild -project ios/MurmurNotes.xcodeproj -scheme MurmurNotes \
-  -destination 'platform=iOS Simulator,name=iPhone 16' build 2>&1 | tail -20
+  -destination 'platform=iOS Simulator,name=iPhone 17' build 2>&1 | tail -20
 git add ios/MurmurNotes/Sync/
 git commit -m "feat(ios): device enrolment with Keychain-backed key storage"
 ```
@@ -2600,7 +2606,7 @@ struct MurmurNotesApp: App {
 
 ```bash
 xcodebuild -project ios/MurmurNotes.xcodeproj -scheme MurmurNotes \
-  -destination 'platform=iOS Simulator,name=iPhone 16' build 2>&1 | tail -20
+  -destination 'platform=iOS Simulator,name=iPhone 17' build 2>&1 | tail -20
 git add ios/MurmurNotes/Views/ ios/MurmurNotes/MurmurNotesApp.swift
 git commit -m "feat(ios): library, recording, detail and enrolment screens"
 ```
