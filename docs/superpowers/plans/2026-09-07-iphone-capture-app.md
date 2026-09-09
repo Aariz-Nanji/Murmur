@@ -1536,6 +1536,11 @@ git commit -m "feat(kit): API client for device registration and capture sync"
 
 The piece that makes "record on a plane" work. A durable on-disk queue, not a fire-and-forget request.
 
+> **Swift 6 note:** `XCTAssertEqual(await x, y)` does not compile. The assertion macros take
+> `@autoclosure` parameters, which are not async, so an `await` inside one is a hard error rather
+> than a warning. Hoist the awaited value into a local first. This bit the original draft of the
+> tests below.
+
 **Files:**
 - Create: `Sources/MurmurKit/Sync/SyncQueue.swift`
 - Test: `Tests/MurmurTests/SyncQueueTests.swift`
@@ -1656,17 +1661,20 @@ final class SyncQueueTests: XCTestCase {
         try await queue.enqueue(payload())
 
         _ = await queue.drain()
-        XCTAssertEqual(await client.calls, 1)
+        var calls = await client.calls
+        XCTAssertEqual(calls, 1)
 
         // Ten seconds later the 60 s backoff has not elapsed: no second request.
         clock.now = Date(timeIntervalSince1970: 10)
         _ = await queue.drain()
-        XCTAssertEqual(await client.calls, 1)
+        var calls = await client.calls
+        XCTAssertEqual(calls, 1)
 
         // Past the delay, it tries again.
         clock.now = Date(timeIntervalSince1970: 120)
         _ = await queue.drain()
-        XCTAssertEqual(await client.calls, 2)
+        calls = await client.calls
+        XCTAssertEqual(calls, 2)
     }
 
     func testItemIsParkedOnceAttemptsAreExhausted() async throws {
@@ -1693,14 +1701,16 @@ final class SyncQueueTests: XCTestCase {
         let queue = SyncQueue(directory: directory, client: client)
         try await queue.enqueue(payload())
         _ = await queue.drain()
-        XCTAssertTrue(await queue.pending().first?.isParked == true)
+        var pending = await queue.pending()
+        XCTAssertTrue(pending.first?.isParked == true)
 
         await client.set(.succeed)
         await queue.retryParked()
         let report = await queue.drain()
 
         XCTAssertEqual(report.synced, 1)
-        XCTAssertTrue(await queue.pending().isEmpty)
+        pending = await queue.pending()
+        XCTAssertTrue(pending.isEmpty)
     }
 
     func testDrainKeepsGoingAfterOneItemFails() async throws {
