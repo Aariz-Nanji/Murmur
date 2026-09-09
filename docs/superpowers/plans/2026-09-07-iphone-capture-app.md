@@ -1876,7 +1876,9 @@ public actor SyncQueue {
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `./Scripts/run-tests.sh`
-Expected: PASS — 8 new tests. Total across the suite should now be well over 90.
+Expected: PASS — 8 new tests, **116 across the suite**. Check the exact number, not a rough
+one: a vague expectation is what lets a silently-skipped test through, and this file is entirely
+async — the category that used to not run at all.
 
 - [ ] **Step 5: Commit**
 
