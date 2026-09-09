@@ -2699,17 +2699,26 @@ final class CaptureCoordinator {
               let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 16384)
         else { throw TranscriptionError.engineFailed("could not build the audio converter") }
 
+        // The converter's input block is typed `@Sendable` by the SDK even though it is invoked
+        // synchronously on this thread, so a mutable local captured inside it is a data race as
+        // far as the compiler is concerned. `Sources/MurmurCore/Audio/AudioRecorder.swift` hit
+        // exactly this and solved it the same way: confine the state to an object.
+        let feed = ConverterFeed()
+
         while true {
             try file.read(into: input)
             if input.frameLength == 0 { break }
 
-            var consumed = false
+            feed.pending = input
             var error: NSError?
             converter.convert(to: output, error: &error) { _, status in
-                if consumed { status.pointee = .noDataNow; return nil }
-                consumed = true
+                guard let next = feed.pending else {
+                    status.pointee = .noDataNow
+                    return nil
+                }
+                feed.pending = nil
                 status.pointee = .haveData
-                return input
+                return next
             }
             if let error { throw TranscriptionError.engineFailed(error.localizedDescription) }
             if let channel = output.floatChannelData?[0], output.frameLength > 0 {
@@ -2719,6 +2728,15 @@ final class CaptureCoordinator {
 
         return accumulator.takeSamples()
     }
+}
+
+/// Holds the buffer the converter's input block should hand over next.
+///
+/// Exists only so that state is not a mutable local captured by a `@Sendable` closure. Confined
+/// to one synchronous decode loop on one thread, which is why `@unchecked` is honest here rather
+/// than a shrug.
+private final class ConverterFeed: @unchecked Sendable {
+    var pending: AVAudioPCMBuffer?
 }
 ```
 
