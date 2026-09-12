@@ -165,14 +165,26 @@ export function chunkSummarySchema(): Record<string, unknown> {
 // ---------------------------------------------------------------------------
 
 /**
- * Removes any literal `</transcript>` from transcript text.
+ * Removes any literal `</transcript>` from transcript text, case-insensitively, running to a
+ * fixed point rather than a single pass.
  *
  * Belt and braces alongside the system prompt: the system prompt tells the model to ignore
  * instructions inside the fence, and this makes sure a speaker cannot *close* the fence and
  * make their words look like they came from outside it.
+ *
+ * A single pass is not enough. Removing one occurrence can splice its neighbours into a new
+ * one: `</tran</transcript>script>` has its inner `</transcript>` stripped by one pass, leaving
+ * `</tran` + `script>` — which reads as `</transcript>` again. Looping until a pass removes
+ * nothing closes that hole. It terminates because each pass either strictly shortens the string
+ * (it found and removed a match) or leaves it unchanged (nothing left to remove, so it stops).
  */
 function fence(text: string): string {
-  const neutralised = text.replaceAll('</transcript>', '')
+  let neutralised = text
+  let previous: string
+  do {
+    previous = neutralised
+    neutralised = neutralised.replace(/<\/transcript>/gi, '')
+  } while (neutralised !== previous)
   return `<transcript>\n${neutralised}\n</transcript>`
 }
 
