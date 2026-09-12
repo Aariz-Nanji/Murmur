@@ -1,0 +1,356 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { eq } from 'drizzle-orm'
+import { createTestDb } from './helpers/db'
+import { devices, captures, transcripts, notes, noteJobs, vocabularyTerms } from '@/db/schema'
+import {
+  enqueueNoteJob, claimNextJob, advanceJob, drainNoteJobs, MAX_ATTEMPTS, backoffMs,
+} from '@/notes/job'
+import { FakeNoteGenerator } from '@/notes/fake'
+import { GenerationError } from '@/notes/generator'
+import { CHUNK_MAX_CHARS } from '@/notes/chunking'
+import type { Database } from '@/db/client'
+import type { TranscriptSegment } from '@/db/types'
+
+let db: Database
+let close: () => Promise<void>
+let counter = 0
+
+beforeEach(async () => { ({ db, close } = await createTestDb()) })
+afterEach(async () => { await close() })
+
+/** A capture with a transcript, ready to generate. Returns the capture id. */
+async function seedCapture(segments: TranscriptSegment[]): Promise<string> {
+  counter += 1
+  const [device] = await db.insert(devices)
+    .values({ name: 'd', keyHash: `hash-${counter}` }).returning()
+  const [capture] = await db.insert(captures).values({
+    clientId: `00000000-0000-4000-8000-${String(counter).padStart(12, '0')}`,
+    type: 'lecture',
+    title: 'Cells',
+    startedAt: new Date(),
+    durationSeconds: 600,
+    source: 'ios',
+    deviceId: device.id,
+    status: 'generating',
+  }).returning()
+
+  await db.insert(transcripts).values({
+    captureId: capture.id,
+    fullText: segments.map((s) => s.text).join(' '),
+    segments,
+    engine: 'parakeet',
+  })
+  await enqueueNoteJob(db, capture.id)
+  return capture.id
+}
+
+const shortTranscript: TranscriptSegment[] = [
+  { text: 'Cells make energy.', startMs: 0, endMs: 5000 },
+]
+
+/** Three segments that cannot share a chunk, forcing the chunk-then-synthesise path. */
+const longTranscript: TranscriptSegment[] = [0, 1, 2].map((i) => ({
+  text: 'w'.repeat(Math.floor(CHUNK_MAX_CHARS * 0.6)),
+  startMs: i * 30_000,
+  endMs: (i + 1) * 30_000,
+}))
+
+describe('enqueueNoteJob', () => {
+  it('creates exactly one pending job for a capture', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    const rows = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+
+    expect(rows).toHaveLength(1)
+    expect(rows[0].status).toBe('pending')
+  })
+
+  it('resets an existing job instead of creating a second one', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs)
+      .set({ status: 'failed', attempts: 3, chunksTotal: 5, lastError: 'boom' })
+      .where(eq(noteJobs.captureId, captureId))
+
+    await enqueueNoteJob(db, captureId)
+
+    const rows = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(rows).toHaveLength(1)
+    expect(rows[0].status).toBe('pending')
+    expect(rows[0].attempts).toBe(0)
+    expect(rows[0].chunksTotal).toBe(0)
+    expect(rows[0].chunkSummaries).toEqual([])
+    expect(rows[0].lastError).toBeNull()
+  })
+
+  it('records a requested model, and clears it when re-queued without one', async () => {
+    const captureId = await seedCapture(shortTranscript)
+
+    await enqueueNoteJob(db, captureId, { model: 'premium-model' })
+    let [row] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(row.model).toBe('premium-model')
+
+    await enqueueNoteJob(db, captureId)
+    ;[row] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(row.model).toBeNull()
+  })
+})
+
+describe('claimNextJob', () => {
+  it('returns a due pending job and marks it running', async () => {
+    await seedCapture(shortTranscript)
+    const job = await claimNextJob(db)
+
+    expect(job).not.toBeNull()
+    expect(job!.status).toBe('running')
+  })
+
+  it('does not return a job whose backoff has not elapsed', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs)
+      .set({ nextAttemptAt: new Date(Date.now() + 60_000) })
+      .where(eq(noteJobs.captureId, captureId))
+
+    expect(await claimNextJob(db)).toBeNull()
+  })
+
+  it('does not return a job another worker already claimed', async () => {
+    await seedCapture(shortTranscript)
+    expect(await claimNextJob(db)).not.toBeNull()
+    expect(await claimNextJob(db)).toBeNull()
+  })
+
+  it('reclaims a job stranded in running by a crashed worker', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs)
+      .set({ status: 'running', updatedAt: new Date(Date.now() - 10 * 60_000) })
+      .where(eq(noteJobs.captureId, captureId))
+
+    expect(await claimNextJob(db)).not.toBeNull()
+  })
+
+  it('ignores jobs that are done or failed', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs).set({ status: 'done' }).where(eq(noteJobs.captureId, captureId))
+    expect(await claimNextJob(db)).toBeNull()
+  })
+})
+
+describe('advanceJob — short transcript', () => {
+  it('writes notes in a single pass and marks the capture ready', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    const generator = new FakeNoteGenerator()
+
+    const first = await advanceJob(db, (await claimNextJob(db))!, generator)
+    expect(first).toBe('progressed')   // chunking step, no model call
+    expect(generator.calls).toEqual([])
+
+    const second = await advanceJob(db, (await claimNextJob(db))!, generator)
+    expect(second).toBe('done')
+    expect(generator.calls).toEqual(['singlePass:lecture'])
+
+    const [note] = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(note.model).toBe('fake-model')
+    expect(note.promptVersion).toBe('notes-v1')
+    expect(note.sections).toMatchObject({ summary: expect.stringContaining('Cells make energy') })
+
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('ready')
+  })
+})
+
+describe('advanceJob — long transcript', () => {
+  it('summarises one chunk per step, then synthesises', async () => {
+    const captureId = await seedCapture(longTranscript)
+    const generator = new FakeNoteGenerator()
+
+    const outcomes: string[] = []
+    for (let i = 0; i < 10; i += 1) {
+      const job = await claimNextJob(db)
+      if (!job) break
+      outcomes.push(await advanceJob(db, job, generator))
+      if (outcomes.at(-1) === 'done') break
+    }
+
+    // chunking, then one call per chunk, then synthesis.
+    expect(generator.calls).toEqual([
+      'summariseChunk:0', 'summariseChunk:1', 'summariseChunk:2', 'synthesise:lecture',
+    ])
+    expect(outcomes.at(-1)).toBe('done')
+
+    const [note] = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(note.sections).toMatchObject({ summary: 'Synthesised 3 parts of a lecture.' })
+  })
+
+  it('keeps chunk summaries already paid for when a later step fails', async () => {
+    const captureId = await seedCapture(longTranscript)
+
+    // Succeed for chunking + two chunks, then fail.
+    const good = new FakeNoteGenerator()
+    for (let i = 0; i < 3; i += 1) {
+      await advanceJob(db, (await claimNextJob(db))!, good)
+    }
+    const [midway] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(midway.chunkSummaries).toHaveLength(2)
+
+    const failing = new FakeNoteGenerator({
+      failWith: new GenerationError('overloaded', true),
+    })
+    const outcome = await advanceJob(db, (await claimNextJob(db))!, failing)
+
+    expect(outcome).toBe('retry')
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.chunkSummaries).toHaveLength(2)   // not thrown away
+    expect(after.attempts).toBe(1)
+    expect(after.status).toBe('pending')
+    expect(after.nextAttemptAt.getTime()).toBeGreaterThan(Date.now())
+  })
+})
+
+describe('advanceJob — failure handling', () => {
+  it('gives up after MAX_ATTEMPTS and leaves the capture as transcript_only', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    const generator = new FakeNoteGenerator({
+      failWith: new GenerationError('overloaded', true),
+    })
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)   // chunking succeeds
+
+    const outcomes: string[] = []
+    for (let i = 0; i < MAX_ATTEMPTS; i += 1) {
+      await db.update(noteJobs)
+        .set({ nextAttemptAt: new Date(0) })
+        .where(eq(noteJobs.captureId, captureId))
+      outcomes.push(await advanceJob(db, (await claimNextJob(db))!, generator))
+    }
+
+    expect(outcomes.at(-1)).toBe('failed')
+
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('transcript_only')
+
+    const noteRows = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(noteRows).toHaveLength(0)
+  })
+
+  it('gives up immediately on a non-retryable failure', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    const generator = new FakeNoteGenerator({ failWith: new GenerationError('refusal', false) })
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)   // chunking
+    const outcome = await advanceJob(db, (await claimNextJob(db))!, generator)
+
+    expect(outcome).toBe('failed')
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('transcript_only')
+  })
+
+  it('fails a capture whose transcript is missing rather than looping forever', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.delete(transcripts).where(eq(transcripts.captureId, captureId))
+
+    const outcome = await advanceJob(db, (await claimNextJob(db))!, new FakeNoteGenerator())
+
+    expect(outcome).toBe('failed')
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('transcript_only')
+  })
+
+  it('never stores credential-shaped text in last_error', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    const generator = new FakeNoteGenerator({
+      failWith: new GenerationError('auth failed for sk-ant-secret-value', true),
+    })
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)
+    await advanceJob(db, (await claimNextJob(db))!, generator)
+
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.lastError ?? '').not.toContain('sk-ant-')
+  })
+})
+
+describe('vocabulary', () => {
+  it('passes enabled terms to the generator and skips disabled ones', async () => {
+    await db.insert(vocabularyTerms).values([
+      { term: 'Kubernetes', enabled: true },
+      { term: 'Obsolete', enabled: false },
+    ])
+    await seedCapture(shortTranscript)
+
+    let seen: string[] = []
+    const generator = new FakeNoteGenerator()
+    const original = generator.singlePass.bind(generator)
+    generator.singlePass = async (type, chunk, vocabulary) => {
+      seen = vocabulary
+      return original(type, chunk, vocabulary)
+    }
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)
+    await advanceJob(db, (await claimNextJob(db))!, generator)
+
+    expect(seen).toEqual(['Kubernetes'])
+  })
+})
+
+describe('drainNoteJobs', () => {
+  it('runs a capture to completion in one call', async () => {
+    const captureId = await seedCapture(longTranscript)
+    const result = await drainNoteJobs(db, () => new FakeNoteGenerator())
+
+    expect(result.done).toBe(1)
+    expect(result.failed).toBe(0)
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('ready')
+  })
+
+  it('stops at maxSteps and leaves the rest for the next call', async () => {
+    await seedCapture(longTranscript)
+    const generator = new FakeNoteGenerator()
+
+    const first = await drainNoteJobs(db, () => generator, { maxSteps: 2 })
+    expect(first.steps).toBe(2)
+    expect(first.done).toBe(0)
+
+    const second = await drainNoteJobs(db, () => generator)
+    expect(second.done).toBe(1)
+  })
+
+  it('returns zero work when there is nothing to do', async () => {
+    expect(await drainNoteJobs(db, () => new FakeNoteGenerator()))
+      .toEqual({ steps: 0, done: 0, failed: 0 })
+  })
+
+  it("asks the factory for the job's pinned model, and writes that model onto the note", async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await enqueueNoteJob(db, captureId, { model: 'premium-model' })
+
+    const requested: (string | null)[] = []
+    await drainNoteJobs(db, (model) => {
+      requested.push(model)
+      return new FakeNoteGenerator({ model: model ?? 'default-model' })
+    })
+
+    expect(requested).toContain('premium-model')
+    const [note] = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(note.model).toBe('premium-model')
+  })
+
+  it('asks the factory for null when the job is not pinned', async () => {
+    await seedCapture(shortTranscript)
+
+    const requested: (string | null)[] = []
+    await drainNoteJobs(db, (model) => {
+      requested.push(model)
+      return new FakeNoteGenerator()
+    })
+
+    expect(requested.every((m) => m === null)).toBe(true)
+  })
+})
+
+describe('backoffMs', () => {
+  it('grows with each attempt and is capped', () => {
+    expect(backoffMs(1)).toBeLessThan(backoffMs(2))
+    expect(backoffMs(2)).toBeLessThan(backoffMs(3))
+    expect(backoffMs(50)).toBeLessThanOrEqual(15 * 60_000)
+  })
+})

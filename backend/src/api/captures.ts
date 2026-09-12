@@ -2,6 +2,7 @@ import { eq, desc, and } from 'drizzle-orm'
 import { captures, transcripts, bookmarks, notes } from '@/db/schema'
 import type { Database } from '@/db/client'
 import type { TranscriptSegment } from '@/db/types'
+import { enqueueNoteJob } from '@/notes/job'
 
 const CAPTURE_TYPES = ['lecture', 'meeting', 'dictation'] as const
 const CAPTURE_SOURCES = ['ios', 'macos', 'web'] as const
@@ -154,6 +155,12 @@ export async function syncCapture(
         payload.bookmarks.map((b) => ({ captureId, atMs: b.atMs, label: b.label })),
       )
     }
+
+    // Inside the same transaction as the transcript write, so a capture can never be left in
+    // `generating` with no job that will ever move it out of that state. `enqueueNoteJob`
+    // takes `DbClient` rather than `Database`, so `tx` — Drizzle's transaction handle — is
+    // accepted directly here with no cast.
+    await enqueueNoteJob(tx, captureId)
 
     return { id: captureId, created: !existing }
   })
