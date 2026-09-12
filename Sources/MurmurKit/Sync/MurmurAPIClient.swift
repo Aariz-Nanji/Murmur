@@ -90,6 +90,43 @@ public struct MurmurAPIClient: CaptureSyncing {
         }
     }
 
+    /// Every capture this device can see, newest first.
+    ///
+    /// The server does the ordering; this deliberately does not re-sort. Two sources of truth
+    /// about ordering eventually disagree, and the one the user sees should be the one the
+    /// server paginates by.
+    public func listCaptures() async throws -> [CaptureSummary] {
+        let request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures")))
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        struct Response: Decodable { let items: [CaptureSummary] }
+        do {
+            return try CapturePayload.decoder.decode(Response.self, from: data).items
+        } catch {
+            throw APIError.rejected("unreadable capture list")
+        }
+    }
+
+    /// One capture, with its transcript, bookmarks and any generated notes.
+    public func fetchCapture(id: String) async throws -> CaptureDetail {
+        let request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures/\(id)")))
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        do {
+            return try CapturePayload.decoder.decode(CaptureDetail.self, from: data)
+        } catch {
+            throw APIError.rejected("unreadable capture")
+        }
+    }
+
+    private func authorised(_ request: URLRequest) -> URLRequest {
+        var request = request
+        request.setValue("Bearer \(deviceKey)", forHTTPHeaderField: "authorization")
+        return request
+    }
+
     public static func register(
         name: String,
         baseURL: URL,

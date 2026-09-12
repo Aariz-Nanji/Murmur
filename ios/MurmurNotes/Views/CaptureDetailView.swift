@@ -1,38 +1,204 @@
 import SwiftUI
 import MurmurKit
 
+/// One capture, in two halves: the AI-generated notes, and the raw transcript they came from.
+///
+/// Keeping both visible is deliberate. Generated notes are a lossy summary of a lecture that
+/// happened once, and the only way to check one is against what was actually said — so the
+/// transcript is never hidden behind the notes, and the notes never silently replace it.
 struct CaptureDetailView: View {
-    let payload: CapturePayload
+    let summary: CaptureSummary
+
+    @State private var detail: CaptureDetail?
+    @State private var isLoading = false
+    @State private var error: String?
+    @State private var section: Section = .notes
+
+    private enum Section: String, CaseIterable {
+        case notes = "Notes"
+        case transcript = "Transcript"
+    }
 
     var body: some View {
-        List {
-            if !payload.bookmarks.isEmpty {
-                Section("Bookmarks") {
-                    ForEach(payload.bookmarks, id: \.atMs) { mark in
-                        HStack {
-                            Text(timeString(mark.atMs)).monospacedDigit().foregroundStyle(.secondary)
-                            Text(mark.label ?? "Bookmark")
+        Group {
+            if let detail {
+                content(for: detail)
+            } else if isLoading {
+                ProgressView("Loading…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error {
+                ContentUnavailableView("Could not load", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                Color.clear
+            }
+        }
+        .navigationTitle(summary.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func content(for detail: CaptureDetail) -> some View {
+        VStack(spacing: 0) {
+            Picker("Section", selection: $section) {
+                ForEach(Section.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+
+            switch section {
+            case .notes: notesView(detail)
+            case .transcript: transcriptView(detail)
+            }
+        }
+    }
+
+    // MARK: - Notes
+
+    @ViewBuilder
+    private func notesView(_ detail: CaptureDetail) -> some View {
+        if let note = detail.latestNotes, !note.sections.isEmpty {
+            List {
+                if let summaryText = note.sections.summary {
+                    SwiftUI.Section("Summary") { Text(summaryText) }
+                }
+                if let points = note.sections.keyPoints, !points.isEmpty {
+                    SwiftUI.Section("Key points") {
+                        ForEach(points, id: \.self) { Label($0, systemImage: "circle.fill")
+                            .labelStyle(BulletLabelStyle()) }
+                    }
+                }
+                if let outline = note.sections.outline, !outline.isEmpty {
+                    SwiftUI.Section("Outline") {
+                        ForEach(outline, id: \.heading) { item in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.heading).font(.headline)
+                                ForEach(item.points, id: \.self) { Text("• " + $0).font(.callout) }
+                            }
                         }
                     }
                 }
+                if let actions = note.sections.actionItems, !actions.isEmpty {
+                    SwiftUI.Section("Action items") {
+                        ForEach(actions, id: \.text) { item in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.text)
+                                if let owner = item.owner {
+                                    Text(owner).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if let definitions = note.sections.definitions, !definitions.isEmpty {
+                    SwiftUI.Section("Definitions") {
+                        ForEach(definitions, id: \.term) { d in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(d.term).font(.headline)
+                                Text(d.definition).font(.callout)
+                            }
+                        }
+                    }
+                }
+                if let questions = note.sections.examQuestions, !questions.isEmpty {
+                    SwiftUI.Section("Practice questions") {
+                        ForEach(questions, id: \.question) { q in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(q.question).font(.headline)
+                                Text(q.answer).font(.callout).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                SwiftUI.Section {
+                    Text("Generated by \(note.model) · \(note.generatedAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
-            Section("Transcript") {
-                // Segment by segment rather than one wall of text, so a 90-minute lecture stays
-                // navigable and the timeline is visible.
-                ForEach(payload.transcript.segments, id: \.startMs) { segment in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(timeString(segment.startMs)).font(.caption).foregroundStyle(.secondary)
-                        Text(segment.text)
+        } else {
+            // The normal state today: note generation is sub-project 4 and does not exist yet.
+            // Says so plainly rather than showing a spinner that will never resolve.
+            ContentUnavailableView {
+                Label("No notes yet", systemImage: "sparkles")
+            } description: {
+                Text(detail.status == "transcript_only"
+                     ? "Note generation did not succeed for this recording. The transcript is still here."
+                     : "Notes are generated after a recording syncs. The transcript is ready now.")
+            } actions: {
+                Button("Read the transcript") { section = .transcript }
+            }
+        }
+    }
+
+    // MARK: - Transcript
+
+    @ViewBuilder
+    private func transcriptView(_ detail: CaptureDetail) -> some View {
+        if let transcript = detail.transcript {
+            List {
+                if !detail.bookmarks.isEmpty {
+                    SwiftUI.Section("Bookmarks") {
+                        ForEach(detail.bookmarks, id: \.atMs) { mark in
+                            HStack {
+                                Text(timeText(mark.atMs))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 52, alignment: .leading)
+                                Text(mark.label ?? "Bookmark")
+                            }
+                        }
+                    }
+                }
+                SwiftUI.Section("Transcript") {
+                    // Segment by segment rather than one wall of text, so a 90-minute lecture
+                    // stays navigable and the timeline is visible.
+                    ForEach(transcript.segments, id: \.startMs) { segment in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(timeText(segment.startMs))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text(segment.text)
+                        }
+                        .padding(.vertical, 2)
                     }
                 }
             }
+        } else {
+            ContentUnavailableView(
+                "No transcript",
+                systemImage: "text.alignleft",
+                description: Text("This recording has not finished syncing.")
+            )
         }
-        .navigationTitle(payload.title)
-        .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func timeString(_ ms: Int) -> String {
+    // MARK: - Loading
+
+    private func load() async {
+        guard detail == nil, let key = DeviceEnrolment.deviceKey else { return }
+        isLoading = true
+        defer { isLoading = false }
+
+        let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
+        do {
+            detail = try await client.fetchCapture(id: summary.id)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func timeText(_ ms: Int) -> String {
         let total = ms / 1000
-        return String(format: "%02d:%02d", total / 60, total % 60)
+        return total < 3600
+            ? String(format: "%02d:%02d", total / 60, total % 60)
+            : String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+    }
+}
+
+private struct BulletLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            configuration.icon.font(.system(size: 5)).foregroundStyle(.secondary)
+            configuration.title
+        }
     }
 }

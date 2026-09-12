@@ -153,4 +153,113 @@ final class MurmurAPIClientTests: XCTestCase {
             XCTFail("wrong error type: \(error)")
         }
     }
+
+    // MARK: - Reading captures
+
+    private var listBody: Data {
+        #"""
+        {"items":[
+          {"id":"cap_1","type":"lecture","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+           "durationSeconds":5400,"status":"ready","hasNotes":true},
+          {"id":"cap_2","type":"meeting","title":"Standup","startedAt":"2026-08-17T09:00:00.000Z",
+           "durationSeconds":600,"status":"generating","hasNotes":false}
+        ]}
+        """#.data(using: .utf8)!
+    }
+
+    func testListReturnsSummariesNewestFirstAsTheServerOrderedThem() async throws {
+        StubProtocol.handler = { [listBody] _ in (200, listBody) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let items = try await client.listCaptures()
+
+        XCTAssertEqual(items.count, 2)
+        // The server already sorts newest first; the client must not re-sort and quietly disagree.
+        XCTAssertEqual(items.first?.title, "Organic Chemistry")
+        XCTAssertEqual(items.first?.type, .lecture)
+        XCTAssertEqual(items.first?.durationSeconds, 5400)
+        XCTAssertTrue(items.first?.hasNotes == true)
+        XCTAssertEqual(items.last?.status, "generating")
+    }
+
+    func testListSendsTheBearerTokenAndHitsTheRightPath() async throws {
+        StubProtocol.handler = { [listBody] _ in (200, listBody) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+        _ = try await client.listCaptures()
+
+        let request = try XCTUnwrap(StubProtocol.lastRequest)
+        XCTAssertEqual(request.url?.path, "/api/captures")
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "authorization"), "Bearer mk_test")
+    }
+
+    func testListSurfacesAnUnauthorizedDeviceRatherThanReturningEmpty() async {
+        StubProtocol.handler = { _ in (401, #"{"error":"unauthorized","reason":"revoked"}"#.data(using: .utf8)!) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_revoked", session: makeSession())
+        do {
+            _ = try await client.listCaptures()
+            XCTFail("expected a throw")
+        } catch let error as APIError {
+            // An empty list would read as "you have no lectures", which is a lie and a bad one.
+            XCTAssertEqual(error, .unauthorized)
+        } catch {
+            XCTFail("wrong error type: \(error)")
+        }
+    }
+
+    func testFetchCaptureReturnsTranscriptBookmarksAndNotes() async throws {
+        let body = #"""
+        {"id":"cap_1","type":"lecture","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+         "durationSeconds":5400,"status":"ready","hasNotes":true,
+         "transcript":{"fullText":"Entropy always increases.",
+                       "segments":[{"text":"Entropy always increases.","startMs":0,"endMs":2400}],
+                       "engine":"parakeet-tdt-v3"},
+         "bookmarks":[{"atMs":120000,"label":"exam hint"},{"atMs":300000,"label":null}],
+         "notes":[{"id":"note_1","model":"claude","generatedAt":"2026-08-18T10:00:00.000Z",
+                   "sections":{"summary":"Stereochemistry.","keyPoints":["Chirality","R and S"]}}]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let detail = try await client.fetchCapture(id: "cap_1")
+
+        XCTAssertEqual(detail.title, "Organic Chemistry")
+        XCTAssertEqual(detail.transcript?.segments.first?.endMs, 2400)
+        XCTAssertEqual(detail.bookmarks.count, 2)
+        XCTAssertEqual(detail.bookmarks.first?.label, "exam hint")
+        // A bookmark with no label is normal — the button records a moment without prompting.
+        XCTAssertNil(detail.bookmarks.last?.label)
+        XCTAssertEqual(detail.notes.first?.sections.summary, "Stereochemistry.")
+        XCTAssertEqual(detail.notes.first?.sections.keyPoints, ["Chirality", "R and S"])
+    }
+
+    func testFetchCaptureCopesWithNoTranscriptAndNoNotes() async throws {
+        // What every capture looks like today: synced, awaiting note generation.
+        let body = #"""
+        {"id":"cap_2","type":"lecture","title":"Fresh","startedAt":"2026-08-18T09:00:00.000Z",
+         "durationSeconds":60,"status":"generating","hasNotes":false,
+         "transcript":null,"bookmarks":[],"notes":[]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let detail = try await client.fetchCapture(id: "cap_2")
+        XCTAssertNil(detail.transcript)
+        XCTAssertTrue(detail.notes.isEmpty)
+        XCTAssertTrue(detail.bookmarks.isEmpty)
+    }
+
+    func testFetchCaptureMapsNotFoundToARejection() async {
+        StubProtocol.handler = { _ in (404, #"{"error":"not_found"}"#.data(using: .utf8)!) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+        do {
+            _ = try await client.fetchCapture(id: "nope")
+            XCTFail("expected a throw")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .rejected("not_found"))
+            XCTAssertFalse(error.isRetryable)
+        } catch {
+            XCTFail("wrong error type: \(error)")
+        }
+    }
 }
