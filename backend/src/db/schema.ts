@@ -1,7 +1,7 @@
 import {
   pgTable, pgEnum, uuid, text, integer, timestamp, jsonb, boolean, index, uniqueIndex,
 } from 'drizzle-orm/pg-core'
-import type { TranscriptSegment, NoteSections } from './types'
+import type { TranscriptSegment, NoteSections, ChunkSummary } from './types'
 
 export const captureTypeEnum = pgEnum('capture_type', ['lecture', 'meeting', 'dictation'])
 export const captureSourceEnum = pgEnum('capture_source', ['ios', 'macos', 'web'])
@@ -94,3 +94,45 @@ export const vocabularyTerms = pgTable('vocabulary_terms', {
   enabled: boolean('enabled').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex('vocabulary_terms_term_idx').on(t.term)])
+
+export const noteJobStatusEnum = pgEnum('note_job_status', [
+  'pending', 'running', 'done', 'failed',
+])
+
+/**
+ * One note-generation job per capture, as a resumable step machine.
+ *
+ * The partial results live here rather than in memory because a generation run spans several
+ * model calls and several HTTP invocations: a serverless function that dies halfway through a
+ * 90-minute lecture must resume at the next unsummarised chunk, not start the whole lecture
+ * again. `attempts` counts failures of the *job*, not of a step, so a retry keeps the chunk
+ * summaries already paid for.
+ */
+export const noteJobs = pgTable('note_jobs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  captureId: uuid('capture_id').notNull()
+    .references(() => captures.id, { onDelete: 'cascade' }),
+  status: noteJobStatusEnum('status').notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  /** Backoff gate. A pending job is only eligible once this moment has passed. */
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+  /** 0 until the chunking step has run. */
+  chunksTotal: integer('chunks_total').notNull().default(0),
+  chunkSummaries: jsonb('chunk_summaries').$type<ChunkSummary[]>().notNull().default([]),
+  /**
+   * Which model to use, or null for the configured default.
+   *
+   * Lives on the job rather than being passed to the worker because the job outlives the
+   * request that queued it: a user taps regenerate, the request returns immediately, and some
+   * later invocation does the work. That invocation has no other way to know the user asked
+   * for the expensive model.
+   */
+  model: text('model'),
+  /** Operator-facing only. Never contains credential material or raw model output. */
+  lastError: text('last_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex('note_jobs_capture_id_idx').on(t.captureId),
+  index('note_jobs_status_idx').on(t.status, t.nextAttemptAt),
+])

@@ -39,3 +39,12 @@ export interface ExamQuestion {
   question: string
   answer: string
 }
+
+/** One chunk's intermediate result, carried between steps of a note-generation job. */
+export interface ChunkSummary {
+  index: number
+  startMs: number
+  endMs: number
+  summary: string
+  points: string[]
+}
