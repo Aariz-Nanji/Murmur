@@ -81,8 +81,17 @@ final class CaptureCoordinator {
         // exactly this and solved it the same way: confine the state to an object.
         let feed = ConverterFeed()
 
-        while true {
+        // Driven by `framePosition` against `length`, NOT by waiting for a zero-length read.
+        //
+        // `AVAudioFile.read(into:)` **throws** at end of file rather than returning a buffer with
+        // `frameLength == 0`, so a `while true` loop that breaks on zero never reaches its exit
+        // condition — it consumes the whole file and then throws on the following read. That
+        // surfaced as "OSStatus error -39" (eofErr) on every single recording, which looked like
+        // a corrupt-file problem and was really an off-by-one-read.
+        while file.framePosition < file.length {
             try file.read(into: input)
+            // Belt and braces: if a future SDK does return an empty buffer at EOF, stop rather
+            // than spinning forever against a `framePosition` that no longer advances.
             if input.frameLength == 0 { break }
 
             feed.pending = input

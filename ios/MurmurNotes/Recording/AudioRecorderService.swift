@@ -2,6 +2,8 @@ import AVFoundation
 import Foundation
 import MurmurKit
 import Observation
+// For UIApplication.didBecomeActiveNotification — see observeInterruptions().
+import UIKit
 
 /// Records a lecture to disk as AAC, and survives everything a phone does during one.
 ///
@@ -43,6 +45,15 @@ public final class AudioRecorderService {
     private var fileURL: URL?
     private var ticker: Timer?
     private let guardian: DiskSpaceGuard
+
+    /// Tokens for the block-based observers, so they can actually be removed.
+    ///
+    /// `stop()` used to call `removeObserver(self)`, which silently does nothing here: that form
+    /// only removes observers registered with `addObserver(_:selector:name:object:)`, and these
+    /// are registered with the block-based API, which makes the returned token the observer —
+    /// not `self`. The observers therefore accumulated one set per recording, so by the third
+    /// lecture a single phone call would run the interruption handler three times.
+    private var observerTokens: [any NSObjectProtocol] = []
 
     public init() {
         guardian = DiskSpaceGuard(directory: Self.recordingsDirectory)
@@ -106,7 +117,7 @@ public final class AudioRecorderService {
         recorder?.stop(); recorder = nil
         session?.finish(at: ProcessInfo.processInfo.systemUptime)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        NotificationCenter.default.removeObserver(self)
+        stopObserving()
         return fileURL
     }
 
@@ -117,7 +128,24 @@ public final class AudioRecorderService {
     // MARK: - Interruptions
 
     private func observeInterruptions() {
-        NotificationCenter.default.addObserver(
+        stopObserving()
+
+        // The `.ended` notification is not a reliable wake-up on its own.
+        //
+        // `UIBackgroundModes: audio` keeps the app alive only while it is *actively* recording.
+        // A recorder paused by a phone call does not qualify, so iOS may suspend the app for the
+        // duration of the call — and a suspended app is not delivered the `.ended` notification
+        // when the call finishes. Returning to the foreground is the other, more dependable
+        // signal that the interruption is over, so both are wired to the same idempotent resume.
+        observerTokens.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resumeIfInterrupted() }
+        })
+
+        observerTokens.append(NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
@@ -128,7 +156,13 @@ public final class AudioRecorderService {
             let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
             Task { @MainActor in self?.handle(rawType: rawType, rawOptions: rawOptions) }
-        }
+        })
+    }
+
+    /// Registering twice for the same recording would run every handler twice, so clear first.
+    private func stopObserving() {
+        for token in observerTokens { NotificationCenter.default.removeObserver(token) }
+        observerTokens.removeAll()
     }
 
     private func handle(rawType: UInt?, rawOptions: UInt?) {
@@ -140,13 +174,38 @@ public final class AudioRecorderService {
             recorder?.pause()
             session?.interrupt(at: now)
         case .ended:
-            // Only resume if the system says we may. Forcing it fights whatever took the session.
-            let options = rawOptions.map { AVAudioSession.InterruptionOptions(rawValue: $0) }
-            guard options?.contains(.shouldResume) == true else { return }
-            try? AVAudioSession.sharedInstance().setActive(true)
-            if recorder?.record() == true { session?.resume(at: now) }
+            // Deliberately NOT gated on `.shouldResume`.
+            //
+            // That flag is playback-oriented and is routinely absent after a declined call, so
+            // requiring it meant a lecture silently stopped recording and never restarted — the
+            // user only discovered it afterwards. For a recorder the intent is unambiguous: the
+            // user pressed record and has not pressed stop. Attempt to resume and let the
+            // attempt fail if the session genuinely is not available.
+            _ = rawOptions
+            resumeIfInterrupted()
         @unknown default:
             break
+        }
+    }
+
+    /// Try to get back to recording after an interruption. Safe to call repeatedly.
+    ///
+    /// Returns silently if there is nothing to resume, so both callers — the `.ended`
+    /// notification and the app returning to the foreground — can just call it.
+    func resumeIfInterrupted() {
+        guard session?.state == .interrupted else { return }
+
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            // Something else still owns the session — another call, Siri. Leave the session
+            // interrupted; the next foreground or `.ended` will try again.
+            return
+        }
+
+        if recorder?.record() == true {
+            session?.resume(at: ProcessInfo.processInfo.systemUptime)
+            startTicking()
         }
     }
 
