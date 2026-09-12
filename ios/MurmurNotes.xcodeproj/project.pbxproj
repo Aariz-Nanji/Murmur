@@ -1,17 +1,9 @@
 // !$*UTF8*$!
-//
-// Hand-written rather than produced by Xcode's New Project wizard, because this repository's
-// plans are executed by agents and "File → New → Project" is not a step anything without hands
-// can perform. Keeping it hand-written also means it shows up in diffs like any other source
-// file, instead of being an opaque blob nobody reads.
-//
-// It is deliberately minimal: one app target, one local package dependency, no test target
-// (MurmurKit's tests run through SwiftPM), no asset catalog, no storyboard.
 {
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 60;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -73,6 +65,14 @@
 			path = MurmurNotes;
 			sourceTree = "<group>";
 		};
+		A1000032 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1000010 /* MurmurNotes.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
 		A1000033 /* Recording */ = {
 			isa = PBXGroup;
 			children = (
@@ -100,14 +100,6 @@
 				A1000107 /* EnrolmentView.swift */,
 			);
 			path = Views;
-			sourceTree = "<group>";
-		};
-		A1000032 /* Products */ = {
-			isa = PBXGroup;
-			children = (
-				A1000010 /* MurmurNotes.app */,
-			);
-			name = Products;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -249,14 +241,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "";
-				// Simulator builds stay unsigned so they work with no identity and no Apple ID —
-				// that is what lets the whole suite run headlessly. Device builds use automatic
-				// signing, which needs DEVELOPMENT_TEAM below.
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = "";
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MurmurNotes/Info.plist;
@@ -276,14 +265,11 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = "";
-				// Simulator builds stay unsigned so they work with no identity and no Apple ID —
-				// that is what lets the whole suite run headlessly. Device builds use automatic
-				// signing, which needs DEVELOPMENT_TEAM below.
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = "";
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MurmurNotes/Info.plist;
