@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
-import { devices, captures, transcripts, bookmarks, notes } from '@/db/schema'
+import { devices, captures, transcripts, bookmarks, notes, noteJobs } from '@/db/schema'
 import { generateDeviceKey, hashDeviceKey } from '@/auth/deviceKey'
 import { parseCapturePayload, syncCapture, listCaptures, getCapture, isCaptureType } from '@/api/captures'
 import type { Database } from '@/db/client'
@@ -134,6 +134,37 @@ describe('syncCapture', () => {
     expect(await db.select().from(captures)).toHaveLength(0)
     expect(await db.select().from(transcripts)).toHaveLength(0)
     expect(await db.select().from(bookmarks)).toHaveLength(0)
+  })
+
+  it('queues exactly one pending note job for the capture', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+
+    // A capture can never be left in `generating` with no job that will ever move it out of
+    // that state — the enqueue happens inside the same transaction as the transcript write.
+    const jobs = await db.select().from(noteJobs).where(eq(noteJobs.captureId, id))
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0].status).toBe('pending')
+  })
+
+  it('resets the note job to pending on a resend rather than adding a second one', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+
+    // Simulate the job having progressed (or failed) before the device resends the same
+    // capture, e.g. after a corrected transcript.
+    await db.update(noteJobs)
+      .set({ status: 'done', attempts: 2 })
+      .where(eq(noteJobs.captureId, id))
+
+    await syncCapture(db, deviceId, parsed.value)
+
+    const jobs = await db.select().from(noteJobs).where(eq(noteJobs.captureId, id))
+    expect(jobs).toHaveLength(1)
+    expect(jobs[0].status).toBe('pending')
+    expect(jobs[0].attempts).toBe(0)
   })
 })
 

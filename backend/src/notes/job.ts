@@ -14,6 +14,13 @@ export const MAX_ATTEMPTS = 3
 /** A worker that dies mid-step leaves a `running` row; after this it is fair game again. */
 const STRANDED_AFTER_MS = 5 * 60_000
 
+/**
+ * How many times in a row `drainNoteJobs` will retry after `claimNextJob` returns null before
+ * concluding the queue is actually empty. See the comment on the loop for why one null is not
+ * enough to conclude that.
+ */
+const MAX_CONSECUTIVE_MISSES = 3
+
 export type NoteJobRow = typeof noteJobs.$inferSelect
 
 /**
@@ -23,6 +30,16 @@ export type NoteJobRow = typeof noteJobs.$inferSelect
  * property of the job, not of the worker draining the queue.
  */
 export type GeneratorFactory = (model: string | null) => NoteGenerator
+
+/**
+ * Thrown when a fenced write matches no row: this worker's view of the job (`job.updatedAt`,
+ * captured at its last claim or its last successful write) is no longer the current one, so
+ * some other write — a fresher claim, a reclaim, or a re-sync's reset — has already changed the
+ * row. This is a lost-race signal, not a model or generation failure: the worker that actually
+ * owns the row now has already decided, or is deciding, its fate, so this worker must not also
+ * consume a retry attempt or move the capture to `transcript_only` on top of that.
+ */
+class LostOwnershipError extends Error {}
 
 /** Exponential with a fifteen-minute ceiling: 30s, 60s, 120s, … */
 export function backoffMs(attempts: number): number {
@@ -44,6 +61,11 @@ export function backoffMs(attempts: number): number {
  *
  * `options.model` pins the job to one model; omitting it means "whatever the default is when
  * this runs", and a re-queue without it deliberately clears a previous pin.
+ *
+ * This write is deliberately unguarded by the optimistic fence the rest of this module uses
+ * (see `fencedUpdate`): a re-sync must always be able to reset the job regardless of what a
+ * running worker currently believes about it — that worker's belief is exactly what is being
+ * invalidated.
  */
 export async function enqueueNoteJob(
   db: DbClient,
@@ -69,10 +91,13 @@ export async function enqueueNoteJob(
 /**
  * Take ownership of one job, or return null if there is nothing to do.
  *
- * Claiming is a select followed by a guarded update rather than `FOR UPDATE SKIP LOCKED`,
- * because the guarded update behaves identically on PGlite and on Neon while the lock hint does
- * not — and a concurrency primitive that only works in production is one the tests cannot
- * check. If two workers race, the second's update matches no row and it simply finds no work.
+ * This is a plain select followed by a guarded update rather than `FOR UPDATE SKIP LOCKED` —
+ * not because PGlite cannot run that (it is a real Postgres and honours the lock hint fine),
+ * but because PGlite cannot hold two concurrent sessions, so neither approach can actually be
+ * exercised as a concurrency test here regardless of which is chosen. The guarded update is
+ * used because it is the same optimistic-fencing idiom the rest of this module uses (see
+ * `fencedUpdate`): a losing claim's update simply matches no row, exactly like a losing write
+ * later in the job's life does.
  */
 export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
   const now = new Date()
@@ -104,6 +129,13 @@ export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
  * One step is one bounded unit of work — computing chunks, summarising a single chunk, or the
  * final synthesis — so no invocation runs long enough to be cut off by a serverless timeout,
  * and a job that is interrupted resumes at the next unfinished step rather than from scratch.
+ *
+ * Every write to `noteJobs` below goes through `fencedUpdate`, gated on the `job.updatedAt`
+ * this call started with. `NoteGenerator` takes no timeout, so a step's real ceiling is the
+ * provider SDK's own default — long enough that `claimNextJob`'s stranded-job window can
+ * genuinely elapse mid-step. Without the fence, a worker that stalls past that window and gets
+ * reclaimed would overwrite whatever the reclaiming worker did in the meantime with stale data
+ * when it finally returns; with it, that late write simply matches no row.
  */
 export async function advanceJob(
   db: Database,
@@ -112,23 +144,38 @@ export async function advanceJob(
 ): Promise<'progressed' | 'done' | 'retry' | 'failed'> {
   const context = await loadContext(db, job.captureId)
   if (!context) {
-    await abandon(db, job, 'capture or transcript is missing')
-    return 'failed'
+    const abandoned = await tryAbandon(db, job, 'capture or transcript is missing')
+    return abandoned ? 'failed' : 'progressed'
   }
 
   const { type, chunks, vocabulary } = context
 
   if (chunks.length === 0) {
-    await abandon(db, job, 'transcript is empty')
-    return 'failed'
+    const abandoned = await tryAbandon(db, job, 'transcript is empty')
+    return abandoned ? 'failed' : 'progressed'
   }
 
   try {
+    // A re-sync can replace the transcript while this job is mid-flight — `enqueueNoteJob`
+    // resets the row when that happens, but a step already holding an older `job` snapshot has
+    // no way to know that from its own fields. A stored chunk count that disagrees with a fresh
+    // chunking of the *current* transcript means the summaries already banked on this job
+    // describe a document that is gone: cheaper to restart the per-chunk phase than to
+    // synthesise notes about a transcript the user no longer has. This is a read-side check,
+    // not a write race, so it catches the mismatch even when nothing else is currently
+    // contending for this row.
+    if (job.chunksTotal !== 0 && job.chunksTotal !== chunks.length) {
+      await fencedUpdate(db, job, {
+        chunksTotal: 0,
+        chunkSummaries: [] as ChunkSummary[],
+        status: 'pending',
+      })
+      return 'progressed'
+    }
+
     // Step 1 — count the chunks. No model call, so it is free and always runs first.
     if (job.chunksTotal === 0) {
-      await db.update(noteJobs)
-        .set({ chunksTotal: chunks.length, status: 'pending', updatedAt: new Date() })
-        .where(eq(noteJobs.id, job.id))
+      await fencedUpdate(db, job, { chunksTotal: chunks.length, status: 'pending' })
       return 'progressed'
     }
 
@@ -144,13 +191,10 @@ export async function advanceJob(
         summary: result.summary,
         points: result.points,
       }
-      await db.update(noteJobs)
-        .set({
-          chunkSummaries: [...job.chunkSummaries, summary],
-          status: 'pending',
-          updatedAt: new Date(),
-        })
-        .where(eq(noteJobs.id, job.id))
+      await fencedUpdate(db, job, {
+        chunkSummaries: [...job.chunkSummaries, summary],
+        status: 'pending',
+      })
       return 'progressed'
     }
 
@@ -175,30 +219,45 @@ export async function advanceJob(
       await tx.update(captures)
         .set({ status: 'ready', updatedAt: new Date() })
         .where(eq(captures.id, job.captureId))
-      await tx.update(noteJobs)
-        .set({ status: 'done', lastError: null, updatedAt: new Date() })
-        .where(eq(noteJobs.id, job.id))
+
+      // The fence is checked last, inside the same transaction as the note insert and the
+      // capture update, and *after* both — so that if it fails, throwing rolls all three back
+      // together. Checking the fence first and skipping the writes on failure would still leave
+      // a window: the fence and the writes would not be atomic with each other, only each with
+      // itself. Fencing only the job update and letting the note insert stand regardless is
+      // exactly the gap that produces an orphan `notes` row (there is no unique index on
+      // `notes.captureId` — versioning is deliberate — so nothing else would catch it).
+      const landed = await fencedUpdate(tx, job, { status: 'done', lastError: null })
+      if (!landed) {
+        throw new LostOwnershipError('lost ownership of the note job before it could be marked done')
+      }
     })
     return 'done'
   } catch (error) {
+    if (error instanceof LostOwnershipError) {
+      // Nothing of this worker's actually landed — the fence guarantees that — so there is
+      // nothing to report beyond "someone else has this now, move on." Falling through to the
+      // generic retryable-error handling below would still be *safe* (its own write is fenced
+      // the same way, so it would also no-op), but it would misreport the outcome as `retry` or
+      // `failed` and, on the failed path, spend a real attempt this worker never made.
+      return 'progressed'
+    }
+
     const retryable = error instanceof GenerationError ? error.retryable : true
     const attempts = job.attempts + 1
 
     if (!retryable || attempts >= MAX_ATTEMPTS) {
-      await abandon(db, job, describe(error))
-      return 'failed'
+      const abandoned = await tryAbandon(db, job, describe(error))
+      return abandoned ? 'failed' : 'progressed'
     }
 
-    await db.update(noteJobs)
-      .set({
-        status: 'pending',
-        attempts,
-        nextAttemptAt: new Date(Date.now() + backoffMs(attempts)),
-        lastError: describe(error),
-        updatedAt: new Date(),
-      })
-      .where(eq(noteJobs.id, job.id))
-    return 'retry'
+    const retried = await fencedUpdate(db, job, {
+      status: 'pending',
+      attempts,
+      nextAttemptAt: new Date(Date.now() + backoffMs(attempts)),
+      lastError: describe(error),
+    })
+    return retried ? 'retry' : 'progressed'
   }
 }
 
@@ -221,10 +280,21 @@ export async function drainNoteJobs(
   let steps = 0
   let done = 0
   let failed = 0
+  let consecutiveMisses = 0
 
   while (steps < maxSteps && Date.now() < deadline) {
     const job = await claimNextJob(db)
-    if (!job) break
+    if (!job) {
+      // `claimNextJob` returning null conflates two different things: the queue is genuinely
+      // empty, or its one candidate was claimed by another worker between its select and its
+      // update. Treating every null as "queue empty" would let a lost race here silently strand
+      // other pending jobs behind it for the rest of this drain. Retrying is bounded rather
+      // than unconditional so a queue that really is empty does not spin re-checking itself.
+      consecutiveMisses += 1
+      if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES) break
+      continue
+    }
+    consecutiveMisses = 0
 
     // Per job, not per drain: an ordinary sync and a user's regenerate can sit in the same
     // queue and must not end up sharing one model.
@@ -265,20 +335,62 @@ async function loadContext(db: Database, captureId: string): Promise<JobContext 
 }
 
 /**
+ * Update the note-job row, but only if it is still owned by the worker that read `job` — i.e.
+ * only if nothing has written to this row since. Every write in this module goes through this,
+ * so a worker whose step outlives the stranded-job window and gets reclaimed mid-step can never
+ * clobber the reclaiming worker's progress with stale data: its update matches no row instead.
+ *
+ * The fence is `job.updatedAt`, the value `claimNextJob` (or this worker's own previous fenced
+ * write) set at the moment its view of the row was last known-current. Drizzle serialises
+ * timestamps via `toISOString()`, so the fence has millisecond resolution — coarser than the
+ * microsecond resolution Postgres actually stores. That is sound in practice here (two writes
+ * landing in the same millisecond would need two workers racing on one job, a narrower window
+ * than the claim logic already makes unlikely) but it is not a hard guarantee, and is not
+ * claimed to be one.
+ *
+ * Takes `DbClient` rather than `Database` so it can be called with a `db.transaction(...)`
+ * handle too — the success path needs the fence check to share a transaction with the `notes`
+ * insert it must be able to roll back.
+ *
+ * Returns whether the write landed. Most callers can treat `false` as a no-op: it means some
+ * other write already changed this row, which is exactly the condition the fence exists to
+ * detect, and this worker's remaining state is already moot as a result.
+ */
+async function fencedUpdate(
+  db: DbClient,
+  job: NoteJobRow,
+  values: Partial<typeof noteJobs.$inferInsert>,
+): Promise<boolean> {
+  const [updated] = await db.update(noteJobs)
+    .set({ ...values, updatedAt: new Date() })
+    .where(and(eq(noteJobs.id, job.id), eq(noteJobs.updatedAt, job.updatedAt)))
+    .returning()
+  return !!updated
+}
+
+/**
  * Terminal failure. The capture keeps its transcript and becomes `transcript_only` rather than
  * `failed`: a lecture whose notes did not generate is still a lecture the user recorded, and
  * the app offers a regenerate action from this state.
+ *
+ * The job update is fenced, and the capture update is inside the same transaction and after it,
+ * so a stale worker that has already lost ownership of the job can never flip a capture that a
+ * fresher worker is still legitimately working on (or has already finished) into
+ * `transcript_only` underneath it. Throws `LostOwnershipError` on a lost fence, rather than
+ * silently skipping the capture update, so the whole transaction — including whatever the
+ * caller already decided to do with the failure — rolls back cleanly; see `tryAbandon`.
  */
 async function abandon(db: Database, job: NoteJobRow, reason: string): Promise<void> {
   await db.transaction(async (tx) => {
-    await tx.update(noteJobs)
-      .set({
-        status: 'failed',
-        attempts: job.attempts + 1,
-        lastError: reason,
-        updatedAt: new Date(),
-      })
-      .where(eq(noteJobs.id, job.id))
+    const landed = await fencedUpdate(tx, job, {
+      status: 'failed',
+      attempts: job.attempts + 1,
+      lastError: reason,
+    })
+    if (!landed) {
+      throw new LostOwnershipError('lost ownership of the note job before it could be marked failed')
+    }
+
     await tx.update(captures)
       .set({ status: 'transcript_only', updatedAt: new Date() })
       .where(and(
@@ -286,6 +398,22 @@ async function abandon(db: Database, job: NoteJobRow, reason: string): Promise<v
         inArray(captures.status, ['generating', 'syncing']),
       ))
   })
+}
+
+/**
+ * `abandon`, but absorbing a lost-ownership race into a plain `false` instead of letting it
+ * escape as an exception. `advanceJob` calls this from inside its own `catch` block in one
+ * branch (exhausted retries); a raw `abandon` throwing there would propagate a `LostOwnershipError`
+ * out of `advanceJob` itself, which no caller expects.
+ */
+async function tryAbandon(db: Database, job: NoteJobRow, reason: string): Promise<boolean> {
+  try {
+    await abandon(db, job, reason)
+    return true
+  } catch (error) {
+    if (error instanceof LostOwnershipError) return false
+    throw error
+  }
 }
 
 /**

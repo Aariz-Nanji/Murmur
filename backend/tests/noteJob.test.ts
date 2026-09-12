@@ -268,6 +268,70 @@ describe('advanceJob — failure handling', () => {
   })
 })
 
+describe('advanceJob — transcript replaced mid-job', () => {
+  it('restarts the per-chunk phase rather than synthesising against a stale chunk count', async () => {
+    const captureId = await seedCapture(longTranscript)
+    const generator = new FakeNoteGenerator()
+
+    // Chunking, then two of the three chunk summaries banked.
+    for (let i = 0; i < 3; i += 1) {
+      await advanceJob(db, (await claimNextJob(db))!, generator)
+    }
+    const job = (await claimNextJob(db))!
+    expect(job.chunksTotal).toBe(3)
+    expect(job.chunkSummaries).toHaveLength(2)
+    const callsSoFar = generator.calls.length
+
+    // The device re-syncs mid-flight with a much shorter corrected transcript. Nothing has
+    // touched the job row itself yet — this is the window `advanceJob` has to notice on its
+    // own, not a write racing another write.
+    await db.update(transcripts).set({
+      fullText: 'short now',
+      segments: [{ text: 'short now', startMs: 0, endMs: 1000 }],
+    }).where(eq(transcripts.captureId, captureId))
+
+    const outcome = await advanceJob(db, job, generator)
+    expect(outcome).toBe('progressed')
+    expect(generator.calls).toHaveLength(callsSoFar)   // no model call spent on stale summaries
+
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.chunksTotal).toBe(0)
+    expect(after.chunkSummaries).toEqual([])
+    expect(after.status).toBe('pending')
+  })
+})
+
+describe('advanceJob — optimistic concurrency (the ownership fence)', () => {
+  it('drops a stale worker\'s write instead of creating a duplicate note', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    const generator = new FakeNoteGenerator()
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)   // chunking
+    // Worker A claims the job to run the final step, but does not get to run it yet — modelling
+    // a step that stalls past the stranded-job window.
+    const staleJob = (await claimNextJob(db))!
+
+    // The job is presumed dead, reclaimed, and completed for real by another worker while A is
+    // still holding its now-stale claim.
+    await db.update(noteJobs).set({ status: 'pending', nextAttemptAt: new Date(0) })
+      .where(eq(noteJobs.captureId, captureId))
+    await advanceJob(db, (await claimNextJob(db))!, generator)
+
+    const [midway] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(midway.status).toBe('done')
+
+    // Worker A finally runs the step it started, unaware its claim is stale.
+    const outcome = await advanceJob(db, staleJob, generator)
+    expect(outcome).toBe('progressed')   // not `done` — nothing of A's write landed
+
+    const noteRows = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(noteRows).toHaveLength(1)   // not two: the stale write must not create an orphan
+
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.status).toBe('done')   // unchanged by the stale worker
+  })
+})
+
 describe('vocabulary', () => {
   it('passes enabled terms to the generator and skips disabled ones', async () => {
     await db.insert(vocabularyTerms).values([
