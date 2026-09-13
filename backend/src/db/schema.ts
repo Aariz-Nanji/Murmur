@@ -130,6 +130,25 @@ export const noteJobs = pgTable('note_jobs', {
   model: text('model'),
   /** Operator-facing only. Never contains credential material or raw model output. */
   lastError: text('last_error'),
+  /**
+   * Optimistic-concurrency token. Every fenced write in `notes/job.ts` matches on the version it
+   * read and sets `version + 1`, so a worker whose view of the row is stale matches no row.
+   *
+   * Do not "simplify" this away in favour of fencing on `updated_at` — that is what this replaced,
+   * and it was broken in two ways. First, correctness: Drizzle serialises a JS `Date` at
+   * millisecond precision while Postgres `now()` produces microseconds, so any row whose
+   * `updated_at` came from the column default (a seed script, an operator requeue, a plain
+   * `INSERT` that omits the column) round-trips truncated and can never satisfy
+   * `eq(updatedAt, job.updatedAt)`. Such a row is permanently unclaimable, and because
+   * `claimNextJob` orders by `created_at ASC` and `drainNoteJobs` aborts after three consecutive
+   * misses, one of them at the head of the queue stops the entire queue on every subsequent
+   * drain. Second, resolution: two writes inside the same millisecond both satisfy a timestamp
+   * fence. An integer counter has neither problem at any clock resolution.
+   *
+   * `updated_at` is still written on every update — `claimNextJob` uses it to spot a worker
+   * stranded past `STRANDED_AFTER_MS` — it is just no longer the fence.
+   */
+  version: integer('version').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

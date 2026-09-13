@@ -39,6 +39,9 @@ describe('note_jobs', () => {
     // today's default — so changing the env var changes queued work too.
     expect(job.model).toBeNull()
     expect(job.nextAttemptAt.getTime()).toBeLessThanOrEqual(Date.now() + 1000)
+    // The optimistic-concurrency token starts at zero, so a row inserted without one (this test,
+    // a seed script, an operator requeue) is still fenceable rather than permanently stuck.
+    expect(job.version).toBe(0)
   })
 
   it('can pin a job to a specific model', async () => {

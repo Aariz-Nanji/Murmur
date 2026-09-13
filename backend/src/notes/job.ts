@@ -1,4 +1,4 @@
-import { and, eq, or, lte, lt, asc, inArray } from 'drizzle-orm'
+import { and, eq, or, lte, lt, asc, inArray, sql } from 'drizzle-orm'
 import {
   captures, transcripts, notes, noteJobs, vocabularyTerms,
 } from '@/db/schema'
@@ -32,7 +32,7 @@ export type NoteJobRow = typeof noteJobs.$inferSelect
 export type GeneratorFactory = (model: string | null) => NoteGenerator
 
 /**
- * Thrown when a fenced write matches no row: this worker's view of the job (`job.updatedAt`,
+ * Thrown when a fenced write matches no row: this worker's view of the job (`job.version`,
  * captured at its last claim or its last successful write) is no longer the current one, so
  * some other write — a fresher claim, a reclaim, or a re-sync's reset — has already changed the
  * row. This is a lost-race signal, not a model or generation failure: the worker that actually
@@ -65,7 +65,9 @@ export function backoffMs(attempts: number): number {
  * This write is deliberately unguarded by the optimistic fence the rest of this module uses
  * (see `fencedUpdate`): a re-sync must always be able to reset the job regardless of what a
  * running worker currently believes about it — that worker's belief is exactly what is being
- * invalidated.
+ * invalidated. It still *bumps* `version` on the conflict path, because invalidating that belief
+ * is precisely what makes any in-flight worker's next write no-op instead of resurrecting the
+ * state this reset just cleared.
  */
 export async function enqueueNoteJob(
   db: DbClient,
@@ -85,7 +87,10 @@ export async function enqueueNoteJob(
 
   await db.insert(noteJobs)
     .values({ captureId, ...fresh })
-    .onConflictDoUpdate({ target: noteJobs.captureId, set: fresh })
+    .onConflictDoUpdate({
+      target: noteJobs.captureId,
+      set: { ...fresh, version: sql`${noteJobs.version} + 1` },
+    })
 }
 
 /**
@@ -107,6 +112,9 @@ export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
       and(eq(noteJobs.status, 'pending'), lte(noteJobs.nextAttemptAt, now)),
       and(
         eq(noteJobs.status, 'running'),
+        // `updatedAt` is the liveness signal — "when did a worker last touch this?" — which is
+        // all it is used for now that `version` is the ownership fence. An inexact comparison is
+        // fine here: this is a `lt` against a five-minute-old moment, not an equality test.
         lt(noteJobs.updatedAt, new Date(now.getTime() - STRANDED_AFTER_MS)),
       ),
     ))
@@ -116,8 +124,8 @@ export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
   if (!candidate) return null
 
   const [claimed] = await db.update(noteJobs)
-    .set({ status: 'running', updatedAt: new Date() })
-    .where(and(eq(noteJobs.id, candidate.id), eq(noteJobs.updatedAt, candidate.updatedAt)))
+    .set({ status: 'running', version: candidate.version + 1, updatedAt: new Date() })
+    .where(and(eq(noteJobs.id, candidate.id), eq(noteJobs.version, candidate.version)))
     .returning()
 
   return claimed ?? null
@@ -130,7 +138,7 @@ export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
  * final synthesis — so no invocation runs long enough to be cut off by a serverless timeout,
  * and a job that is interrupted resumes at the next unfinished step rather than from scratch.
  *
- * Every write to `noteJobs` below goes through `fencedUpdate`, gated on the `job.updatedAt`
+ * Every write to `noteJobs` below goes through `fencedUpdate`, gated on the `job.version`
  * this call started with. `NoteGenerator` takes no timeout, so a step's real ceiling is the
  * provider SDK's own default — long enough that `claimNextJob`'s stranded-job window can
  * genuinely elapse mid-step. Without the fence, a worker that stalls past that window and gets
@@ -340,13 +348,17 @@ async function loadContext(db: Database, captureId: string): Promise<JobContext 
  * so a worker whose step outlives the stranded-job window and gets reclaimed mid-step can never
  * clobber the reclaiming worker's progress with stale data: its update matches no row instead.
  *
- * The fence is `job.updatedAt`, the value `claimNextJob` (or this worker's own previous fenced
- * write) set at the moment its view of the row was last known-current. Drizzle serialises
- * timestamps via `toISOString()`, so the fence has millisecond resolution — coarser than the
- * microsecond resolution Postgres actually stores. That is sound in practice here (two writes
- * landing in the same millisecond would need two workers racing on one job, a narrower window
- * than the claim logic already makes unlikely) but it is not a hard guarantee, and is not
- * claimed to be one.
+ * The fence is `job.version`, the counter `claimNextJob` (or this worker's own previous fenced
+ * write) left on the row at the moment its view of it was last known-current. Every write here
+ * matches on that value and sets `version + 1`, so exactly one of any set of writers holding the
+ * same view can win, and a worker that lost the row learns so on its very next write.
+ *
+ * The fence was once `job.updatedAt`, which was wrong twice over — a row whose `updated_at` came
+ * from the column default stores microseconds that Drizzle's millisecond `toISOString()` can
+ * never match, making the row permanently unfenceable and, at the head of the queue, stalling
+ * every drain; and two writes inside one millisecond both satisfied it. See the `version` column
+ * in `db/schema.ts`. An integer counter has neither problem. `updatedAt` is still written on
+ * every call below because `claimNextJob` needs it to detect a stranded worker.
  *
  * Takes `DbClient` rather than `Database` so it can be called with a `db.transaction(...)`
  * handle too — the success path needs the fence check to share a transaction with the `notes`
@@ -362,8 +374,8 @@ async function fencedUpdate(
   values: Partial<typeof noteJobs.$inferInsert>,
 ): Promise<boolean> {
   const [updated] = await db.update(noteJobs)
-    .set({ ...values, updatedAt: new Date() })
-    .where(and(eq(noteJobs.id, job.id), eq(noteJobs.updatedAt, job.updatedAt)))
+    .set({ ...values, version: job.version + 1, updatedAt: new Date() })
+    .where(and(eq(noteJobs.id, job.id), eq(noteJobs.version, job.version)))
     .returning()
   return !!updated
 }

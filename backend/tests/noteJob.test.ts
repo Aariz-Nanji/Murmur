@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices, captures, transcripts, notes, noteJobs, vocabularyTerms } from '@/db/schema'
 import {
@@ -319,6 +319,9 @@ describe('advanceJob — optimistic concurrency (the ownership fence)', () => {
 
     const [midway] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
     expect(midway.status).toBe('done')
+    // The fence token, not the clock, is what has moved on underneath worker A. Asserted
+    // explicitly so that a change to the fence mechanism has to come through this test.
+    expect(midway.version).toBeGreaterThan(staleJob.version)
 
     // Worker A finally runs the step it started, unaware its claim is stale.
     const outcome = await advanceJob(db, staleJob, generator)
@@ -328,7 +331,39 @@ describe('advanceJob — optimistic concurrency (the ownership fence)', () => {
     expect(noteRows).toHaveLength(1)   // not two: the stale write must not create an orphan
 
     const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
-    expect(after.status).toBe('done')   // unchanged by the stale worker
+    expect(after.status).toBe('done')      // unchanged by the stale worker
+    expect(after.version).toBe(midway.version)   // A's write bumped nothing either
+  })
+
+  it('advances a row whose timestamp columns came from the Postgres defaults', async () => {
+    // The regression this whole mechanism exists for. When the fence was `updated_at`, a row
+    // whose `updated_at` came from `DEFAULT now()` carried microsecond precision that Drizzle's
+    // millisecond `toISOString()` could never match, so the row was permanently unclaimable —
+    // and since `claimNextJob` picks the oldest candidate first, one such row at the head of the
+    // queue burned all of `drainNoteJobs`'s misses and stalled every drain thereafter.
+    //
+    // PGlite's own `now()` happens to be millisecond-resolution, so a plain default insert
+    // cannot reproduce it here; the microseconds are injected by hand, exactly as a real
+    // Postgres would have produced them. Both `version` and `updated_at` are left to their
+    // column defaults, as any seed script or operator requeue would leave them.
+    const captureId = await seedCapture(shortTranscript)
+    await db.delete(noteJobs).where(eq(noteJobs.captureId, captureId))
+    await db.execute(sql`
+      INSERT INTO note_jobs (capture_id, next_attempt_at, updated_at)
+      VALUES (${captureId}, now(), '2020-01-01 12:00:20.492456+00')
+    `)
+
+    const [seeded] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(seeded.version).toBe(0)                       // the column default fired
+    expect(seeded.updatedAt.getMilliseconds()).toBe(492) // …and the row truncates on read back
+
+    const drained = await drainNoteJobs(db, () => new FakeNoteGenerator())
+    expect(drained.done).toBe(1)
+    expect(drained.failed).toBe(0)
+
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.status).toBe('done')
+    expect(after.version).toBeGreaterThan(0)
   })
 })
 
