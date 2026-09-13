@@ -48,15 +48,27 @@ const STEP_DB_OVERHEAD_MS = 5_000
 export const MAX_STEP_MS = MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS
 
 /**
- * How long a drain that starts at the top of a request may run.
+ * How long one request may spend working the queue, measured from the top of the handler.
  *
- * Strictly greater than `MAX_STEP_MS`, so a drain always gets to attempt at least one step;
- * equal would make "is there room for a step?" a coin flip on the millisecond the deadline was
- * computed. A caller that has already spent part of the request on something else subtracts what
- * it has spent (see `app/api/captures/route.ts`) — and if that leaves less than one step's worth,
- * the drain claims nothing at all, which is the correct answer rather than a missed opportunity.
+ * A caller that has already spent part of the request on something else subtracts what it has
+ * spent, so the deadline is always `startedAt + DRAIN_BUDGET_MS` no matter where in the handler
+ * the drain begins. The gap between this and `MAX_STEP_MS` is therefore not slack — it is a
+ * budget in its own right:
+ *
+ *   DRAIN_BUDGET_MS − MAX_STEP_MS = 10_000ms
+ *
+ * is exactly how long a caller may take before the drain can no longer fit a step and claims
+ * nothing at all. `/api/jobs/run` spends only an auth query and is never near it. The `after()`
+ * drain on `/api/captures` spends a whole sync first — for a 90-minute lecture, a transaction
+ * carrying a multi-hundred-KB transcript against a pool that may have to cold-connect — so ten
+ * seconds is a real limit that a large capture can genuinely exceed. When it does, the eager
+ * drain does nothing and the next `/api/jobs/run` picks the job up; see the note on `after()` in
+ * `app/api/captures/route.ts`. It is a fast path, not the mechanism.
+ *
+ * Claiming nothing is the *correct* answer in that case rather than a missed opportunity: the
+ * alternative is starting a step the platform will kill halfway through, which strands the row.
  */
-export const DRAIN_BUDGET_MS = 45_000
+export const DRAIN_BUDGET_MS = 50_000
 
 /**
  * How many times in a row `drainNoteJobs` will retry after `claimNextJob` returns null before

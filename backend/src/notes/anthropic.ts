@@ -44,14 +44,20 @@ const MAX_TOKENS = 16_000
  * has taken its share, and it is the last term in a chain that starts at the function ceiling:
  *
  *    60_000  Vercel Hobby's hard kill for a function invocation (`maxDuration = 60`)
- *   −10_000  cold start, pool connect, the auth query and flushing the response
- *    −5_000  margin for clock skew, a GC pause and platform overhead
- *   =45_000  DRAIN_BUDGET_MS — the wall clock `drainNoteJobs` may use    (notes/job.ts)
- *    −5_000  headroom, so the budget is strictly larger than one step and a drain starting at
- *            the top of a request always gets to attempt one
- *   =40_000  MAX_STEP_MS — the worst case for one whole step             (notes/job.ts)
+ *    −5_000  cold start: module init and pool construction, before the handler's clock starts
+ *    −5_000  margin: flushing the response, platform overhead, clock skew, a GC pause
+ *   =50_000  DRAIN_BUDGET_MS — the wall clock a request may spend, measured from the top of the
+ *            handler. Everything the handler itself does — the auth query, a sync's transaction
+ *            — comes out of this rather than out of the reserve above, because each caller
+ *            subtracts its own elapsed time from the budget it passes       (notes/job.ts)
+ *   −10_000  headroom: how long a caller may spend before there is no longer room for a step
+ *   =40_000  MAX_STEP_MS — the worst case for one whole step               (notes/job.ts)
  *    −5_000  STEP_DB_OVERHEAD_MS: the round trips a step makes around its model call
- *   =35_000  MAX_GENERATION_MS — what is left for the model call itself  (notes/generator.ts)
+ *   =35_000  MAX_GENERATION_MS — what is left for the model call itself    (notes/generator.ts)
+ *
+ * Worst case end to end: a 5s cold start plus the full 50s budget is 55s, five seconds under the
+ * kill. Nothing is counted twice — the reserve covers only what happens outside the handler's
+ * own clock.
  *
  * The drain reserves MAX_STEP_MS *before* starting a step, so a step that runs its full length
  * still lands inside the budget instead of being killed halfway through and leaving the job

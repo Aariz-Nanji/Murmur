@@ -141,7 +141,8 @@ describe('POST /api/jobs/run', () => {
 
     const response = await runJobs(request('/api/jobs/run'))
 
-    expect(response.status).toBe(500)
+    // 503, not 500: the deployment is incomplete, nothing is broken.
+    expect(response.status).toBe(503)
     const body = await response.json()
     expect(body).toEqual({ error: 'not_configured', detail: 'ANTHROPIC_API_KEY is not set' })
 
@@ -277,8 +278,9 @@ describe('POST /api/captures', () => {
     expect(await db.select().from(notes).where(eq(notes.captureId, id))).toHaveLength(1)
   })
 
-  it('schedules nothing that would claim a job when there is no API key', async () => {
+  it('says so, and claims nothing, when there is no API key', async () => {
     stub.missingGeneratorConfig.mockReturnValue('ANTHROPIC_API_KEY')
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     const response = await syncCaptureRoute(request('/api/captures', true, payload))
     expect(response.status).toBe(201)
@@ -291,13 +293,38 @@ describe('POST /api/captures', () => {
     const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, id))
     expect(job.status).toBe('pending')
     expect(job.version).toBe(0)
+
+    // Skipping generation on every single sync is not something to do quietly. The name of the
+    // variable, never a value.
+    expect(logged).toHaveBeenCalledWith(
+      'skipping the post-sync note drain: ANTHROPIC_API_KEY is not set',
+    )
+    logged.mockRestore()
+  })
+
+  it('lets a failing drain escape the callback, so Next reports it', async () => {
+    const response = await syncCaptureRoute(request('/api/captures', true, payload))
+    expect(response.status).toBe(201)
+
+    // Whatever the drain trips over — a pool at its connection limit is the realistic one — has
+    // to reach somebody. Next wraps an `after` callback and `console.error`s what it throws, so
+    // the callback's job is to not swallow it: a catch here would turn "too many clients" into
+    // captures stuck in `generating` with nothing on the server to say why.
+    await db.execute(sql`DROP TABLE note_jobs CASCADE`)
+
+    await expect(stub.afterTasks[0]()).rejects.toThrow(/note_jobs/)
   })
 
   it('still answers when there is no request scope for `after` to attach to', async () => {
-    // `after` throws outside a request scope. A sync that has already committed must not become
-    // a 500 the device will retry because scheduling the follow-up work failed.
+    // E468, the one expected failure: a handler called directly, as these tests do. A sync that
+    // has already committed must not become a 500 the device will retry because scheduling the
+    // follow-up work failed — and this one is routine, so it is not worth logging.
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     stub.after.mockImplementationOnce(() => {
-      throw new Error('`after` was called outside a request scope.')
+      throw Object.defineProperty(
+        new Error('`after` was called outside a request scope.'),
+        '__NEXT_ERROR_CODE', { value: 'E468', enumerable: false },
+      )
     })
 
     const response = await syncCaptureRoute(request('/api/captures', true, payload))
@@ -305,5 +332,55 @@ describe('POST /api/captures', () => {
 
     const [job] = await db.select().from(noteJobs)
     expect(job.status).toBe('pending')   // queued regardless; /api/jobs/run will pick it up
+    expect(logged).not.toHaveBeenCalled()
+    logged.mockRestore()
+  })
+
+  it('reports the other reasons `after` can fail instead of treating them as routine', async () => {
+    // E91 — `waitUntil` is unavailable on this runtime — means eager generation is off for every
+    // sync, forever. Indistinguishable from E468 to a bare `catch {}`, which is why this is
+    // checked by error code rather than by "something threw".
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    stub.after.mockImplementationOnce(() => {
+      throw Object.defineProperty(
+        new Error('`after()` will not work correctly, because `waitUntil` is not available in the current environment.'),
+        '__NEXT_ERROR_CODE', { value: 'E91', enumerable: false },
+      )
+    })
+
+    const response = await syncCaptureRoute(request('/api/captures', true, payload))
+
+    // Still a 201: the capture is committed, and failing the request would have the device
+    // retry a write that succeeded.
+    expect(response.status).toBe(201)
+    expect(logged).toHaveBeenCalledWith(
+      'could not schedule the post-sync note drain:',
+      expect.objectContaining({ message: expect.stringContaining('waitUntil') }),
+    )
+    logged.mockRestore()
+  })
+})
+
+describe('the timing constants hang together', () => {
+  it('keeps one step, one caller and one cold start inside the function ceiling', async () => {
+    const { maxDuration } = await import('@/app/api/jobs/run/route')
+    const { MAX_STEP_MS, DRAIN_BUDGET_MS } = await import('@/notes/job')
+    const { MAX_GENERATION_MS } = await import('@/notes/generator')
+
+    // The chain written out on `REQUEST_TIMEOUT_MS` in notes/anthropic.ts, asserted rather than
+    // described, because four constants in three files drift silently otherwise.
+    expect(MAX_STEP_MS).toBe(MAX_GENERATION_MS + 5_000)
+
+    // Strictly greater, or "is there room for a step?" is a coin flip on the millisecond the
+    // deadline was computed and the drain does nothing about half the time.
+    expect(DRAIN_BUDGET_MS).toBeGreaterThan(MAX_STEP_MS)
+
+    // And the gap is a budget of its own: how long a caller — a sync, before its `after` drain —
+    // may spend and still fit a step.
+    expect(DRAIN_BUDGET_MS - MAX_STEP_MS).toBeGreaterThanOrEqual(10_000)
+
+    // Worst case is a cold start plus the whole budget. Five seconds of the ceiling is left for
+    // the cold start and five more for flushing the response and platform overhead.
+    expect(DRAIN_BUDGET_MS + 5_000).toBeLessThanOrEqual(maxDuration * 1_000 - 5_000)
   })
 })

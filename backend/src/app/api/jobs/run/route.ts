@@ -33,11 +33,14 @@ export async function POST(request: Request): Promise<Response> {
   // throw would escape the drain with a row already flipped to `running`, stranding it for five
   // minutes and doing the same again on every poll. Refusing up front leaves the queue untouched
   // and says plainly what is wrong. The variable's name only: never its value.
+  // 503 rather than 500: nothing here is broken, the deployment is incomplete. The distinction
+  // is the difference between "look at the logs" and "set the variable", for both a client and
+  // whatever is watching the status codes.
   const missing = missingGeneratorConfig()
   if (missing) {
     return Response.json(
       { error: 'not_configured', detail: `${missing} is not set` },
-      { status: 500 },
+      { status: 503 },
     )
   }
 

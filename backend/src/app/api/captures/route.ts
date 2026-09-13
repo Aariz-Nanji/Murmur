@@ -37,32 +37,46 @@ export async function POST(request: Request): Promise<Response> {
   // Generation starts the moment the transcript lands, without making the phone wait for it:
   // `after` runs the callback once the response has been flushed, inside the same invocation and
   // so under the same `maxDuration`. Whatever the sync itself spent is therefore gone from the
-  // drain's budget, and a sync slow enough to spend all of it leaves a budget too small for one
-  // step — at which point the drain claims nothing and returns, rather than starting work the
-  // platform will kill halfway through. Either way the job stays queued and `/api/jobs/run`
-  // picks it up.
+  // drain's budget.
   //
-  // `after` throws outright when there is no request scope — a handler called directly, as the
-  // tests do, or any non-Next runtime — and an unguarded call would turn a sync that has already
-  // committed into a 500 the device would pointlessly retry. Scheduling is best-effort; the work
-  // is not.
+  // This is a fast path, not the mechanism. The budget left over has to cover a whole step or
+  // the drain claims nothing — `DRAIN_BUDGET_MS − MAX_STEP_MS`, ten seconds at today's numbers —
+  // and a 90-minute lecture's transcript insert against a cold pool can plausibly spend that on
+  // its own. So the common case is that this runs, and the large-capture case is that it quietly
+  // does not and `/api/jobs/run` (the phone polls it after a sync) does the work instead. Either
+  // way the job is already durably queued by `syncCapture`'s transaction.
+  //
+  // No try/catch around the drain itself: Next wraps an `after` callback and reports what it
+  // throws (`reportTaskError` → `console.error` plus the `onTaskError` hook), so catching here
+  // would convert a logged failure into silence. A pool at its connection limit would then look
+  // like captures stuck in `generating` with nothing on the server to say why.
   try {
     after(async () => {
       // Same reasoning as `/api/jobs/run`: on a deployment with no key the factory throws from
-      // inside the drain, after a row has been flipped to `running`. Nothing here can report
-      // that, so the only useful thing to do is not claim the row in the first place.
-      if (missingGeneratorConfig()) return
-      try {
-        await drainNoteJobs(db, createNoteGenerator, {
-          budgetMs: DRAIN_BUDGET_MS - (Date.now() - startedAt),
-        })
-      } catch {
-        // The job row is durable and already queued, so a failure here costs latency, not work.
-        // Deliberately silent: anything thrown from `after` would be an unhandled rejection.
+      // inside the drain, after a row has been flipped to `running` — so check before claiming
+      // anything. Said out loud, because the alternative is every sync silently skipping
+      // generation. The variable's name only, never its value.
+      const missing = missingGeneratorConfig()
+      if (missing) {
+        console.error(`skipping the post-sync note drain: ${missing} is not set`)
+        return
       }
+      await drainNoteJobs(db, createNoteGenerator, {
+        budgetMs: DRAIN_BUDGET_MS - (Date.now() - startedAt),
+      })
     })
-  } catch {
-    // No request scope. The job is queued either way; only the eager start is lost.
+  } catch (error) {
+    // `after` has four throw paths and only one of them is expected here: E468, "called outside
+    // a request scope", which is what a directly-invoked handler hits — every route test in this
+    // repo, and any non-Next runtime. The others are deployment faults that turn eager
+    // generation off for every sync — E91 (`waitUntil` unavailable), E1376 (a broken `onClose`),
+    // E50 (a bad argument) — and a bare catch would hide them completely.
+    //
+    // None of them is rethrown: the sync has already committed, so failing the request would
+    // have the device retry a write that succeeded. Scheduling is best-effort; the work is not.
+    if ((error as { __NEXT_ERROR_CODE?: string } | null)?.__NEXT_ERROR_CODE !== 'E468') {
+      console.error('could not schedule the post-sync note drain:', error)
+    }
   }
 
   return Response.json({ id, created }, { status: created ? 201 : 200 })
