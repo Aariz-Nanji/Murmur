@@ -3,7 +3,7 @@ import { getDb } from '@/db/client'
 import { captures } from '@/db/schema'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
 import { enqueueNoteJob } from '@/notes/job'
-import { premiumModel } from '@/notes/anthropic'
+import { premiumModel, missingGeneratorConfig } from '@/notes/factory'
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -40,6 +40,24 @@ export async function POST(
   if (!capture) return Response.json({ error: 'not_found' }, { status: 404 })
 
   const model = premiumModel()
+
+  // The premium model is on a different provider from the automatic pass, so a deployment can
+  // legitimately have the key for one and not the other — `missingGeneratorConfig()` with no
+  // argument reports such a deployment as ready, because the automatic path genuinely is.
+  // Regeneration is the path that is not, and this is the only moment it can be refused cleanly.
+  // Enqueueing anyway would pin a job to a provider that cannot be built: `createNoteGenerator`
+  // throws, but the drain calls it *after* claiming the row, so the throw escapes `drainNoteJobs`
+  // with that row left in `running` — stranded for five minutes, reclaimed, stranded again,
+  // forever, and taking out every `/api/jobs/run` call behind it. Same 503 and the same reasoning
+  // as `/api/jobs/run`: nothing is broken, the deployment is incomplete. The variable's name
+  // only, never its value.
+  const missing = missingGeneratorConfig(model)
+  if (missing) {
+    return Response.json(
+      { error: 'not_configured', detail: `${missing} is not set` },
+      { status: 503 },
+    )
+  }
 
   // One transaction, because the queued job and the capture's status are one fact stated twice:
   // "this capture is being regenerated". Crashing between two separate statements would leave a

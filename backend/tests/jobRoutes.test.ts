@@ -32,8 +32,8 @@ vi.mock('@/db/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/db/client')>()),
   getDb: () => db,
 }))
-vi.mock('@/notes/anthropic', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/notes/anthropic')>()),
+vi.mock('@/notes/factory', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/notes/factory')>()),
   // Matches the GeneratorFactory shape: the drain calls this once per job, with that job's model.
   createNoteGenerator: () => generator,
   premiumModel: () => 'premium-model',
@@ -97,7 +97,7 @@ async function seedCapture(): Promise<string> {
 describe('the routes see the test doubles', () => {
   it('resolves the same mocked modules the routes import', async () => {
     const { getDb } = await import('@/db/client')
-    const { createNoteGenerator, missingGeneratorConfig } = await import('@/notes/anthropic')
+    const { createNoteGenerator, missingGeneratorConfig } = await import('@/notes/factory')
     const { after } = await import('next/server')
 
     expect(getDb()).toBe(db)                      // not a pg Pool

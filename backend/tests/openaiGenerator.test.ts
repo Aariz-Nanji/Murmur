@@ -1,0 +1,652 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { eq } from 'drizzle-orm'
+import { createTestDb } from './helpers/db'
+import { devices, captures, transcripts, notes } from '@/db/schema'
+import { OpenAINoteGenerator, DEFAULT_MODEL, EFFORT } from '@/notes/openai'
+import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
+import { GenerationError } from '@/notes/generator'
+import { enqueueNoteJob, claimNextJob, advanceJob } from '@/notes/job'
+import type { Database } from '@/db/client'
+import type { NoteSections } from '@/db/types'
+
+const chunk = { index: 0, startMs: 0, endMs: 1000, text: '[0] Cells make energy.' }
+
+/** The `text.format` the generator actually sent. */
+function sentFormat(body: Record<string, unknown>) {
+  const text = body.text as Record<string, unknown>
+  return text.format as {
+    type?: string; name?: string; strict?: boolean; schema?: Record<string, unknown>
+  }
+}
+
+/** A stub standing in for `client.responses`. Records the request body it was given. */
+function stubClient(reply: unknown) {
+  const bodies: Record<string, unknown>[] = []
+  const client = {
+    responses: {
+      create: async (body: Record<string, unknown>) => {
+        bodies.push(body)
+        if (reply instanceof Error) throw reply
+        return reply
+      },
+    },
+  }
+  return { client, bodies }
+}
+
+/** A well-formed, completed response carrying one assistant message with one text part. */
+function textReply(json: unknown) {
+  return {
+    status: 'completed',
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: JSON.stringify(json), annotations: [] }],
+    }],
+  }
+}
+
+describe('OpenAINoteGenerator', () => {
+  it('defaults to the model OpenAI names for cost-sensitive, high-volume work', () => {
+    // Taken from the installed SDK's `ChatModel` union, not from memory. The bare `gpt-5.6`
+    // alias is *not* in that union, so the suffix is load-bearing.
+    expect(DEFAULT_MODEL).toBe('gpt-5.6-luna')
+
+    const { client } = stubClient(textReply({}))
+    expect(new OpenAINoteGenerator({ client }).model).toBe('gpt-5.6-luna')
+    expect(new OpenAINoteGenerator({ client, model: 'gpt-6-astra' }).model).toBe('gpt-6-astra')
+  })
+
+  it('sends the schema, the system prompt, strict mode and the reasoning effort', async () => {
+    const { client, bodies } = stubClient(textReply({ summary: 'Cells.', keyPoints: ['ATP'] }))
+    await new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, [])
+
+    const body = bodies[0]
+    expect(body.model).toBe('gpt-5.6-luna')
+    // The injection defence goes in `instructions` — the Responses API's developer message — not
+    // into `input` alongside the transcript it exists to fence off.
+    expect(String(body.instructions)).toContain('UNTRUSTED')
+    expect(String(body.input)).toContain('Cells make energy')
+
+    // A schema must actually be *present*: asserting only `{ type: 'json_schema' }` passes with
+    // `schema` missing entirely, which is exactly the state in which structured output silently
+    // stops being enforced and the model free-forms its JSON.
+    const format = sentFormat(body)
+    expect(format.type).toBe('json_schema')
+    expect(format.schema).toEqual(noteSchemaFor('lecture'))
+    // And without `strict`, the schema is advisory rather than binding — the same failure in a
+    // different disguise.
+    expect(format.strict).toBe(true)
+    // `name` is required by the API and constrained to [A-Za-z0-9_-]{1,64}.
+    expect(format.name).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
+
+    const reasoning = body.reasoning as Record<string, unknown>
+    expect(reasoning.effort).toBe(EFFORT)
+    expect(EFFORT).toBe('medium')
+
+    // Single-turn, and the input is a recording of a real person speaking. `store` defaults to
+    // true when omitted, so leaving it out is a decision to keep a server-side copy.
+    expect(body.store).toBe(false)
+  })
+
+  it('sends the note schema for the capture type it was asked about', async () => {
+    // The three capture types have genuinely different schemas — a lecture earns study aids, a
+    // meeting earns owners and commitments — so a generator that hard-coded one type, or sent
+    // the chunk schema, fails here rather than quietly producing notes shaped for the wrong one.
+    for (const type of ['lecture', 'meeting', 'dictation'] satisfies NoteCaptureType[]) {
+      const { client, bodies } = stubClient(textReply({ summary: 'Cells.' }))
+      await new OpenAINoteGenerator({ client }).singlePass(type, chunk, [])
+      expect(sentFormat(bodies[0]).schema).toEqual(noteSchemaFor(type))
+      expect(sentFormat(bodies[0]).strict).toBe(true)
+    }
+  })
+
+  it('sends the shared schemas unforked, additionalProperties and required intact', async () => {
+    // Strict mode requires `additionalProperties: false` at every object level and every declared
+    // property listed in `required` — which is what `prompts.ts` already builds, for Anthropic.
+    // If that ever stopped holding, OpenAI would reject the request at runtime rather than here,
+    // so the property is asserted directly on the object that gets sent.
+    const { client, bodies } = stubClient(textReply({ summary: 'Cells.' }))
+    await new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, [])
+
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(walk)
+      if (typeof node !== 'object' || node === null) return
+      const object = node as Record<string, unknown>
+      if (object.type === 'object') {
+        expect(object.additionalProperties).toBe(false)
+        expect(object.required).toEqual(Object.keys(object.properties as object))
+      }
+      Object.values(object).forEach(walk)
+    }
+    walk(sentFormat(bodies[0]).schema)
+  })
+
+  it('uses the model it was given for every kind of call', async () => {
+    const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const generator = new OpenAINoteGenerator({ client, model: 'gpt-6-astra' })
+
+    await generator.summariseChunk(chunk, [])
+    await generator.synthesise('lecture', [], [])
+
+    expect(bodies.map((b) => b.model)).toEqual(['gpt-6-astra', 'gpt-6-astra'])
+    // …and each path keeps its own schema: the chunk pass is summarising a passage, the
+    // synthesis pass is producing the note.
+    expect(sentFormat(bodies[0]).schema).toEqual(chunkSummarySchema())
+    expect(sentFormat(bodies[1]).schema).toEqual(noteSchemaFor('lecture'))
+    // Distinct names too, or the two calls are indistinguishable in OpenAI's own logs.
+    expect(sentFormat(bodies[0]).name).not.toBe(sentFormat(bodies[1]).name)
+  })
+
+  it('never sends parameters that would fight the job machine or the schema', async () => {
+    const { client, bodies } = stubClient(textReply({ summary: 'Cells.' }))
+    await new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, [])
+
+    // `response_format` is the Chat Completions spelling and is silently ignored by Responses —
+    // sending it *instead of* `text.format` is the exact mistake that turns strict output off.
+    for (const banned of ['temperature', 'top_p', 'response_format', 'stream', 'tools']) {
+      expect(bodies[0]).not.toHaveProperty(banned)
+    }
+    // Effort nests inside `reasoning`; at the top level it is not a parameter at all.
+    expect(bodies[0]).not.toHaveProperty('effort')
+  })
+
+  it('leaves room for reasoning plus output in max_output_tokens', async () => {
+    // The bound covers reasoning tokens as well as visible ones, so a budget sized to the JSON
+    // alone gets spent thinking and truncates the answer mid-object.
+    const { client, bodies } = stubClient(textReply({ summary: 'Cells.' }))
+    await new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, [])
+    expect(Number(bodies[0].max_output_tokens)).toBeGreaterThanOrEqual(16_000)
+  })
+
+  it('parses the JSON reply into sections', async () => {
+    const { client } = stubClient(textReply({
+      summary: 'Cells make energy.',
+      keyPoints: ['ATP'],
+      outline: [], actionItems: [], definitions: [], examQuestions: [],
+    }))
+
+    const { sections } = await new OpenAINoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+    expect(sections.keyPoints).toEqual(['ATP'])
+  })
+
+  it('reads past a leading reasoning item rather than indexing output[0]', async () => {
+    // `output` is a list of *items*, and on a reasoning model it routinely opens with a
+    // `reasoning` item. Naive indexing yields an item with no assistant text in it at all.
+    const { client } = stubClient({
+      status: 'completed',
+      output: [
+        { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'blob' },
+        { type: 'some_item_type_from_a_later_api_version', id: 'x_1' },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{
+            type: 'output_text',
+            text: '{"summary": "Cells make energy.", "keyPoints": ["ATP"]}',
+            annotations: [],
+          }],
+        },
+      ],
+    })
+
+    const { sections } = await new OpenAINoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+    expect(sections.keyPoints).toEqual(['ATP'])
+  })
+
+  it('drops a reasoning item whose content parts carry their own `text`', async () => {
+    // This is not hypothetical padding. A `reasoning` item's `content` parts are
+    // `{ type: 'reasoning_text', text }` — a real `text` field holding the model's private
+    // working, which is *not* the answer, and a `summary` part is the same shape again. A walk
+    // that flattened every item's content and read `.text` would splice that working into the
+    // JSON and produce garbage, while passing the test above (whose reasoning item happens to
+    // carry no content at all). So this fixture gives one a `text` value and asserts it never
+    // reaches the parsed sections.
+    //
+    // Either of the two filters exercised below catches *this* fixture on its own — which is
+    // why running both is defence in depth, and also why this test alone proves neither of
+    // them. The two that follow isolate one filter each.
+    const { client } = stubClient({
+      status: 'completed',
+      output: [
+        {
+          type: 'reasoning',
+          id: 'rs_1',
+          summary: [{ type: 'summary_text', text: 'noise that must not appear' }],
+          content: [{ type: 'reasoning_text', text: '{"summary": "a draft I discarded"}' }],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{
+            type: 'output_text',
+            text: '{"summary": "Cells make energy.", "keyPoints": ["ATP"]}',
+            annotations: [],
+          }],
+        },
+      ],
+    })
+
+    const { sections } = await new OpenAINoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+    expect(sections.keyPoints).toEqual(['ATP'])
+    expect(JSON.stringify(sections)).not.toContain('a draft I discarded')
+    expect(JSON.stringify(sections)).not.toContain('noise that must not appear')
+  })
+
+  it('reads text only out of `message` items, whatever else is carrying an output_text', async () => {
+    // The *outer* of the two filters, and the one that needs a deliberately forward-looking
+    // fixture to be worth anything: in the installed SDK no output item other than `message`
+    // declares `output_text` content parts, so `.filter(part => part.type === 'output_text')`
+    // alone happens to cover every item type that exists today, and a reasoning-item fixture
+    // therefore proves nothing about the item-level filter. This asserts the property the code
+    // actually relies on and that the SDK's own `addOutputText` also enforces (`skip unless
+    // output.type === 'message'`): text that is not in an assistant message is not the answer,
+    // no matter how it is labelled. Without it, the first output item type to carry assistant-
+    // shaped text — a tool call's echoed output, a compaction summary — silently corrupts a note.
+    const { client } = stubClient({
+      status: 'completed',
+      output: [
+        {
+          type: 'some_item_type_from_a_later_api_version',
+          id: 'x_1',
+          content: [{ type: 'output_text', text: 'noise that must not appear', annotations: [] }],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{
+            type: 'output_text',
+            text: '{"summary": "Cells make energy.", "keyPoints": ["ATP"]}',
+            annotations: [],
+          }],
+        },
+      ],
+    })
+
+    const { sections } = await new OpenAINoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+    expect(JSON.stringify(sections)).not.toContain('noise that must not appear')
+  })
+
+  it('drops a non-text content part inside the message it does read', async () => {
+    // The *inner* filter. `ResponseOutputMessage.content` is a union of `output_text` and
+    // `refusal` parts, and a future part type could carry `text` too — `ResponseContent`, the
+    // SDK's wider union for the same position, already has three members that do.
+    const { client } = stubClient({
+      status: 'completed',
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'some_part_type_from_a_later_api_version', text: 'noise that must not appear' },
+          {
+            type: 'output_text',
+            text: '{"summary": "Cells make energy.", "keyPoints": ["ATP"]}',
+            annotations: [],
+          },
+        ],
+      }],
+    })
+
+    const { sections } = await new OpenAINoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+    expect(JSON.stringify(sections)).not.toContain('noise that must not appear')
+  })
+
+  it('joins text split across parts and messages, ignoring what sits between them', async () => {
+    const { client } = stubClient({
+      status: 'completed',
+      output: [
+        { type: 'reasoning', id: 'rs_1', summary: [] },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '{"summary": "Cells make ', annotations: [] }],
+        },
+        { type: 'reasoning', id: 'rs_2', summary: [] },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'energy."}', annotations: [] }],
+        },
+      ],
+    })
+
+    const { sections } = await new OpenAINoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+  })
+
+  it('treats a refusal as non-retryable and reports the model\'s own words', async () => {
+    // OpenAI reports a refusal structurally, not with a stop reason: the assistant message
+    // carries a `refusal` part *in place of* the `output_text` one. Code that went looking for
+    // JSON would report "not valid JSON" — which is retryable — and spend three attempts
+    // re-earning the same refusal.
+    const { client } = stubClient({
+      status: 'completed',
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'refusal', refusal: 'I cannot help with that.' }],
+      }],
+    })
+
+    await expect(new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, []))
+      .rejects.toMatchObject({ retryable: false, message: /declined \(I cannot help with that\.\)/ })
+  })
+
+  it('treats a content-filter stop as a refusal rather than as truncation', async () => {
+    // `incomplete_details.reason` carries both `content_filter` and `max_output_tokens`, and the
+    // two must not share a branch: one is final and one is worth retrying. Asserting only
+    // `retryable` would let either branch be deleted with the other covering for it.
+    const { client } = stubClient({
+      status: 'incomplete',
+      incomplete_details: { reason: 'content_filter' },
+      output: [],
+    })
+
+    await expect(new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, []))
+      .rejects.toMatchObject({ retryable: false, message: /declined \(content_filter\)/ })
+  })
+
+  it('treats a truncated reply as retryable rather than parsing half a JSON document', async () => {
+    // `retryable: true` alone does not protect this branch: the truncated fixture also fails
+    // `JSON.parse`, which is retryable too, so deleting the branch entirely would leave that
+    // green. The message is what distinguishes the two, hence asserting it.
+    const { client } = stubClient({
+      status: 'incomplete',
+      incomplete_details: { reason: 'max_output_tokens' },
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: '{"summary": "Cells ma', annotations: [] }],
+      }],
+    })
+
+    await expect(new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, []))
+      .rejects.toMatchObject({ retryable: true, message: /cut off/ })
+
+    // And the branch has to fire on `incomplete_details`, not on the parse: a reply that happens
+    // to be complete JSON is still not a complete *answer* when the model was cut off.
+    const { client: clean } = stubClient({
+      status: 'incomplete',
+      incomplete_details: { reason: 'max_output_tokens' },
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{
+          type: 'output_text', text: '{"summary": "Cells make energy."}', annotations: [],
+        }],
+      }],
+    })
+
+    await expect(new OpenAINoteGenerator({ client: clean }).singlePass('lecture', chunk, []))
+      .rejects.toMatchObject({ retryable: true, message: /cut off/ })
+  })
+
+  it('reports a 200 response that failed, instead of calling it malformed JSON', async () => {
+    // No Anthropic counterpart: the Responses API can return a *successful HTTP call* whose body
+    // says `status: 'failed'`, so a failure that would have been an exception on the other
+    // provider arrives as an ordinary value. Untreated it falls through to the parse and is
+    // misreported — with a message that sends an operator looking at the wrong thing entirely.
+    const { client } = stubClient({
+      status: 'failed',
+      error: { code: 'server_error', message: 'the model failed to generate a response' },
+      output: [],
+    })
+
+    await expect(new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, []))
+      .rejects.toMatchObject({ retryable: true, message: /response failed \(server_error\)/ })
+
+    // …and a rejected prompt is not worth resending, which is the one code that flips the bit.
+    const { client: rejected } = stubClient({
+      status: 'failed',
+      error: { code: 'invalid_prompt', message: 'the prompt was rejected' },
+      output: [],
+    })
+
+    await expect(new OpenAINoteGenerator({ client: rejected }).singlePass('lecture', chunk, []))
+      .rejects.toMatchObject({ retryable: false, message: /response failed \(invalid_prompt\)/ })
+  })
+
+  it('maps HTTP status to retryable the same way the Anthropic path does', async () => {
+    // Each branch gets its own message as well as its own boolean, so no two of them can be
+    // collapsed into one with the tests still green.
+    const rateLimited = Object.assign(new Error('rate limit reached'), { status: 429 })
+    await expect(
+      new OpenAINoteGenerator({ client: stubClient(rateLimited).client })
+        .singlePass('lecture', chunk, []),
+    ).rejects.toMatchObject({ retryable: true, message: 'rate limit reached' })
+
+    const serverError = Object.assign(new Error('internal server error'), { status: 500 })
+    await expect(
+      new OpenAINoteGenerator({ client: stubClient(serverError).client })
+        .singlePass('lecture', chunk, []),
+    ).rejects.toMatchObject({ retryable: true, message: 'internal server error' })
+
+    const badRequest = Object.assign(new Error('unknown parameter: reasoning'), { status: 400 })
+    await expect(
+      new OpenAINoteGenerator({ client: stubClient(badRequest).client })
+        .singlePass('lecture', chunk, []),
+    ).rejects.toMatchObject({ retryable: false, message: 'unknown parameter: reasoning' })
+
+    // A 401 is a deployment fault, not a blip; resending the same bad key three times is waste.
+    const unauthorised = Object.assign(new Error('incorrect api key provided'), { status: 401 })
+    await expect(
+      new OpenAINoteGenerator({ client: stubClient(unauthorised).client })
+        .singlePass('lecture', chunk, []),
+    ).rejects.toMatchObject({ retryable: false })
+  })
+
+  it('retries a network failure, which carries no status at all', async () => {
+    // `APIConnectionError` and `APIConnectionTimeoutError` are typed `APIError<undefined, …>` in
+    // the SDK — no status — which is exactly the case worth another go. A rule that read a
+    // missing status as "not a 429 or a 5xx, therefore terminal" would abandon a lecture's notes
+    // over one dropped connection.
+    const offline = new Error('Connection error.')
+    await expect(
+      new OpenAINoteGenerator({ client: stubClient(offline).client })
+        .singlePass('lecture', chunk, []),
+    ).rejects.toMatchObject({ retryable: true, message: 'Connection error.' })
+  })
+
+  it('reports unparseable output as a GenerationError, not a SyntaxError', async () => {
+    const { client } = stubClient({
+      status: 'completed',
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Here are your notes!', annotations: [] }],
+      }],
+    })
+
+    const error = await new OpenAINoteGenerator({ client })
+      .singlePass('lecture', chunk, []).catch((e) => e)
+    expect(error).toBeInstanceOf(GenerationError)
+    expect(error).toMatchObject({ retryable: true, message: 'reply was not valid JSON' })
+  })
+
+  it('summarises a chunk against the chunk schema', async () => {
+    const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const result = await new OpenAINoteGenerator({ client }).summariseChunk(chunk, ['Krebs'])
+
+    expect(result).toEqual({ summary: 'A passage.', points: ['x'] })
+    // The chunk pass must send the chunk-summary schema, not a note schema: asking for a note
+    // here would constrain a mid-transcript passage to a shape it cannot honestly fill.
+    expect(sentFormat(bodies[0]).schema).toEqual(chunkSummarySchema())
+    expect(String(bodies[0].input)).toContain('Krebs')
+  })
+
+  it('reports the model that answered, read off the response', async () => {
+    // With two providers live, this string is the only thing that says which one produced a
+    // note — the iOS detail screen renders it verbatim as "Generated by X". Echoing the
+    // requested model back would make it a tautology that can never be wrong and never be right.
+    const { client } = stubClient({
+      status: 'completed',
+      model: 'gpt-5.6-luna-2026-02-01',
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{
+          type: 'output_text', text: '{"summary": "Cells make energy."}', annotations: [],
+        }],
+      }],
+    })
+
+    const generator = new OpenAINoteGenerator({ client, model: 'gpt-5.6-luna' })
+    const produced = await generator.singlePass('lecture', chunk, [])
+
+    expect(generator.model).toBe('gpt-5.6-luna')                 // what was asked for
+    expect(produced.model).toBe('gpt-5.6-luna-2026-02-01')       // what actually answered
+  })
+
+  it('reports no model when the provider does not name one', async () => {
+    const { client } = stubClient(textReply({ summary: 'Cells make energy.' }))
+    const produced = await new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, [])
+
+    // Not a guess at `this.model`: "the provider said nothing" is a distinct fact, and the job
+    // machine is the one place that decides what to record in its absence.
+    expect(produced.model).toBeUndefined()
+  })
+})
+
+/**
+ * The seam, end to end. Everything above only ever sees a stub client; this drives the real
+ * `OpenAINoteGenerator` — schemas, filtering, parsing, validation and attribution — through the
+ * real job machine and a real Postgres, and reads the result back out of `jsonb`.
+ */
+describe('advanceJob on the OpenAI provider', () => {
+  let db: Database
+  let close: () => Promise<void>
+
+  beforeEach(async () => { ({ db, close } = await createTestDb()) })
+  afterEach(async () => { await close() })
+
+  async function seedCapture(): Promise<string> {
+    const [device] = await db.insert(devices)
+      .values({ name: 'phone', keyHash: 'hash-openai-job' }).returning()
+    const [capture] = await db.insert(captures).values({
+      clientId: '00000000-0000-4000-8000-0000000000aa',
+      type: 'lecture',
+      title: 'Cells',
+      startedAt: new Date(),
+      durationSeconds: 600,
+      source: 'ios',
+      deviceId: device.id,
+      status: 'generating',
+    }).returning()
+    await db.insert(transcripts).values({
+      captureId: capture.id,
+      fullText: 'Cells make energy.',
+      segments: [{ text: 'Cells make energy.', startMs: 0, endMs: 5000 }],
+      engine: 'parakeet',
+    })
+    await enqueueNoteJob(db, capture.id)
+    return capture.id
+  }
+
+  it('round-trips all six sections through the jsonb column intact', async () => {
+    // Four of the six sections are structures rather than strings, and they are what the app
+    // renders as structured UI. A serialisation regression on them — on a provider whose reply
+    // is assembled by a two-level filter before it is ever parsed — would otherwise only show
+    // up on a real device.
+    const sections: NoteSections = {
+      summary: 'A lecture on cellular respiration.',
+      keyPoints: ['Glycolysis', 'The Krebs cycle'],
+      outline: [
+        { heading: 'Glycolysis', points: ['Glucose to pyruvate'], startMs: 0 },
+        { heading: 'The Krebs cycle', points: ['In the mitochondria'], startMs: 425_000 },
+      ],
+      actionItems: [
+        { text: 'Read chapter 4', owner: 'the class', dueDate: 'next Friday' },
+        { text: 'Draw the cycle' },
+      ],
+      definitions: [{ term: 'ATP', definition: 'The cell’s energy currency.' }],
+      examQuestions: [{ question: 'Where does the Krebs cycle occur?', answer: 'Mitochondria.' }],
+    }
+
+    // What the model actually emits under strict mode, which is not quite what gets stored:
+    // every declared property must be present, so "not applicable" is an empty string, and
+    // `validateNoteSections` is what drops those on the way to the column. Writing the reply out
+    // by hand rather than `JSON.stringify(sections)` keeps that asymmetry visible — and means
+    // this test would catch a validator that started *keeping* the empty fields.
+    const modelJson = JSON.stringify({
+      ...sections,
+      actionItems: [
+        { text: 'Read chapter 4', owner: 'the class', dueDate: 'next Friday' },
+        { text: 'Draw the cycle', owner: '', dueDate: '' },
+      ],
+    })
+
+    // A realistic reply: a reasoning item first, then the answer split across two text parts.
+    const { client } = stubClient({
+      status: 'completed',
+      model: 'gpt-5.6-luna-2026-02-01',
+      output: [
+        {
+          type: 'reasoning',
+          id: 'rs_1',
+          summary: [],
+          content: [{ type: 'reasoning_text', text: 'working that must not reach the note' }],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            { type: 'output_text', text: modelJson.slice(0, 40), annotations: [] },
+            { type: 'output_text', text: modelJson.slice(40), annotations: [] },
+          ],
+        },
+      ],
+    })
+
+    const captureId = await seedCapture()
+    const generator = new OpenAINoteGenerator({ client, model: 'gpt-5.6-luna' })
+
+    expect(await advanceJob(db, (await claimNextJob(db))!, generator)).toBe('progressed')  // chunking
+    expect(await advanceJob(db, (await claimNextJob(db))!, generator)).toBe('done')
+
+    const [note] = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(note.sections).toEqual(sections)
+    // Called out individually because they are the two fields the iOS client decodes into
+    // non-string types or optional values, and so the two most likely to be silently dropped.
+    expect(note.sections.outline?.[1].startMs).toBe(425_000)
+    expect(note.sections.actionItems?.[0].dueDate).toBe('next Friday')
+    // Attribution survives the whole trip: what answered, not what was asked.
+    expect(note.model).toBe('gpt-5.6-luna-2026-02-01')
+    expect(note.promptVersion).toBe('notes-v1')
+
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('ready')
+  })
+
+  it('lets a refusal fail the job terminally rather than burning three attempts', async () => {
+    // The whole reason `GenerationError.retryable` exists, proven through the machine that
+    // consumes it: one attempt, then `transcript_only`, with the transcript still in place.
+    const { client } = stubClient({
+      status: 'completed',
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'refusal', refusal: 'I cannot help with that.' }],
+      }],
+    })
+
+    const captureId = await seedCapture()
+    const generator = new OpenAINoteGenerator({ client, model: 'gpt-5.6-luna' })
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)   // chunking
+    expect(await advanceJob(db, (await claimNextJob(db))!, generator)).toBe('failed')
+
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('transcript_only')
+  })
+})

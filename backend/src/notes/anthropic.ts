@@ -9,14 +9,17 @@ import {
   GenerationError, MAX_GENERATION_MS,
   type GeneratedNote, type NoteGenerator,
 } from '@/notes/generator'
-import type { GeneratorFactory } from '@/notes/job'
 import type { Chunk } from '@/notes/chunking'
 import type { ChunkSummary } from '@/db/types'
 
 /**
- * The everyday model. Summarising a lecture is extraction and organisation rather than hard
- * reasoning, which is where the Opus premium buys least — so the automatic pass runs on Sonnet
- * and the user spends Opus money only on lectures they explicitly ask to redo.
+ * This provider's everyday model — what a `claude-` job with no more specific pin runs on.
+ *
+ * No longer the pipeline's default: the automatic pass moved to OpenAI (see `notes/openai.ts`
+ * and the routing table in `notes/factory.ts`), so on a stock deployment this model is reached
+ * only by pointing `MURMUR_NOTES_MODEL` at it. Summarising a lecture is extraction and
+ * organisation rather than hard reasoning, which is where the Opus premium buys least, so it
+ * remains the right *Claude* model for the everyday job if the everyday job comes back here.
  */
 export const DEFAULT_MODEL = 'claude-sonnet-5'
 
@@ -112,10 +115,13 @@ export interface MessageCreator {
 }
 
 /**
- * The only place in the codebase that talks to a model provider.
+ * One of the two places in the codebase that talks to a model provider; the other is
+ * `notes/openai.ts`, and `notes/factory.ts` is the only thing that knows both exist.
  *
- * Spec §9 left the provider open; keeping it to one file behind `NoteGenerator` is what makes
- * that claim true rather than aspirational.
+ * Spec §9 left the provider open; keeping each one to a single file behind `NoteGenerator` is
+ * what made that claim true rather than aspirational, and adding the second provider without
+ * touching the interface, the job machine, the chunker, the validator or the schemas is what
+ * demonstrated it.
  */
 export class AnthropicNoteGenerator implements NoteGenerator {
   readonly model: string
@@ -220,45 +226,6 @@ export class AnthropicNoteGenerator implements NoteGenerator {
       throw new GenerationError('reply was not valid JSON', true)
     }
   }
-}
-
-/**
- * Names the one piece of configuration a generator needs but does not have, or null when the
- * deployment is ready to generate.
- *
- * Exists so a caller can find out *before* it starts doing anything expensive or stateful.
- * `createNoteGenerator` throws, and `drainNoteJobs` calls it only after it has already claimed a
- * job — so on a deployment with no key the throw escapes the drain (whose contract is to return
- * counts, not to throw) and leaves that row in `running` until the five-minute stranded window
- * expires, once per poll, forever. The job endpoints check this first and refuse the request
- * instead; see `app/api/jobs/run/route.ts`.
- *
- * Returns the *name* of the variable and never its value: there is nothing to leak today, but a
- * function whose whole purpose is to talk about secrets should never be in the habit.
- */
-export function missingGeneratorConfig(): string | null {
-  return process.env.ANTHROPIC_API_KEY ? null : 'ANTHROPIC_API_KEY'
-}
-
-/**
- * Turn a job's stored model into a generator. The only place a model name is resolved.
- *
- * Fails loudly on a missing key rather than letting a job burn its three attempts discovering
- * that the deployment was never configured.
- */
-export const createNoteGenerator: GeneratorFactory = (model) => {
-  const missing = missingGeneratorConfig()
-  if (missing) {
-    throw new Error(`${missing} is not set`)
-  }
-  return new AnthropicNoteGenerator({
-    model: model ?? process.env.MURMUR_NOTES_MODEL ?? DEFAULT_MODEL,
-  })
-}
-
-/** The model an explicit regeneration pins its job to. */
-export function premiumModel(): string {
-  return process.env.MURMUR_NOTES_MODEL_PREMIUM ?? PREMIUM_MODEL
 }
 
 /** 429 and 5xx pass; a 4xx means the request itself is wrong and resending will not fix it. */

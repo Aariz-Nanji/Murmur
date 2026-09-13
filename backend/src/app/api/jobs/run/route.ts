@@ -1,7 +1,7 @@
 import { getDb } from '@/db/client'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
 import { drainNoteJobs, DRAIN_BUDGET_MS } from '@/notes/job'
-import { createNoteGenerator, missingGeneratorConfig } from '@/notes/anthropic'
+import { createNoteGenerator, missingGeneratorConfig } from '@/notes/factory'
 
 /**
  * Vercel Hobby kills a function at sixty seconds, and that ceiling is the root of every other

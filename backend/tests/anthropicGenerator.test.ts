@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import {
   AnthropicNoteGenerator, DEFAULT_MODEL, PREMIUM_MODEL, EFFORT,
 } from '@/notes/anthropic'
@@ -275,46 +275,5 @@ describe('AnthropicNoteGenerator', () => {
     // Not a guess at `this.model`: "the provider said nothing" is a distinct fact, and the job
     // machine is the one place that decides what to record in its absence.
     expect(produced.model).toBeUndefined()
-  })
-})
-
-describe('createNoteGenerator', () => {
-  const original = { ...process.env }
-  afterEach(() => { process.env = { ...original } })
-
-  it('resolves null to the configured default and honours an explicit model', async () => {
-    process.env.ANTHROPIC_API_KEY = 'test-key-not-a-real-one'
-    const { createNoteGenerator } = await import('@/notes/anthropic')
-
-    expect(createNoteGenerator(null).model).toBe('claude-sonnet-5')
-    expect(createNoteGenerator('claude-opus-5').model).toBe('claude-opus-5')
-  })
-
-  it('refuses to run without an API key rather than failing later inside a job', async () => {
-    delete process.env.ANTHROPIC_API_KEY
-    const { createNoteGenerator } = await import('@/notes/anthropic')
-
-    expect(() => createNoteGenerator(null)).toThrow(/ANTHROPIC_API_KEY/)
-  })
-
-  it('lets a caller ask about the missing key without claiming a job to find out', async () => {
-    delete process.env.ANTHROPIC_API_KEY
-    const { missingGeneratorConfig } = await import('@/notes/anthropic')
-
-    // The *name*, never a value: this is what the job endpoint puts in its 500.
-    expect(missingGeneratorConfig()).toBe('ANTHROPIC_API_KEY')
-
-    process.env.ANTHROPIC_API_KEY = 'test-key-not-a-real-one'
-    expect(missingGeneratorConfig()).toBeNull()
-  })
-
-  it('reads both model names from the environment', async () => {
-    process.env.ANTHROPIC_API_KEY = 'test-key-not-a-real-one'
-    process.env.MURMUR_NOTES_MODEL = 'claude-haiku-4-5'
-    process.env.MURMUR_NOTES_MODEL_PREMIUM = 'claude-opus-5'
-    const { createNoteGenerator, premiumModel } = await import('@/notes/anthropic')
-
-    expect(createNoteGenerator(null).model).toBe('claude-haiku-4-5')
-    expect(premiumModel()).toBe('claude-opus-5')
   })
 })

@@ -3,7 +3,7 @@ import { getDb } from '@/db/client'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
 import { parseCapturePayload, syncCapture, listCaptures, isCaptureType } from '@/api/captures'
 import { drainNoteJobs, DRAIN_BUDGET_MS } from '@/notes/job'
-import { createNoteGenerator, missingGeneratorConfig } from '@/notes/anthropic'
+import { createNoteGenerator, missingGeneratorConfig } from '@/notes/factory'
 
 /**
  * A sync now carries generation on its back — the `after` callback below keeps working once the

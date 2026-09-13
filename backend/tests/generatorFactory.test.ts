@@ -1,0 +1,164 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { AnthropicNoteGenerator } from '@/notes/anthropic'
+import { OpenAINoteGenerator } from '@/notes/openai'
+
+const FAKE_KEY = 'test-key-not-a-real-one'
+
+/**
+ * The routing seam, tested on its own because it is the one thing in the pipeline that knows
+ * both providers exist. Everything above it takes a `NoteGenerator`; everything below it is one.
+ */
+describe('createNoteGenerator', () => {
+  const original = { ...process.env }
+
+  beforeEach(() => {
+    process.env = { ...original }
+    delete process.env.MURMUR_NOTES_MODEL
+    delete process.env.MURMUR_NOTES_MODEL_PREMIUM
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY
+    process.env.OPENAI_API_KEY = FAKE_KEY
+  })
+  afterEach(() => { process.env = { ...original } })
+
+  it('resolves null to the OpenAI default, which is what every recording runs on', async () => {
+    const { createNoteGenerator } = await import('@/notes/factory')
+
+    const generator = createNoteGenerator(null)
+    expect(generator).toBeInstanceOf(OpenAINoteGenerator)
+    expect(generator.model).toBe('gpt-5.6-luna')
+  })
+
+  it('routes a model to its own provider rather than to a default one', async () => {
+    const { createNoteGenerator } = await import('@/notes/factory')
+
+    // The whole point of the exercise: the same factory, the same call site in `drainNoteJobs`,
+    // two different clients — chosen by the string the job row already stores.
+    expect(createNoteGenerator('claude-opus-5')).toBeInstanceOf(AnthropicNoteGenerator)
+    expect(createNoteGenerator('gpt-5.6-sol')).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator('o4-mini')).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator('chatgpt-4o-latest')).toBeInstanceOf(OpenAINoteGenerator)
+
+    // …and carries the requested model through, rather than resetting it to the provider default.
+    expect(createNoteGenerator('claude-opus-5').model).toBe('claude-opus-5')
+    expect(createNoteGenerator('gpt-5.6-sol').model).toBe('gpt-5.6-sol')
+  })
+
+  it('routes a model that did not exist when the table was written', async () => {
+    // Prefix matching, not an enumerated map. `gpt-6-astra` is in the installed SDK's `ChatModel`
+    // union; the point is that the next one after it will route too, so adopting a new model is
+    // an environment change rather than a deploy.
+    const { createNoteGenerator } = await import('@/notes/factory')
+    expect(createNoteGenerator('gpt-9-some-future-name')).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator('claude-some-future-name')).toBeInstanceOf(AnthropicNoteGenerator)
+  })
+
+  it('refuses a model no provider claims instead of silently picking one', async () => {
+    // Silently defaulting would bill the wrong account and attribute the note to a model nobody
+    // asked for — invisible in exactly the string (`GeneratedNote.model`) meant to reveal it.
+    const { createNoteGenerator } = await import('@/notes/factory')
+    expect(() => createNoteGenerator('llama-3-70b')).toThrow(/no provider handles/)
+  })
+
+  it('refuses to run without the key for the provider it just routed to', async () => {
+    const { createNoteGenerator } = await import('@/notes/factory')
+
+    delete process.env.OPENAI_API_KEY
+    expect(() => createNoteGenerator(null)).toThrow(/OPENAI_API_KEY/)
+    // …and the other provider is unaffected: this is per-model, not a global readiness flag.
+    expect(() => createNoteGenerator('claude-opus-5')).not.toThrow()
+
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    delete process.env.ANTHROPIC_API_KEY
+    expect(() => createNoteGenerator('claude-opus-5')).toThrow(/ANTHROPIC_API_KEY/)
+    expect(() => createNoteGenerator(null)).not.toThrow()
+  })
+
+  it('reads both model names from the environment', async () => {
+    process.env.MURMUR_NOTES_MODEL = 'gpt-5.6-terra'
+    process.env.MURMUR_NOTES_MODEL_PREMIUM = 'claude-opus-5'
+    const { createNoteGenerator, premiumModel } = await import('@/notes/factory')
+
+    expect(createNoteGenerator(null).model).toBe('gpt-5.6-terra')
+    expect(premiumModel()).toBe('claude-opus-5')
+  })
+
+  it('keeps the premium model on Claude so a regeneration is a second opinion', async () => {
+    const { createNoteGenerator, premiumModel } = await import('@/notes/factory')
+
+    expect(premiumModel()).toBe('claude-opus-5')
+    expect(createNoteGenerator(premiumModel())).toBeInstanceOf(AnthropicNoteGenerator)
+  })
+
+  it('lets an environment override move a path to the other provider entirely', async () => {
+    // Neither the default nor the premium slot is welded to a provider: the model name decides.
+    process.env.MURMUR_NOTES_MODEL = 'claude-haiku-4-5'
+    process.env.MURMUR_NOTES_MODEL_PREMIUM = 'gpt-6-astra'
+    const { createNoteGenerator, premiumModel } = await import('@/notes/factory')
+
+    expect(createNoteGenerator(null)).toBeInstanceOf(AnthropicNoteGenerator)
+    expect(createNoteGenerator(premiumModel())).toBeInstanceOf(OpenAINoteGenerator)
+  })
+})
+
+describe('missingGeneratorConfig', () => {
+  const original = { ...process.env }
+
+  beforeEach(() => {
+    process.env = { ...original }
+    delete process.env.MURMUR_NOTES_MODEL
+    delete process.env.MURMUR_NOTES_MODEL_PREMIUM
+    delete process.env.ANTHROPIC_API_KEY
+    delete process.env.OPENAI_API_KEY
+  })
+  afterEach(() => { process.env = { ...original } })
+
+  it('names the default path\'s key, without claiming a job to find out', async () => {
+    const { missingGeneratorConfig } = await import('@/notes/factory')
+
+    // The *name*, never a value: this is what the job endpoint puts in its 503.
+    expect(missingGeneratorConfig()).toBe('OPENAI_API_KEY')
+
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    expect(missingGeneratorConfig()).toBeNull()
+  })
+
+  it('answers per provider when asked about a specific model', async () => {
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    const { missingGeneratorConfig } = await import('@/notes/factory')
+
+    expect(missingGeneratorConfig('gpt-5.6-luna')).toBeNull()
+    expect(missingGeneratorConfig('claude-opus-5')).toBe('ANTHROPIC_API_KEY')
+  })
+
+  it('calls an OpenAI-only deployment ready, because the automatic pass genuinely works', async () => {
+    // A legitimate way to run this: every recording gets notes, regenerate is unavailable.
+    // Reporting "not configured" here would switch off the working path to protest about the
+    // other one — and the drain endpoints would 503 with a queue full of work they could do.
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    const { missingGeneratorConfig } = await import('@/notes/factory')
+
+    expect(missingGeneratorConfig()).toBeNull()
+  })
+
+  it('names the *default* provider when both keys are missing', async () => {
+    // Not "whichever is listed first": the automatic pass is what is blocked for every recording,
+    // so that is the variable worth naming, and it follows MURMUR_NOTES_MODEL.
+    const { missingGeneratorConfig } = await import('@/notes/factory')
+    expect(missingGeneratorConfig()).toBe('OPENAI_API_KEY')
+
+    process.env.MURMUR_NOTES_MODEL = 'claude-sonnet-5'
+    expect(missingGeneratorConfig()).toBe('ANTHROPIC_API_KEY')
+  })
+
+  it('reports an unroutable model as a configuration fault in its own right', async () => {
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    process.env.MURMUR_NOTES_MODEL = 'llama-3-70b'
+    const { missingGeneratorConfig } = await import('@/notes/factory')
+
+    // Both keys are set, so "a key is missing" would be a lie that sends the operator to the
+    // wrong dashboard. Name the variable that is actually wrong.
+    expect(missingGeneratorConfig()).toMatch(/MURMUR_NOTES_MODEL/)
+    expect(missingGeneratorConfig()).toContain('llama-3-70b')
+  })
+})
