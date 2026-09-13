@@ -9,6 +9,17 @@ import { PROMPT_VERSION, type NoteCaptureType } from '@/notes/prompts'
 import { validateNoteSections } from '@/notes/validate'
 import { GenerationError, type NoteGenerator } from '@/notes/generator'
 
+/**
+ * A budget of three *consecutive* failures at whatever step the job is currently stuck on, not
+ * three failures across the job's whole lifetime. `advanceJob` resets `attempts` to 0 on every
+ * successful step (chunk-count, per-chunk summarise, terminal synthesis), so a transient failure
+ * that is later recovered from does not spend down the same budget a later, unrelated transient
+ * failure also draws on. Without that reset, a long chunked job — the ones most expensive to
+ * redo — would be the likeliest to be abandoned, since it makes the most model calls and so has
+ * the most chances to hit an unlucky, individually-recoverable 429/529 blip. This matters more
+ * now that `anthropic.ts` sets `MAX_RETRIES = 0`: the SDK no longer absorbs any of those blips
+ * before the job machine sees them.
+ */
 export const MAX_ATTEMPTS = 3
 
 /** A worker that dies mid-step leaves a `running` row; after this it is fair game again. */
@@ -184,7 +195,16 @@ export async function advanceJob(
 
     // Step 1 — count the chunks. No model call, so it is free and always runs first.
     if (job.chunksTotal === 0) {
-      await fencedUpdate(db, job, { chunksTotal: chunks.length, status: 'pending' })
+      await fencedUpdate(db, job, {
+        chunksTotal: chunks.length,
+        status: 'pending',
+        // Progress resets the attempt budget — see the comment on `MAX_ATTEMPTS`. This step
+        // never fails on its own (no model call), but it can still run right after a retry from
+        // a later step, and that retry's `attempts`/`lastError` must not survive past the point
+        // where the job has moved on.
+        attempts: 0,
+        lastError: null,
+      })
       return 'progressed'
     }
 
@@ -203,6 +223,10 @@ export async function advanceJob(
       await fencedUpdate(db, job, {
         chunkSummaries: [...job.chunkSummaries, summary],
         status: 'pending',
+        // See the chunk-count step above: a successful step resets the attempt budget rather
+        // than letting it accumulate across the job's whole lifetime.
+        attempts: 0,
+        lastError: null,
       })
       return 'progressed'
     }
@@ -242,7 +266,7 @@ export async function advanceJob(
       // itself. Fencing only the job update and letting the note insert stand regardless is
       // exactly the gap that produces an orphan `notes` row (there is no unique index on
       // `notes.captureId` — versioning is deliberate — so nothing else would catch it).
-      const landed = await fencedUpdate(tx, job, { status: 'done', lastError: null })
+      const landed = await fencedUpdate(tx, job, { status: 'done', attempts: 0, lastError: null })
       if (!landed) {
         throw new LostOwnershipError('lost ownership of the note job before it could be marked done')
       }

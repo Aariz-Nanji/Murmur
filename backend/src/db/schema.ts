@@ -105,8 +105,11 @@ export const noteJobStatusEnum = pgEnum('note_job_status', [
  * The partial results live here rather than in memory because a generation run spans several
  * model calls and several HTTP invocations: a serverless function that dies halfway through a
  * 90-minute lecture must resume at the next unsummarised chunk, not start the whole lecture
- * again. `attempts` counts failures of the *job*, not of a step, so a retry keeps the chunk
- * summaries already paid for.
+ * again. `attempts` counts *consecutive* failures at whatever step the job is currently stuck
+ * on: `advanceJob` resets it to 0 on every successful step, so a transient failure that is later
+ * recovered from does not spend down the same budget a later, unrelated transient failure also
+ * draws on — see `MAX_ATTEMPTS` in `notes/job.ts`. A retry always keeps the chunk summaries
+ * already paid for regardless.
  */
 export const noteJobs = pgTable('note_jobs', {
   id: uuid('id').primaryKey().defaultRandom(),

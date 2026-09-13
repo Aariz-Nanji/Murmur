@@ -6,10 +6,11 @@ import {
   enqueueNoteJob, claimNextJob, advanceJob, drainNoteJobs, MAX_ATTEMPTS, backoffMs,
 } from '@/notes/job'
 import { FakeNoteGenerator } from '@/notes/fake'
-import { GenerationError } from '@/notes/generator'
-import { CHUNK_MAX_CHARS } from '@/notes/chunking'
+import { GenerationError, type GeneratedNote, type NoteGenerator } from '@/notes/generator'
+import { CHUNK_MAX_CHARS, type Chunk } from '@/notes/chunking'
 import type { Database } from '@/db/client'
-import type { NoteSections, TranscriptSegment } from '@/db/types'
+import type { NoteCaptureType } from '@/notes/prompts'
+import type { NoteSections, TranscriptSegment, ChunkSummary } from '@/db/types'
 
 let db: Database
 let close: () => Promise<void>
@@ -54,6 +55,46 @@ const longTranscript: TranscriptSegment[] = [0, 1, 2].map((i) => ({
   startMs: i * 30_000,
   endMs: (i + 1) * 30_000,
 }))
+
+/**
+ * Wraps a `FakeNoteGenerator` to fail the *first* `summariseChunk` call for each distinct chunk
+ * index, then delegate to the wrapped generator on every call after that (the retry, and any
+ * later chunk). Modelling "three transient blips, each individually recovered, spread across
+ * three different steps" needs more precision than `FakeNoteGenerator`'s own `failWith`/
+ * `failTimes` gives — that fails the next N calls regardless of which step they land on, so it
+ * cannot fail-once-then-recover at three separate steps in a row. Wrapping rather than changing
+ * the fake keeps every other test that depends on its existing behaviour untouched.
+ */
+class FlakyOnceGenerator implements NoteGenerator {
+  readonly model: string
+  private readonly failedOnce = new Set<number>()
+
+  constructor(private readonly inner: FakeNoteGenerator) {
+    this.model = inner.model
+  }
+
+  async summariseChunk(
+    chunk: Chunk, vocabulary: string[],
+  ): Promise<{ summary: string; points: string[] }> {
+    if (!this.failedOnce.has(chunk.index)) {
+      this.failedOnce.add(chunk.index)
+      throw new GenerationError('transient blip', true)
+    }
+    return this.inner.summariseChunk(chunk, vocabulary)
+  }
+
+  synthesise(
+    type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
+  ): Promise<GeneratedNote> {
+    return this.inner.synthesise(type, summaries, vocabulary)
+  }
+
+  singlePass(
+    type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
+  ): Promise<GeneratedNote> {
+    return this.inner.singlePass(type, chunk, vocabulary)
+  }
+}
 
 describe('enqueueNoteJob', () => {
   it('creates exactly one pending job for a capture', async () => {
@@ -328,6 +369,42 @@ describe('advanceJob — failure handling', () => {
 
     const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
     expect(job.lastError ?? '').not.toContain('sk-ant-')
+  })
+})
+
+describe('advanceJob — attempt budget resets on progress', () => {
+  it('completes a job that suffers three separate, individually-recovered transient failures', async () => {
+    // Three chunks, each of which fails its first `summariseChunk` call and succeeds on retry.
+    // Under the old "attempts counts failures of the job, not of a step" semantics, those three
+    // recovered failures would still accumulate to `MAX_ATTEMPTS` and abandon the job on the
+    // third one — even though every single failure was, on its own, transient and recovered one
+    // step later. With the budget reset on every successful step, none of the three failures
+    // ever meets a second failure at the same point, so the job runs to completion instead.
+    const captureId = await seedCapture(longTranscript)
+    const generator = new FlakyOnceGenerator(new FakeNoteGenerator())
+
+    const outcomes: string[] = []
+    for (let i = 0; i < 20; i += 1) {
+      // A retry sets `nextAttemptAt` into the future (real exponential backoff); the test does
+      // not want to wait on it, so it clears the gate before every claim attempt, exactly like
+      // the existing MAX_ATTEMPTS test above does.
+      await db.update(noteJobs)
+        .set({ nextAttemptAt: new Date(0) })
+        .where(eq(noteJobs.captureId, captureId))
+
+      const job = await claimNextJob(db)
+      if (!job) break
+      outcomes.push(await advanceJob(db, job, generator))
+      if (outcomes.at(-1) === 'done' || outcomes.at(-1) === 'failed') break
+    }
+
+    expect(outcomes).toContain('retry')   // sanity: the flakiness actually fired
+    expect(outcomes.at(-1)).toBe('done')
+
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('ready')
+    const noteRows = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(noteRows).toHaveLength(1)
   })
 })
 

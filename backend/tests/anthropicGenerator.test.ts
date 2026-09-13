@@ -145,6 +145,28 @@ describe('AnthropicNoteGenerator', () => {
     expect(sections.keyPoints).toEqual(['ATP'])
   })
 
+  it('drops a non-text block even when it carries its own `text` field', async () => {
+    // Every non-text fixture in the test above happens to lack a `text` key, so `.map(b =>
+    // b.text ?? '')` alone — with no `.filter(type === 'text')` at all — would join those blocks
+    // to `''` and pass that test too. That would prove nothing about the actual filtering logic.
+    // A `thinking` block *can* carry a `text`-shaped field in principle (or a future block type
+    // might), so this fixture gives one a `text` value and asserts it never reaches the parsed
+    // JSON — which only holds if the code filters on `type`, not merely on the presence of `text`.
+    const { client } = stubClient({
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', text: 'noise that must not appear', signature: 'sig' },
+        { type: 'text', text: '{"summary": "Cells make energy.", "keyPoints": ["ATP"]}' },
+      ],
+    })
+
+    const { sections } = await new AnthropicNoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+    expect(sections.keyPoints).toEqual(['ATP'])
+    expect(JSON.stringify(sections)).not.toContain('noise that must not appear')
+  })
+
   it('joins text split across blocks, ignoring the non-text ones between them', async () => {
     const { client } = stubClient({
       stop_reason: 'end_turn',
