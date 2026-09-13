@@ -76,34 +76,61 @@ function resolveModel(model: string | null): string {
 }
 
 /**
- * Names the one piece of configuration a generator needs but does not have, or null when the
- * deployment is ready to generate on the path being asked about.
+ * Says what is stopping this deployment generating on the path being asked about, or null when
+ * nothing is.
  *
  * Exists so a caller can find out *before* it starts doing anything expensive or stateful.
  * `createNoteGenerator` throws, and `drainNoteJobs` calls it only after it has already claimed a
- * job — so on an unconfigured deployment the throw escapes the drain (whose contract is to
- * return counts, not to throw) and leaves that row in `running` until the five-minute stranded
- * window expires, once per poll, forever. The endpoints check this first and refuse the request
- * instead; see `app/api/jobs/run/route.ts`.
+ * job — so an endpoint that skipped this check would discover the problem with a row already
+ * flipped to `running`. (`drainNoteJobs` no longer lets such a throw escape or strand the row;
+ * this check is what keeps the queue untouched in the first place, which is still better.)
  *
- * Now takes a model, because with two providers there is no longer one answer. Omitting it —
- * which is what the drain endpoints do — asks about the *default* path, the one every recording
- * takes automatically. That deliberately reports "ready" on a deployment that has only
+ * Takes a model, because with two providers there is no longer one answer. Omitting it — which is
+ * what the drain endpoints do — asks about the *default* path, the one every recording takes
+ * automatically. That deliberately reports "ready" on a deployment that has only
  * `OPENAI_API_KEY`: the automatic pass works there and regenerate does not, which is a perfectly
  * coherent way to run this, and answering "not configured" would switch off the working path to
  * protest about the other one. The path that would not work is refused at the point it is
  * *requested* instead, by the regenerate route, which asks about the premium model by name.
  *
- * Returns the *name* of the variable and never its value: there is nothing to leak today, but a
- * function whose whole purpose is to talk about secrets should never be in the habit.
+ * Returns a whole operator-facing sentence rather than a bare variable name, because the two
+ * faults it reports need different sentences: a key that is absent is "not set", while a model
+ * name that routes nowhere comes from a variable that *is* set, to something wrong. Callers used
+ * to append " is not set" to the return value, which said the opposite of the truth in the second
+ * case and sent the operator to the wrong dashboard field in every case. It always names the
+ * variable and never quotes a key's value — there is nothing to leak today, but a function whose
+ * whole purpose is to talk about secrets should never be in the habit. A model name is not a
+ * secret and is quoted, because an operator staring at a dashboard needs to see which string is
+ * the problem.
  */
 export function missingGeneratorConfig(model: string | null = null): string | null {
   const resolved = resolveModel(model)
   const provider = providerFor(resolved)
   // A model no provider claims is a configuration fault too, and one that needs saying out loud
   // rather than being reported as a missing key that is probably already set.
-  if (!provider) return `MURMUR_NOTES_MODEL (no provider handles "${resolved}")`
-  return process.env[provider.apiKeyVar] ? null : provider.apiKeyVar
+  if (!provider) {
+    return `${sourceOf(model)} names a model no provider handles: "${resolved}"`
+  }
+  return process.env[provider.apiKeyVar] ? null : `${provider.apiKeyVar} is not set`
+}
+
+/**
+ * Where the model name being complained about came from, so the operator is sent to the field
+ * that actually holds it.
+ *
+ * Hardcoding `MURMUR_NOTES_MODEL` here was wrong: with `MURMUR_NOTES_MODEL_PREMIUM=llama-3-70b`,
+ * a regenerate would name a variable that is very probably correct and leave the broken one
+ * unmentioned. The argument is the *unresolved* model — null means the caller asked about the
+ * default path, which by definition reads `MURMUR_NOTES_MODEL`.
+ */
+function sourceOf(model: string | null): string {
+  if (model === null) return 'MURMUR_NOTES_MODEL'
+  if (model === process.env.MURMUR_NOTES_MODEL_PREMIUM) return 'MURMUR_NOTES_MODEL_PREMIUM'
+  if (model === process.env.MURMUR_NOTES_MODEL) return 'MURMUR_NOTES_MODEL'
+  // Neither variable holds it, so it is a model pinned on the job row itself — written there by
+  // a regenerate under a configuration that has since changed. No variable to name; say so
+  // rather than guessing at one.
+  return 'the model pinned on this job'
 }
 
 /**

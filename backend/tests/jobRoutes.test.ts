@@ -136,7 +136,7 @@ describe('POST /api/jobs/run', () => {
   })
 
   it('refuses before claiming anything when the deployment has no API key', async () => {
-    stub.missingGeneratorConfig.mockReturnValue('ANTHROPIC_API_KEY')
+    stub.missingGeneratorConfig.mockReturnValue('ANTHROPIC_API_KEY is not set')
     const captureId = await seedCapture()
 
     const response = await runJobs(request('/api/jobs/run'))
@@ -212,6 +212,44 @@ describe('POST /api/captures/:id/notes', () => {
     expect(noteRows).toHaveLength(1)
   })
 
+  it('refuses, and queues nothing, when the premium provider has no key', async () => {
+    // The regenerate path can be unconfigured while the automatic path is fine — two providers,
+    // two keys, and `missingGeneratorConfig()` with no argument truthfully reports an
+    // OpenAI-only deployment as ready. So this route asks about the premium model *by name*, and
+    // it is the only place that can refuse a regenerate before a job exists.
+    stub.missingGeneratorConfig.mockReturnValue('ANTHROPIC_API_KEY is not set')
+    const captureId = await seedCapture()
+    await db.update(captures)
+      .set({ status: 'transcript_only' }).where(eq(captures.id, captureId))
+    await db.update(noteJobs)
+      .set({ status: 'failed', attempts: 3, model: null }).where(eq(noteJobs.captureId, captureId))
+
+    const response = await regenerate(
+      request(`/api/captures/${captureId}/notes`),
+      { params: Promise.resolve({ id: captureId }) },
+    )
+
+    // 503, not 500: the deployment is incomplete, nothing is broken.
+    expect(response.status).toBe(503)
+    expect(await response.json())
+      .toEqual({ error: 'not_configured', detail: 'ANTHROPIC_API_KEY is not set' })
+
+    // The assertion that actually matters. A 503 that still queued the job would be worse than
+    // no check at all: the caller is told the request was refused while a job pinned to a
+    // provider no worker can build a client for sits in the queue, failing every drain that
+    // picks it up. The row must be exactly as it was.
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('failed')
+    expect(job.attempts).toBe(3)
+    expect(job.model).toBeNull()          // not repinned to the premium model
+    expect(job.version).toBe(0)           // no write of any kind landed
+
+    // …and the capture was not flipped to `generating`, which would have the phone show a
+    // regeneration in progress that nothing will ever perform.
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('transcript_only')
+  })
+
   it('queues the job and marks the capture as one write or neither', async () => {
     const captureId = await seedCapture()
     await db.update(captures)
@@ -279,7 +317,7 @@ describe('POST /api/captures', () => {
   })
 
   it('says so, and claims nothing, when there is no API key', async () => {
-    stub.missingGeneratorConfig.mockReturnValue('ANTHROPIC_API_KEY')
+    stub.missingGeneratorConfig.mockReturnValue('ANTHROPIC_API_KEY is not set')
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     const response = await syncCaptureRoute(request('/api/captures', true, payload))

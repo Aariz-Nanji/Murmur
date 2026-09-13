@@ -115,8 +115,11 @@ describe('missingGeneratorConfig', () => {
   it('names the default path\'s key, without claiming a job to find out', async () => {
     const { missingGeneratorConfig } = await import('@/notes/factory')
 
-    // The *name*, never a value: this is what the job endpoint puts in its 503.
-    expect(missingGeneratorConfig()).toBe('OPENAI_API_KEY')
+    // A whole sentence, because the two faults this reports need different ones — see the
+    // unroutable-model tests below. The variable is named; a key's value never is. This string
+    // is what the job endpoint puts in its 503 verbatim, so the route does not have to guess at
+    // grammar that only fits one of the two cases.
+    expect(missingGeneratorConfig()).toBe('OPENAI_API_KEY is not set')
 
     process.env.OPENAI_API_KEY = FAKE_KEY
     expect(missingGeneratorConfig()).toBeNull()
@@ -127,7 +130,19 @@ describe('missingGeneratorConfig', () => {
     const { missingGeneratorConfig } = await import('@/notes/factory')
 
     expect(missingGeneratorConfig('gpt-5.6-luna')).toBeNull()
-    expect(missingGeneratorConfig('claude-opus-5')).toBe('ANTHROPIC_API_KEY')
+    expect(missingGeneratorConfig('claude-opus-5')).toBe('ANTHROPIC_API_KEY is not set')
+  })
+
+  it('never puts a key\'s value in what it returns', async () => {
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    const { missingGeneratorConfig } = await import('@/notes/factory')
+
+    // The whole point of this function talking in sentences is that the sentence gets stored in
+    // `note_jobs.last_error` and returned to the device. It names variables; it quotes model
+    // names, which are not secrets; it must never quote the thing in the variable.
+    expect(missingGeneratorConfig('claude-opus-5')).not.toContain(FAKE_KEY)
+    process.env.MURMUR_NOTES_MODEL_PREMIUM = 'llama-3-70b'
+    expect(missingGeneratorConfig('llama-3-70b')).not.toContain(FAKE_KEY)
   })
 
   it('calls an OpenAI-only deployment ready, because the automatic pass genuinely works', async () => {
@@ -144,10 +159,10 @@ describe('missingGeneratorConfig', () => {
     // Not "whichever is listed first": the automatic pass is what is blocked for every recording,
     // so that is the variable worth naming, and it follows MURMUR_NOTES_MODEL.
     const { missingGeneratorConfig } = await import('@/notes/factory')
-    expect(missingGeneratorConfig()).toBe('OPENAI_API_KEY')
+    expect(missingGeneratorConfig()).toBe('OPENAI_API_KEY is not set')
 
     process.env.MURMUR_NOTES_MODEL = 'claude-sonnet-5'
-    expect(missingGeneratorConfig()).toBe('ANTHROPIC_API_KEY')
+    expect(missingGeneratorConfig()).toBe('ANTHROPIC_API_KEY is not set')
   })
 
   it('reports an unroutable model as a configuration fault in its own right', async () => {
@@ -157,8 +172,45 @@ describe('missingGeneratorConfig', () => {
     const { missingGeneratorConfig } = await import('@/notes/factory')
 
     // Both keys are set, so "a key is missing" would be a lie that sends the operator to the
-    // wrong dashboard. Name the variable that is actually wrong.
-    expect(missingGeneratorConfig()).toMatch(/MURMUR_NOTES_MODEL/)
-    expect(missingGeneratorConfig()).toContain('llama-3-70b')
+    // wrong dashboard. Name the variable that is actually wrong, and quote the value, which is a
+    // model name rather than a secret and is the thing they have to find in the field.
+    const missing = missingGeneratorConfig()
+    expect(missing).toContain('MURMUR_NOTES_MODEL')
+    expect(missing).toContain('llama-3-70b')
+    // Not "is not set": the variable *is* set. Appending that at the call site is what used to
+    // make this sentence say the opposite of the truth.
+    expect(missing).not.toContain('is not set')
+  })
+
+  it('blames the variable that actually holds the unroutable model', async () => {
+    // The bug this replaced hardcoded MURMUR_NOTES_MODEL regardless of provenance, so a broken
+    // premium pin sent the operator to a field that was very probably correct and left the
+    // broken one unmentioned.
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    process.env.MURMUR_NOTES_MODEL = 'gpt-5.6-luna'          // fine
+    process.env.MURMUR_NOTES_MODEL_PREMIUM = 'llama-3-70b'   // broken
+    const { missingGeneratorConfig, premiumModel } = await import('@/notes/factory')
+
+    // The automatic path is genuinely ready, and must still say so.
+    expect(missingGeneratorConfig()).toBeNull()
+
+    const missing = missingGeneratorConfig(premiumModel())
+    expect(missing).toContain('MURMUR_NOTES_MODEL_PREMIUM')
+    expect(missing).toContain('llama-3-70b')
+  })
+
+  it('says so plainly when the unroutable model came from the job row, not a variable', async () => {
+    // A regenerate queued under one configuration, run under another: the pinned model matches
+    // neither variable, so there is no field to send anyone to. Guessing at one would be worse
+    // than admitting it.
+    process.env.ANTHROPIC_API_KEY = FAKE_KEY
+    process.env.OPENAI_API_KEY = FAKE_KEY
+    const { missingGeneratorConfig } = await import('@/notes/factory')
+
+    const missing = missingGeneratorConfig('llama-3-70b')
+    expect(missing).toContain('pinned on this job')
+    expect(missing).toContain('llama-3-70b')
+    expect(missing).not.toContain('MURMUR_NOTES_MODEL')
   })
 })

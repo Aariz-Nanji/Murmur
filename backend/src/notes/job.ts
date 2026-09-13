@@ -328,22 +328,38 @@ export async function advanceJob(
       return 'progressed'
     }
 
-    const retryable = error instanceof GenerationError ? error.retryable : true
-    const attempts = job.attempts + 1
-
-    if (!retryable || attempts >= MAX_ATTEMPTS) {
-      const abandoned = await tryAbandon(db, job, describe(error))
-      return abandoned ? 'failed' : 'progressed'
-    }
-
-    const retried = await fencedUpdate(db, job, {
-      status: 'pending',
-      attempts,
-      nextAttemptAt: new Date(Date.now() + backoffMs(attempts)),
-      lastError: describe(error),
-    })
-    return retried ? 'retry' : 'progressed'
+    return recordStepFailure(db, job, error)
   }
+}
+
+/**
+ * What a claimed job's failure costs it: one attempt and a backoff, or abandonment once the
+ * budget is spent or the failure is one retrying cannot fix.
+ *
+ * Extracted from `advanceJob`'s catch block — unchanged, and still its only failure path — so
+ * that `drainNoteJobs` can put a *pre*-step failure through the identical policy. The alternative
+ * was a second, subtly different set of rules for jobs that fail before the model is ever called,
+ * which is exactly how a codebase ends up with two retry policies that disagree about the same
+ * row. Whatever writes here, the row leaves `running`, under the fence.
+ */
+async function recordStepFailure(
+  db: Database, job: NoteJobRow, error: unknown,
+): Promise<'progressed' | 'retry' | 'failed'> {
+  const retryable = error instanceof GenerationError ? error.retryable : true
+  const attempts = job.attempts + 1
+
+  if (!retryable || attempts >= MAX_ATTEMPTS) {
+    const abandoned = await tryAbandon(db, job, describe(error))
+    return abandoned ? 'failed' : 'progressed'
+  }
+
+  const retried = await fencedUpdate(db, job, {
+    status: 'pending',
+    attempts,
+    nextAttemptAt: new Date(Date.now() + backoffMs(attempts)),
+    lastError: describe(error),
+  })
+  return retried ? 'retry' : 'progressed'
 }
 
 /**
@@ -395,7 +411,37 @@ export async function drainNoteJobs(
 
     // Per job, not per drain: an ordinary sync and a user's regenerate can sit in the same
     // queue and must not end up sharing one model.
-    const outcome = await advanceJob(db, job, generatorFor(job.model))
+    //
+    // The factory can throw, and the row is already `running` by the time it does. With two
+    // providers that is no longer a "this deployment was never configured" edge case the
+    // endpoints' pre-check covers: both keys can be present when a job is queued and one of them
+    // gone by the time it runs — a rotation typo'd, a `vercel env rm`, a preview deployment
+    // missing the variable. The pre-check at `/api/jobs/run` asks about the *default* path and
+    // truthfully reports ready, because that path is; it is this job's pinned model that has no
+    // client. Letting the throw escape would take the whole drain with it (its contract is to
+    // return counts), leave this row `running` for the five-minute stranded window, and do it
+    // again on every poll — and, because the eager `after()` drain works the same queue, an
+    // unrelated user's sync would claim the same poisoned job and strand on it too.
+    //
+    // So it is caught and put through the same failure policy a failed *step* gets: one attempt
+    // and a backoff, then abandonment. Retrying is right because the fault is a deployment's and
+    // not the job's — a key restored within the backoff is picked up with nothing lost — and
+    // bounding it is right because nothing here can fix itself: after `MAX_ATTEMPTS` the capture
+    // becomes `transcript_only` with the missing variable named in `last_error`, and the user
+    // gets the regenerate button back. Terminal-and-visible beats queued-forever-and-silent.
+    let generator: NoteGenerator
+    try {
+      generator = generatorFor(job.model)
+    } catch (error) {
+      // Counted as a step: it consumed a claim and a write, and counting it is what keeps
+      // `maxSteps` bounding the loop when every job in the queue is poisoned the same way.
+      const failure = await recordStepFailure(db, job, error)
+      steps += 1
+      if (failure === 'failed') failed += 1
+      continue
+    }
+
+    const outcome = await advanceJob(db, job, generator)
     steps += 1
     if (outcome === 'done') done += 1
     if (outcome === 'failed') failed += 1

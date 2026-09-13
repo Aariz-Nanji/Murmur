@@ -55,10 +55,10 @@ export async function POST(request: Request): Promise<Response> {
       // Same reasoning as `/api/jobs/run`: on a deployment with no key the factory throws from
       // inside the drain, after a row has been flipped to `running` — so check before claiming
       // anything. Said out loud, because the alternative is every sync silently skipping
-      // generation. The variable's name only, never its value.
+      // generation. Names the variable, never quotes a key's value.
       const missing = missingGeneratorConfig()
       if (missing) {
-        console.error(`skipping the post-sync note drain: ${missing} is not set`)
+        console.error(`skipping the post-sync note drain: ${missing}`)
         return
       }
       await drainNoteJobs(db, createNoteGenerator, {

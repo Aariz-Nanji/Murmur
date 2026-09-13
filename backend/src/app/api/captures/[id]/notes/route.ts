@@ -44,17 +44,23 @@ export async function POST(
   // The premium model is on a different provider from the automatic pass, so a deployment can
   // legitimately have the key for one and not the other — `missingGeneratorConfig()` with no
   // argument reports such a deployment as ready, because the automatic path genuinely is.
-  // Regeneration is the path that is not, and this is the only moment it can be refused cleanly.
-  // Enqueueing anyway would pin a job to a provider that cannot be built: `createNoteGenerator`
-  // throws, but the drain calls it *after* claiming the row, so the throw escapes `drainNoteJobs`
-  // with that row left in `running` — stranded for five minutes, reclaimed, stranded again,
-  // forever, and taking out every `/api/jobs/run` call behind it. Same 503 and the same reasoning
-  // as `/api/jobs/run`: nothing is broken, the deployment is incomplete. The variable's name
-  // only, never its value.
+  // Regeneration is the path that is not, and this is the moment it can be refused most cheaply:
+  // enqueueing anyway pins a job to a provider no worker can build a client for, which costs a
+  // claim, a wasted attempt and a `transcript_only` capture before the user learns anything.
+  //
+  // This is a fast path, not the safety net. It only catches "this deployment has never had the
+  // key"; it cannot catch a key removed *after* the job was queued, which is the likelier fault.
+  // `drainNoteJobs` is what makes that case survivable — it catches the factory throw rather than
+  // letting it escape and strand the claimed row. Both are needed: this one keeps the queue clean
+  // and answers the user immediately, that one keeps an already-queued job from poisoning every
+  // drain behind it.
+  //
+  // Same 503 and the same reasoning as `/api/jobs/run`: nothing is broken, the deployment is
+  // incomplete. The detail names the variable and never quotes a key's value.
   const missing = missingGeneratorConfig(model)
   if (missing) {
     return Response.json(
-      { error: 'not_configured', detail: `${missing} is not set` },
+      { error: 'not_configured', detail: missing },
       { status: 503 },
     )
   }

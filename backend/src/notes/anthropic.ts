@@ -1,4 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
+import type {
+  MessageCreateParamsNonStreaming,
+} from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import {
   SYSTEM_PROMPT, noteSchemaFor, chunkSummarySchema,
   buildChunkPrompt, buildSynthesisPrompt, buildSinglePassPrompt,
@@ -171,24 +174,38 @@ export class AnthropicNoteGenerator implements NoteGenerator {
   private async ask(
     prompt: string, schema: Record<string, unknown>,
   ): Promise<{ value: unknown; model?: string }> {
+    // Annotated with the SDK's own parameter type rather than built inline. `MessageCreator`
+    // below takes `Record<string, unknown>` so a stub client can be four lines, and that
+    // looseness is exactly what let this file ship a stale API assumption twice — a field that
+    // has been renamed, or that belongs one level deeper than it is written, type-checks fine
+    // against `Record<string, unknown>` and is only caught by a live call. Every field below is
+    // checked against `MessageCreateParamsNonStreaming` at compile time instead, and
+    // `pnpm typecheck` is what enforces it. `notes/openai.ts` does the same.
+    const body: MessageCreateParamsNonStreaming = {
+      model: this.model,
+      max_tokens: MAX_TOKENS,
+      system: SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: prompt }],
+      // Both nest inside output_config. `effort` at the top level is silently ignored, which
+      // would quietly leave every call at the `high` default and roughly double the bill —
+      // and, being ignored rather than rejected, is precisely the class of mistake the
+      // annotation above exists to catch.
+      output_config: { effort: EFFORT, format: { type: 'json_schema', schema } },
+      // A safety classifier can decline a request outright. Opting in means the API re-runs
+      // it on a fallback model inside the same call, so a false positive on lecture content
+      // costs a little latency rather than a lecture's notes.
+      betas: ['server-side-fallback-2026-07-01'],
+      fallbacks: 'default',
+    }
+
     let response: AnthropicResponse
     try {
-      // Cast once, here: `MessageCreator.create` returns `unknown` so a stub client never has
-      // to match the real response shape, but the rest of this method relies on that shape.
-      response = await this.client.beta.messages.create({
-        model: this.model,
-        max_tokens: MAX_TOKENS,
-        system: SYSTEM_PROMPT,
-        messages: [{ role: 'user', content: prompt }],
-        // Both nest inside output_config. `effort` at the top level is silently ignored, which
-        // would quietly leave every call at the `high` default and roughly double the bill.
-        output_config: { effort: EFFORT, format: { type: 'json_schema', schema } },
-        // A safety classifier can decline a request outright. Opting in means the API re-runs
-        // it on a fallback model inside the same call, so a false positive on lecture content
-        // costs a little latency rather than a lecture's notes.
-        betas: ['server-side-fallback-2026-07-01'],
-        fallbacks: 'default',
-      }) as AnthropicResponse
+      // Cast twice, here and nowhere else: out of the SDK's param type because the injectable
+      // client interface is deliberately looser than it, and into `AnthropicResponse` because
+      // `create` returns `unknown` so a stub never has to match the real response shape.
+      response = await this.client.beta.messages.create(
+        body as unknown as Record<string, unknown>,
+      ) as AnthropicResponse
     } catch (error) {
       throw new GenerationError(message(error), isRetryableStatus(error))
     }

@@ -253,6 +253,31 @@ export class OpenAINoteGenerator implements NoteGenerator {
       throw new GenerationError(`response failed (${code})`, code !== 'invalid_prompt')
     }
 
+    // The backstop, and the only rule here that cannot go stale: anything that is not `completed`
+    // has not finished, whatever the reason is called. The three branches above name the outcomes
+    // worth distinguishing, but `ResponseStatus` also admits `cancelled`, `in_progress` and
+    // `queued`, and `IncompleteDetails.reason` also admits `max_messages` and `steered` — none of
+    // which is reachable from a single-turn, non-streaming, non-background call today, and all of
+    // which would otherwise fall through to the parse. A partial body that happened to be valid
+    // JSON would then be stored as a finished note, which is the one failure mode with no
+    // symptom: a truncated lecture that looks complete. Enumerating outcomes is how that gets
+    // missed the next time the union grows; this does not need updating when it does.
+    //
+    // Retryable, because every member of both unions that could plausibly arrive here describes
+    // an interrupted attempt rather than a rejected request. `cancelled` is the one that is
+    // terminal by nature, and it cannot be produced by a call that does not expose a cancel
+    // handle — worst case it costs two wasted retries against a job that was going to fail.
+    //
+    // A missing `status` is tolerated rather than treated as failure: the field is absent only in
+    // a hand-built stub, and a response with no status and no parsable text still fails below.
+    if (response.status && response.status !== 'completed') {
+      const reason = response.incomplete_details?.reason
+      throw new GenerationError(
+        `response did not complete (${response.status}${reason ? `: ${reason}` : ''})`,
+        true,
+      )
+    }
+
     // Filter, never index — twice over, because this API nests. `output` is a list of *items*,
     // and on a reasoning model it routinely opens with a `reasoning` item whose `content` parts
     // are `{ type: 'reasoning_text', text }` — carrying a `text` field that is not the answer.

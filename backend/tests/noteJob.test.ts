@@ -627,6 +627,93 @@ describe('drainNoteJobs', () => {
 
     expect(requested.every((m) => m === null)).toBe(true)
   })
+
+  it('survives a factory that throws, instead of stranding the row it just claimed', async () => {
+    // With two providers this is not an unconfigured-deployment edge case. Both keys can be set
+    // when a regenerate pins a job to `claude-opus-5`, and one of them gone by the time the job
+    // runs — a rotation typo'd, a `vercel env rm`, a preview deployment missing the variable. The
+    // endpoints' pre-check asks about the *default* path and truthfully reports ready, because
+    // that path is fine; it is this job's pinned model that has no client.
+    //
+    // Left uncaught, the throw escapes `drainNoteJobs` — whose contract is to return counts —
+    // with the row already flipped to `running`, where it sits for the whole stranded window and
+    // is reclaimed and stranded again on every poll, forever. It also poisons the eager
+    // `after()` drain, so an unrelated user's sync claims it and dies on it too.
+    const captureId = await seedCapture(shortTranscript)
+    await enqueueNoteJob(db, captureId, { model: 'claude-opus-5' })
+
+    const result = await drainNoteJobs(db, () => {
+      throw new Error('ANTHROPIC_API_KEY is not set')
+    })
+
+    // Counts, not an exception. Counted as a step, because it consumed a claim and a write —
+    // which is also what keeps `maxSteps` bounding the loop when every job is poisoned alike.
+    expect(result).toMatchObject({ steps: 1, done: 0, failed: 0 })
+
+    // The row is out of `running`: that is the whole point.
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('pending')
+    expect(job.attempts).toBe(1)
+    // Retried rather than abandoned on the first failure: the fault is the deployment's, not the
+    // job's, so a key restored inside the backoff costs nothing. Named in `last_error` so an
+    // operator reading the row learns which variable to fix.
+    expect(job.lastError).toContain('ANTHROPIC_API_KEY')
+    expect(job.nextAttemptAt.getTime()).toBeGreaterThan(Date.now())
+
+    // …and the capture is untouched, because this is a retry and not yet a verdict.
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('generating')
+  })
+
+  it('gives up on a job whose provider never comes back, rather than queueing it forever', async () => {
+    // Bounded, because nothing about this job can fix itself: after MAX_ATTEMPTS the capture
+    // becomes `transcript_only` with the missing variable recorded, and the app offers the
+    // regenerate button again. Terminal and visible beats pending and silent.
+    const captureId = await seedCapture(shortTranscript)
+    await enqueueNoteJob(db, captureId, { model: 'claude-opus-5' })
+
+    const throwing = () => { throw new Error('ANTHROPIC_API_KEY is not set') }
+
+    for (let attempt = 1; attempt < MAX_ATTEMPTS; attempt += 1) {
+      await drainNoteJobs(db, throwing)
+      // Each drain gets one go, then the backoff puts the row out of reach; wind it back so the
+      // next drain can claim it, exactly as the passage of time would.
+      await db.update(noteJobs)
+        .set({ nextAttemptAt: new Date(Date.now() - 1000) })
+        .where(eq(noteJobs.captureId, captureId))
+    }
+
+    const last = await drainNoteJobs(db, throwing)
+    expect(last).toMatchObject({ steps: 1, failed: 1 })
+
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('failed')
+    expect(job.attempts).toBe(MAX_ATTEMPTS)
+    expect(job.lastError).toContain('ANTHROPIC_API_KEY')
+
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('transcript_only')
+  })
+
+  it('keeps working the queue past a job whose factory throws', async () => {
+    // The compounding failure, stated directly: one poisoned job must not take the drain down,
+    // because the queue it is sitting in belongs to everybody. A sync's own job is behind it.
+    const poisoned = await seedCapture(shortTranscript)
+    await enqueueNoteJob(db, poisoned, { model: 'claude-opus-5' })
+    const healthy = await seedCapture(shortTranscript)
+
+    const result = await drainNoteJobs(db, (model) => {
+      if (model === 'claude-opus-5') throw new Error('ANTHROPIC_API_KEY is not set')
+      return new FakeNoteGenerator()
+    })
+
+    expect(result.done).toBe(1)
+    const [note] = await db.select().from(notes).where(eq(notes.captureId, healthy))
+    expect(note).toBeDefined()
+
+    const [stuck] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, poisoned))
+    expect(stuck.status).toBe('pending')      // not `running`
+  })
 })
 
 describe('backoffMs', () => {
