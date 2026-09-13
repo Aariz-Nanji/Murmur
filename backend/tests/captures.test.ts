@@ -61,6 +61,61 @@ describe('parseCapturePayload', () => {
     expect(parseCapturePayload(null).ok).toBe(false)
     expect(parseCapturePayload('nope').ok).toBe(false)
   })
+
+  it('drops a segment whose timestamp no client could decode', () => {
+    // Segments are stored as jsonb and handed straight back to the device, where
+    // `TranscriptSegment.startMs` is a non-optional Swift `Int`. A value outside that range —
+    // `1e21` serialises as `1e+21` — makes decoding the *whole* capture throw, so the detail
+    // screen renders its error state with no transcript and no notes at all. That is strictly
+    // worse than the missing segment dropping it costs.
+    const unusable = [1e21, -1, 1.5, Number.MAX_VALUE, Number.MAX_SAFE_INTEGER + 2, Infinity, NaN, '0', null]
+
+    for (const bad of unusable) {
+      const onStart = parseCapturePayload({
+        ...validPayload,
+        transcript: {
+          ...validPayload.transcript,
+          segments: [{ text: 'hostile', startMs: bad, endMs: 100 }],
+        },
+      })
+      const onEnd = parseCapturePayload({
+        ...validPayload,
+        transcript: {
+          ...validPayload.transcript,
+          segments: [{ text: 'hostile', startMs: 0, endMs: bad }],
+        },
+      })
+
+      // Dropped, not rejected: the device cannot re-run the recogniser, so losing one segment
+      // beats refusing a recording the user can never send again.
+      expect(onStart.ok, `startMs ${String(bad)}`).toBe(true)
+      expect(onEnd.ok, `endMs ${String(bad)}`).toBe(true)
+      if (!onStart.ok || !onEnd.ok) return
+      expect(onStart.value.transcript.segments, `startMs ${String(bad)}`).toEqual([])
+      expect(onEnd.value.transcript.segments, `endMs ${String(bad)}`).toEqual([])
+      // The transcript text itself is kept, which is why `chunkTranscript` has to budget its
+      // no-segment fallback.
+      expect(onStart.value.transcript.fullText).toBe('Today we cover stereochemistry.')
+    }
+  })
+
+  it('keeps the good segments alongside a dropped one', () => {
+    const result = parseCapturePayload({
+      ...validPayload,
+      transcript: {
+        ...validPayload.transcript,
+        segments: [
+          { text: 'kept', startMs: 0, endMs: 1000 },
+          { text: 'dropped', startMs: 1e21, endMs: 2000 },
+          { text: 'also kept', startMs: 2000, endMs: 3000 },
+        ],
+      },
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.transcript.segments.map((s) => s.text)).toEqual(['kept', 'also kept'])
+  })
 })
 
 describe('syncCapture', () => {

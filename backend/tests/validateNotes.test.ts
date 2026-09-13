@@ -58,6 +58,40 @@ describe('validateNoteSections', () => {
     expect(result.value.definitions).toEqual([{ term: 'A', definition: 'ok' }])
   })
 
+  it('drops a startMs the client cannot decode, keeping the rest of the item', () => {
+    // `Number.isInteger(1e21)` is true, so a naive integer check stores it and serialises it
+    // back as `1e+21`. iOS decodes `OutlineItem.startMs` as `Int?`, and a *present* number it
+    // cannot represent makes `decodeIfPresent` throw — failing the whole capture fetch, so the
+    // detail screen shows its error state with no notes and no transcript. Losing one timestamp
+    // is far cheaper. Negative offsets are meaningless as a position in a recording.
+    const unusable = [1e21, -1, -0.5, Number.MAX_VALUE, Number.MAX_SAFE_INTEGER + 2, 1.5, Infinity, NaN]
+
+    for (const startMs of unusable) {
+      const result = validateNoteSections({
+        summary: 'Fine.',
+        outline: [{ heading: 'H', points: ['p'], startMs }],
+      })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.value.outline?.[0].startMs, `startMs ${startMs}`).toBeUndefined()
+      expect(result.value.outline?.[0].heading).toBe('H')
+    }
+  })
+
+  it('keeps a startMs at the edge of what a client can represent', () => {
+    for (const startMs of [0, 1, 5_400_000, Number.MAX_SAFE_INTEGER]) {
+      const result = validateNoteSections({
+        summary: 'Fine.',
+        outline: [{ heading: 'H', points: ['p'], startMs }],
+      })
+
+      expect(result.ok).toBe(true)
+      if (!result.ok) return
+      expect(result.value.outline?.[0].startMs).toBe(startMs)
+    }
+  })
+
   it('coerces a non-integer startMs to undefined rather than storing NaN', () => {
     const result = validateNoteSections({
       summary: 'Fine.',

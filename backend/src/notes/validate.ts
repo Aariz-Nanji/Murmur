@@ -35,7 +35,7 @@ export function validateNoteSections(input: unknown): Validated<NoteSections> {
     const heading = item && text(item.heading)
     if (!item || !heading) return undefined
     const points = list(item.points, text)
-    const startMs = Number.isInteger(item.startMs) ? (item.startMs as number) : undefined
+    const startMs = offsetMs(item.startMs)
     return { heading, points, ...(startMs === undefined ? {} : { startMs }) }
   })
   if (outline.length) sections.outline = outline
@@ -96,6 +96,23 @@ function text(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   return trimmed || undefined
+}
+
+/**
+ * A millisecond offset into the recording, or `undefined` for anything a client cannot use.
+ *
+ * `Number.isInteger` alone is too permissive in both directions. `Number.isInteger(1e21)` is
+ * true, so an out-of-range value would be stored in `notes.sections` and serialised back as
+ * `1e+21`; the iOS client decodes `OutlineItem.startMs` as `Int?`, and a *present* number it
+ * cannot represent makes `decodeIfPresent` **throw** rather than return nil — so the whole
+ * capture fetch fails and the detail screen shows its error state with no notes and no
+ * transcript at all. Dropping one timestamp is a far smaller loss. A negative offset is
+ * meaningless as a position in a recording, so it is dropped too.
+ */
+function offsetMs(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined
 }
 
 function list<T>(value: unknown, map: (item: unknown) => T | undefined): T[] {

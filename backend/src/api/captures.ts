@@ -28,6 +28,20 @@ export type ParseResult =
   | { ok: false; error: string }
 
 /**
+ * A millisecond offset a client can actually read back.
+ *
+ * `typeof value === 'number'` is not enough. Segments are stored as jsonb and handed straight
+ * back to the device, where `TranscriptSegment.startMs` is a non-optional Swift `Int`: a value
+ * outside that range (or `NaN`/`Infinity`, or a fractional one) makes decoding the *whole*
+ * capture throw, so the detail screen renders its error state with no transcript and no notes.
+ * A negative offset is meaningless as a position in a recording. Either way the segment carries
+ * no usable timing, so it counts as malformed and is dropped.
+ */
+function isOffsetMs(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
  * Validates an untrusted request body by hand rather than pulling in a schema library — the
  * shape is small and fixed, and the error strings are more useful when written deliberately.
  * Every failure names the offending field so a device developer can fix it without guessing.
@@ -67,11 +81,15 @@ export function parseCapturePayload(input: unknown): ParseResult {
     return { ok: false, error: 'transcript.engine must be a string' }
   }
 
+  // A malformed segment is dropped rather than failing the whole sync: the device cannot re-run
+  // the recogniser, so losing one segment's timing is much better than rejecting a recording the
+  // user can never send again. "Malformed" includes an unusable timestamp, not just a missing
+  // one — see `isOffsetMs`.
   const segments: TranscriptSegment[] = Array.isArray(transcript.segments)
     ? (transcript.segments as TranscriptSegment[]).filter(
         (s) => typeof s?.text === 'string'
-          && typeof s?.startMs === 'number'
-          && typeof s?.endMs === 'number',
+          && isOffsetMs(s?.startMs)
+          && isOffsetMs(s?.endMs),
       )
     : []
 
