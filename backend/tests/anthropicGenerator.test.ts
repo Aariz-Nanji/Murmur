@@ -297,6 +297,17 @@ describe('createNoteGenerator', () => {
     expect(() => createNoteGenerator(null)).toThrow(/ANTHROPIC_API_KEY/)
   })
 
+  it('lets a caller ask about the missing key without claiming a job to find out', async () => {
+    delete process.env.ANTHROPIC_API_KEY
+    const { missingGeneratorConfig } = await import('@/notes/anthropic')
+
+    // The *name*, never a value: this is what the job endpoint puts in its 500.
+    expect(missingGeneratorConfig()).toBe('ANTHROPIC_API_KEY')
+
+    process.env.ANTHROPIC_API_KEY = 'test-key-not-a-real-one'
+    expect(missingGeneratorConfig()).toBeNull()
+  })
+
   it('reads both model names from the environment', async () => {
     process.env.ANTHROPIC_API_KEY = 'test-key-not-a-real-one'
     process.env.MURMUR_NOTES_MODEL = 'claude-haiku-4-5'

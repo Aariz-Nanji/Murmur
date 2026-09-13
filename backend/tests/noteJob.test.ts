@@ -558,6 +558,49 @@ describe('drainNoteJobs', () => {
       .toEqual({ steps: 0, done: 0, failed: 0 })
   })
 
+  it('claims nothing at all when the budget cannot cover a whole step', async () => {
+    const captureId = await seedCapture(shortTranscript)
+
+    const result = await drainNoteJobs(db, () => new FakeNoteGenerator(), {
+      budgetMs: 10_000, stepMs: 30_000,
+    })
+
+    expect(result).toEqual({ steps: 0, done: 0, failed: 0 })
+    // The row must be *untouched*, not merely un-advanced. Claiming a job and then running out
+    // of time is the failure this guard exists for: the platform kills the function mid-step and
+    // the row sits in `running`, unclaimable by anyone else, for the whole stranded window.
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('pending')
+    expect(job.version).toBe(0)
+  })
+
+  it('stops once the time left is less than a step, not once it has run out', async () => {
+    const captureId = await seedCapture(longTranscript)
+
+    // A step that takes real time, because the bug is invisible with an instant generator: the
+    // budget is only ever checked between steps, so what matters is whether the *next* step is
+    // allowed to begin knowing how long it may run.
+    const generator = new FakeNoteGenerator()
+    const summarise = generator.summariseChunk.bind(generator)
+    generator.summariseChunk = async (chunk, vocabulary) => {
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      return summarise(chunk, vocabulary)
+    }
+
+    // Room for the free chunk-count step and one 400ms summary; after that, 900ms of reserve no
+    // longer fits in what is left of the 1000ms budget. Checking only "has the deadline passed?"
+    // would have started two more steps and overshot by ~200ms — at production scale, ~35s past
+    // a 60s ceiling.
+    const result = await drainNoteJobs(db, () => generator, { budgetMs: 1_000, stepMs: 900 })
+
+    expect(result.steps).toBe(2)
+    expect(result.done).toBe(0)
+
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('pending')       // left for the next caller, not abandoned
+    expect(job.chunkSummaries).toHaveLength(1)
+  })
+
   it("asks the factory for the job's pinned model, and writes that model onto the note", async () => {
     const captureId = await seedCapture(shortTranscript)
     await enqueueNoteJob(db, captureId, { model: 'premium-model' })

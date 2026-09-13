@@ -7,7 +7,7 @@ import type { ChunkSummary } from '@/db/types'
 import { chunkTranscript, type Chunk } from '@/notes/chunking'
 import { PROMPT_VERSION, type NoteCaptureType } from '@/notes/prompts'
 import { validateNoteSections } from '@/notes/validate'
-import { GenerationError, type NoteGenerator } from '@/notes/generator'
+import { GenerationError, MAX_GENERATION_MS, type NoteGenerator } from '@/notes/generator'
 
 /**
  * A budget of three *consecutive* failures at whatever step the job is currently stuck on, not
@@ -24,6 +24,39 @@ export const MAX_ATTEMPTS = 3
 
 /** A worker that dies mid-step leaves a `running` row; after this it is fair game again. */
 const STRANDED_AFTER_MS = 5 * 60_000
+
+/**
+ * What one step costs in database round trips, on top of its model call: the claim, loading the
+ * capture, transcript and vocabulary, and the fenced write (or, on the last step, the transaction
+ * that inserts the note, flips the capture and checks the fence together).
+ */
+const STEP_DB_OVERHEAD_MS = 5_000
+
+/**
+ * The worst case for one whole step, model call included.
+ *
+ * `drainNoteJobs` reserves this much before it starts a step, so a step that runs its full
+ * length finishes inside the budget rather than being cut off by the platform halfway through —
+ * which would strand the claimed row in `running` for `STRANDED_AFTER_MS`, the exact outcome the
+ * budget exists to prevent. Checking only that the deadline has not *already* passed is not
+ * enough, because the budget is checked between steps and never during one.
+ *
+ * Derived, not chosen: see the arithmetic on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`, which
+ * runs from the function ceiling down through `DRAIN_BUDGET_MS` to this and then to
+ * `MAX_GENERATION_MS`. The four numbers only make sense together.
+ */
+export const MAX_STEP_MS = MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS
+
+/**
+ * How long a drain that starts at the top of a request may run.
+ *
+ * Strictly greater than `MAX_STEP_MS`, so a drain always gets to attempt at least one step;
+ * equal would make "is there room for a step?" a coin flip on the millisecond the deadline was
+ * computed. A caller that has already spent part of the request on something else subtracts what
+ * it has spent (see `app/api/captures/route.ts`) — and if that leaves less than one step's worth,
+ * the drain claims nothing at all, which is the correct answer rather than a missed opportunity.
+ */
+export const DRAIN_BUDGET_MS = 45_000
 
 /**
  * How many times in a row `drainNoteJobs` will retry after `claimNextJob` returns null before
@@ -150,10 +183,11 @@ export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
  * and a job that is interrupted resumes at the next unfinished step rather than from scratch.
  *
  * Every write to `noteJobs` below goes through `fencedUpdate`, gated on the `job.version`
- * this call started with. `NoteGenerator` takes no timeout of its own: a step's ceiling is
- * whatever the provider imposes, and `anthropic.ts` sizes its own timeout to stay inside
- * `claimNextJob`'s stranded-job window for exactly this reason. The fence does not depend on it
- * doing so — a worker that stalls past that window and gets reclaimed would otherwise overwrite
+ * this call started with. This function enforces no clock of its own: a step's ceiling is
+ * `MAX_GENERATION_MS`, which the generator imposes on its own call and which `drainNoteJobs`
+ * reserves before it starts a step at all, so a step cannot outlive either the function or
+ * `claimNextJob`'s stranded-job window. The fence does not depend on any of that holding — a
+ * worker that stalls past that window and gets reclaimed would otherwise overwrite
  * whatever the reclaiming worker did in the meantime with stale data when it finally returns;
  * with the fence, that late write simply matches no row.
  */
@@ -307,21 +341,33 @@ export async function advanceJob(
  * at a fixed wall clock. Returning early with work left is correct — the next caller picks it
  * up — while being killed mid-step is not, because the job would sit in `running` until the
  * stranded-job timeout.
+ *
+ * Which is why the budget is not merely "has the deadline passed?": it is checked between steps
+ * and never during one, so a step started with a second to spare would run to whatever length it
+ * likes past the deadline. A step is started only when there is room to *finish* one —
+ * `options.stepMs`, defaulting to `MAX_STEP_MS` — which bounds the whole drain by `budgetMs`
+ * however long an individual step turns out to take.
+ *
+ * `options.stepMs` is an option rather than a constant because the worst case belongs to the
+ * generator, not to the queue: a test double that makes no network call finishes a step in
+ * microseconds and has no reason to reserve half a minute for one. Production callers omit it
+ * and get the real ceiling.
  */
 export async function drainNoteJobs(
   db: Database,
   generatorFor: GeneratorFactory,
-  options: { budgetMs?: number; maxSteps?: number } = {},
+  options: { budgetMs?: number; maxSteps?: number; stepMs?: number } = {},
 ): Promise<{ steps: number; done: number; failed: number }> {
-  const deadline = Date.now() + (options.budgetMs ?? 40_000)
+  const deadline = Date.now() + (options.budgetMs ?? DRAIN_BUDGET_MS)
   const maxSteps = options.maxSteps ?? 200
+  const stepMs = options.stepMs ?? MAX_STEP_MS
 
   let steps = 0
   let done = 0
   let failed = 0
   let consecutiveMisses = 0
 
-  while (steps < maxSteps && Date.now() < deadline) {
+  while (steps < maxSteps && Date.now() + stepMs <= deadline) {
     const job = await claimNextJob(db)
     if (!job) {
       // `claimNextJob` returning null conflates two different things: the queue is genuinely

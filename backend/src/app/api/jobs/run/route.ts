@@ -1,0 +1,50 @@
+import { getDb } from '@/db/client'
+import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
+import { drainNoteJobs, DRAIN_BUDGET_MS } from '@/notes/job'
+import { createNoteGenerator, missingGeneratorConfig } from '@/notes/anthropic'
+
+/**
+ * Vercel Hobby kills a function at sixty seconds, and that ceiling is the root of every other
+ * timing number in the pipeline: `DRAIN_BUDGET_MS` (notes/job.ts) is what is left of it after
+ * startup and margin, `MAX_STEP_MS` is what is left of *that* after one step's database round
+ * trips, and `MAX_GENERATION_MS` (notes/generator.ts) is what is left for the model call. The
+ * arithmetic is written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. Raising this alone
+ * buys nothing and raising one of the others alone makes the function die mid-step, so they move
+ * together or not at all.
+ */
+export const maxDuration = 60
+
+/**
+ * Work the note queue.
+ *
+ * Device-authenticated rather than public: it spends money per call, so an open endpoint would
+ * be a way for a stranger to run up a bill. The phone calls this after a sync and whenever it
+ * sees a capture still generating; a scheduled trigger can call the same endpoint.
+ */
+export async function POST(request: Request): Promise<Response> {
+  const startedAt = Date.now()
+  const db = getDb()
+
+  const auth = await authenticateRequest(request, db)
+  if (!auth.ok) return unauthorized(auth.reason)
+
+  // Before anything is claimed, not after. `createNoteGenerator` throws on a missing key, and
+  // the drain builds a generator only once it owns a job — so on an unconfigured deployment the
+  // throw would escape the drain with a row already flipped to `running`, stranding it for five
+  // minutes and doing the same again on every poll. Refusing up front leaves the queue untouched
+  // and says plainly what is wrong. The variable's name only: never its value.
+  const missing = missingGeneratorConfig()
+  if (missing) {
+    return Response.json(
+      { error: 'not_configured', detail: `${missing} is not set` },
+      { status: 500 },
+    )
+  }
+
+  // The factory, not a generator: each queued job carries the model it should run on. The budget
+  // is what remains of the drain's share of the request after the auth round trip.
+  const result = await drainNoteJobs(db, createNoteGenerator, {
+    budgetMs: DRAIN_BUDGET_MS - (Date.now() - startedAt),
+  })
+  return Response.json(result)
+}

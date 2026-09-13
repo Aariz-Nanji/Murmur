@@ -5,7 +5,10 @@ import {
   type NoteCaptureType,
 } from '@/notes/prompts'
 import { validateNoteSections, validateChunkSummary } from '@/notes/validate'
-import { GenerationError, type GeneratedNote, type NoteGenerator } from '@/notes/generator'
+import {
+  GenerationError, MAX_GENERATION_MS,
+  type GeneratedNote, type NoteGenerator,
+} from '@/notes/generator'
 import type { GeneratorFactory } from '@/notes/job'
 import type { Chunk } from '@/notes/chunking'
 import type { ChunkSummary } from '@/db/types'
@@ -36,18 +39,33 @@ const MAX_TOKENS = 16_000
 /**
  * How long one model call may take before the SDK gives up.
  *
- * The SDK's own default is ten minutes, which is wrong here in both directions it can be wrong.
- * `drainNoteJobs` runs inside an HTTP request with a ~40s budget that it can only check *between*
- * steps, and `claimNextJob` treats a `running` job untouched for five minutes as stranded and
- * hands it to another worker — so a step allowed to run for ten minutes would be reclaimed
- * mid-flight, every time, on every slow call.
+ * The SDK's own default is ten minutes, which is wrong here in every direction it can be wrong.
+ * This number is not chosen for what a model needs; it is what is left over after the platform
+ * has taken its share, and it is the last term in a chain that starts at the function ceiling:
  *
- * Two minutes is the largest value that stays inside both: worst case a step starts a hair before
- * the drain deadline, so the function runs ~40s + 120s = ~160s, comfortably under a 300s
- * serverless ceiling, and a live worker finishes well inside the five-minute stranded window
- * rather than being declared dead while it is still working.
+ *    60_000  Vercel Hobby's hard kill for a function invocation (`maxDuration = 60`)
+ *   −10_000  cold start, pool connect, the auth query and flushing the response
+ *    −5_000  margin for clock skew, a GC pause and platform overhead
+ *   =45_000  DRAIN_BUDGET_MS — the wall clock `drainNoteJobs` may use    (notes/job.ts)
+ *    −5_000  headroom, so the budget is strictly larger than one step and a drain starting at
+ *            the top of a request always gets to attempt one
+ *   =40_000  MAX_STEP_MS — the worst case for one whole step             (notes/job.ts)
+ *    −5_000  STEP_DB_OVERHEAD_MS: the round trips a step makes around its model call
+ *   =35_000  MAX_GENERATION_MS — what is left for the model call itself  (notes/generator.ts)
+ *
+ * The drain reserves MAX_STEP_MS *before* starting a step, so a step that runs its full length
+ * still lands inside the budget instead of being killed halfway through and leaving the job
+ * stranded in `running` for five minutes — the exact outcome these numbers exist to prevent.
+ *
+ * The same number also has to stay well inside `claimNextJob`'s five-minute stranded window, so
+ * a worker that is merely slow is never declared dead while it is still working. At 35s it is
+ * nowhere near it; the ceiling is what binds.
+ *
+ * Task 9 measures real latency on a real lecture. If a 15,000-character chunk cannot be
+ * summarised inside 35s, the fix is a platform with a larger ceiling — not a larger number here,
+ * because on Hobby anything larger simply means the kill happens mid-call instead of the timeout.
  */
-const REQUEST_TIMEOUT_MS = 120_000
+const REQUEST_TIMEOUT_MS = MAX_GENERATION_MS
 
 /**
  * Retries are the job machine's job, not the SDK's.
@@ -199,14 +217,33 @@ export class AnthropicNoteGenerator implements NoteGenerator {
 }
 
 /**
+ * Names the one piece of configuration a generator needs but does not have, or null when the
+ * deployment is ready to generate.
+ *
+ * Exists so a caller can find out *before* it starts doing anything expensive or stateful.
+ * `createNoteGenerator` throws, and `drainNoteJobs` calls it only after it has already claimed a
+ * job — so on a deployment with no key the throw escapes the drain (whose contract is to return
+ * counts, not to throw) and leaves that row in `running` until the five-minute stranded window
+ * expires, once per poll, forever. The job endpoints check this first and refuse the request
+ * instead; see `app/api/jobs/run/route.ts`.
+ *
+ * Returns the *name* of the variable and never its value: there is nothing to leak today, but a
+ * function whose whole purpose is to talk about secrets should never be in the habit.
+ */
+export function missingGeneratorConfig(): string | null {
+  return process.env.ANTHROPIC_API_KEY ? null : 'ANTHROPIC_API_KEY'
+}
+
+/**
  * Turn a job's stored model into a generator. The only place a model name is resolved.
  *
  * Fails loudly on a missing key rather than letting a job burn its three attempts discovering
  * that the deployment was never configured.
  */
 export const createNoteGenerator: GeneratorFactory = (model) => {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    throw new Error('ANTHROPIC_API_KEY is not set')
+  const missing = missingGeneratorConfig()
+  if (missing) {
+    throw new Error(`${missing} is not set`)
   }
   return new AnthropicNoteGenerator({
     model: model ?? process.env.MURMUR_NOTES_MODEL ?? DEFAULT_MODEL,

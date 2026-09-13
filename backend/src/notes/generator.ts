@@ -36,6 +36,21 @@ export interface GeneratedNote {
 }
 
 /**
+ * The longest a single call to a `NoteGenerator` may take before it gives up.
+ *
+ * Part of the seam rather than of any one implementation: the job machine has to reserve this
+ * much time before it dares start a step (see `MAX_STEP_MS` in `notes/job.ts`), and it must be
+ * able to do that without importing a provider. An implementation that talks to a network is
+ * required to enforce it — `anthropic.ts` passes it to the SDK as the per-request timeout — and
+ * one that does not (`FakeNoteGenerator`) trivially satisfies it.
+ *
+ * The value is derived from the deployment's function ceiling; the whole chain of arithmetic is
+ * written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. Raising it in isolation is a bug:
+ * it is one of four numbers that only make sense together.
+ */
+export const MAX_GENERATION_MS = 35_000
+
+/**
  * The seam the notes pipeline depends on.
  *
  * Spec §9 leaves the provider open deliberately. Everything above this interface — chunking,
