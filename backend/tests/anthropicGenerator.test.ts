@@ -2,9 +2,16 @@ import { describe, it, expect, afterEach } from 'vitest'
 import {
   AnthropicNoteGenerator, DEFAULT_MODEL, PREMIUM_MODEL, EFFORT,
 } from '@/notes/anthropic'
+import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
 import { GenerationError } from '@/notes/generator'
 
 const chunk = { index: 0, startMs: 0, endMs: 1000, text: '[0] Cells make energy.' }
+
+/** The `output_config.format` the generator actually sent. */
+function sentFormat(body: Record<string, unknown>) {
+  const outputConfig = body.output_config as Record<string, unknown>
+  return outputConfig.format as { type?: string; schema?: Record<string, unknown> }
+}
 
 /** A stub standing in for `client.beta.messages`. Records the request body it was given. */
 function stubClient(reply: unknown) {
@@ -46,14 +53,31 @@ describe('AnthropicNoteGenerator', () => {
     expect(body.model).toBe('claude-sonnet-5')
     expect(String(body.system)).toContain('UNTRUSTED')
 
+    // A schema must actually be *present*: `toMatchObject({ type: 'json_schema' })` alone passes
+    // with `schema` missing entirely, which is exactly the state in which structured output
+    // silently stops being enforced and the model free-forms its JSON.
+    const format = sentFormat(body)
+    expect(format.type).toBe('json_schema')
+    expect(format.schema).toEqual(noteSchemaFor('lecture'))
+
     const outputConfig = body.output_config as Record<string, unknown>
-    expect(outputConfig.format).toMatchObject({ type: 'json_schema' })
     // Effort nests inside output_config; at the top level it is silently ignored.
     expect(outputConfig.effort).toBe(EFFORT)
     expect(EFFORT).toBe('medium')
 
     expect(body.betas).toContain('server-side-fallback-2026-07-01')
     expect(body.fallbacks).toBe('default')
+  })
+
+  it('sends the note schema for the capture type it was asked about', async () => {
+    // The three capture types have genuinely different schemas — a lecture earns study aids, a
+    // meeting earns owners and commitments — so a generator that hard-coded one type, or sent
+    // the chunk schema, fails here rather than quietly producing notes shaped for the wrong one.
+    for (const type of ['lecture', 'meeting', 'dictation'] satisfies NoteCaptureType[]) {
+      const { client, bodies } = stubClient(textReply({ summary: 'Cells.' }))
+      await new AnthropicNoteGenerator({ client }).singlePass(type, chunk, [])
+      expect(sentFormat(bodies[0]).schema).toEqual(noteSchemaFor(type))
+    }
   })
 
   it('uses the model it was given for every kind of call', async () => {
@@ -64,6 +88,10 @@ describe('AnthropicNoteGenerator', () => {
     await generator.synthesise('lecture', [], [])
 
     expect(bodies.map((b) => b.model)).toEqual(['claude-opus-5', 'claude-opus-5'])
+    // …and each path keeps its own schema: the chunk pass is summarising a passage, the
+    // synthesis pass is producing the note.
+    expect(sentFormat(bodies[0]).schema).toEqual(chunkSummarySchema())
+    expect(sentFormat(bodies[1]).schema).toEqual(noteSchemaFor('lecture'))
   })
 
   it('never sends parameters these models reject', async () => {
@@ -90,10 +118,46 @@ describe('AnthropicNoteGenerator', () => {
       outline: [], actionItems: [], definitions: [], examQuestions: [],
     }))
 
-    const sections = await new AnthropicNoteGenerator({ client })
+    const { sections } = await new AnthropicNoteGenerator({ client })
       .singlePass('lecture', chunk, [])
     expect(sections.summary).toBe('Cells make energy.')
     expect(sections.keyPoints).toEqual(['ATP'])
+  })
+
+  it('reads the text past a leading thinking block rather than indexing content[0]', async () => {
+    // Thinking is on by default on these models, and `fallbacks: 'default'` can insert a
+    // `fallback` block, so in production the first block is very often not the text one. None of
+    // these block types carries `text`, so naive indexing yields `undefined` and fails to parse.
+    const { client } = stubClient({
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: '{"summary": "a draft I discarded"}', signature: 'sig' },
+        { type: 'redacted_thinking', data: 'encrypted-blob' },
+        { type: 'fallback', from: { model: 'claude-sonnet-5' }, to: { model: 'claude-opus-5' } },
+        { type: 'some_block_type_from_a_later_api_version' },
+        { type: 'text', text: '{"summary": "Cells make energy.", "keyPoints": ["ATP"]}' },
+      ],
+    })
+
+    const { sections } = await new AnthropicNoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
+    expect(sections.keyPoints).toEqual(['ATP'])
+  })
+
+  it('joins text split across blocks, ignoring the non-text ones between them', async () => {
+    const { client } = stubClient({
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: 'considering', signature: 'sig' },
+        { type: 'text', text: '{"summary": "Cells make ' },
+        { type: 'text', text: 'energy."}' },
+      ],
+    })
+
+    const { sections } = await new AnthropicNoteGenerator({ client })
+      .singlePass('lecture', chunk, [])
+    expect(sections.summary).toBe('Cells make energy.')
   })
 
   it('treats a refusal as non-retryable', async () => {
@@ -108,13 +172,26 @@ describe('AnthropicNoteGenerator', () => {
   })
 
   it('treats a truncated reply as retryable rather than parsing half a JSON document', async () => {
+    // `retryable: true` alone does not protect the `max_tokens` branch: the truncated fixture
+    // also fails `JSON.parse`, which is retryable too, so deleting the branch entirely would
+    // leave this green. The message is what distinguishes the two, hence asserting it.
     const { client } = stubClient({
       stop_reason: 'max_tokens',
       content: [{ type: 'text', text: '{"summary": "Cells ma' }],
     })
 
     await expect(new AnthropicNoteGenerator({ client }).singlePass('lecture', chunk, []))
-      .rejects.toMatchObject({ retryable: true })
+      .rejects.toMatchObject({ retryable: true, message: /cut off/ })
+
+    // And the branch has to fire on the stop reason, not on the parse: a reply that happens to
+    // be complete JSON is still not a complete *answer* when the model was cut off mid-flight.
+    const { client: clean } = stubClient({
+      stop_reason: 'max_tokens',
+      content: [{ type: 'text', text: '{"summary": "Cells make energy."}' }],
+    })
+
+    await expect(new AnthropicNoteGenerator({ client: clean }).singlePass('lecture', chunk, []))
+      .rejects.toMatchObject({ retryable: true, message: /cut off/ })
   })
 
   it('treats a 529 as retryable and a 400 as not', async () => {
@@ -147,7 +224,35 @@ describe('AnthropicNoteGenerator', () => {
     const result = await new AnthropicNoteGenerator({ client }).summariseChunk(chunk, ['Krebs'])
 
     expect(result).toEqual({ summary: 'A passage.', points: ['x'] })
+    // The chunk pass must send the chunk-summary schema, not a note schema: asking for a note
+    // here would constrain a mid-transcript passage to a shape it cannot honestly fill.
+    expect(sentFormat(bodies[0]).schema).toEqual(chunkSummarySchema())
     expect(String(bodies[0].messages ? JSON.stringify(bodies[0].messages) : '')).toContain('Krebs')
+  })
+
+  it('reports the model that answered, which need not be the one requested', async () => {
+    // `fallbacks: 'default'` means the API can re-run a declined request on a different model
+    // inside the same call. The response's own `model` is the only field that knows.
+    const { client } = stubClient({
+      stop_reason: 'end_turn',
+      model: 'claude-opus-5',
+      content: [{ type: 'text', text: '{"summary": "Cells make energy."}' }],
+    })
+
+    const generator = new AnthropicNoteGenerator({ client, model: 'claude-sonnet-5' })
+    const produced = await generator.singlePass('lecture', chunk, [])
+
+    expect(generator.model).toBe('claude-sonnet-5')   // what was asked for
+    expect(produced.model).toBe('claude-opus-5')      // what actually answered
+  })
+
+  it('reports no model when the provider does not name one', async () => {
+    const { client } = stubClient(textReply({ summary: 'Cells make energy.' }))
+    const produced = await new AnthropicNoteGenerator({ client }).singlePass('lecture', chunk, [])
+
+    // Not a guess at `this.model`: "the provider said nothing" is a distinct fact, and the job
+    // machine is the one place that decides what to record in its absence.
+    expect(produced.model).toBeUndefined()
   })
 })
 

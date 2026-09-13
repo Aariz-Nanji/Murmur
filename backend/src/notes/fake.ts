@@ -1,4 +1,4 @@
-import type { NoteGenerator, GenerationError } from '@/notes/generator'
+import type { GeneratedNote, NoteGenerator, GenerationError } from '@/notes/generator'
 import type { Chunk } from '@/notes/chunking'
 import type { NoteCaptureType } from '@/notes/prompts'
 import type { NoteSections, ChunkSummary } from '@/db/types'
@@ -17,13 +17,43 @@ export class FakeNoteGenerator implements NoteGenerator {
 
   private failuresLeft: number
   private readonly failWith?: GenerationError
+  private readonly sections?: NoteSections
+  private readonly respondingModel?: string
 
-  constructor(options: { model?: string; failWith?: GenerationError; failTimes?: number } = {}) {
+  constructor(options: {
+    model?: string
+    failWith?: GenerationError
+    failTimes?: number
+    /**
+     * Exact sections to return from `synthesise` and `singlePass`, instead of the derived
+     * `{summary, keyPoints}` default. The derived default covers two of the six sections, so a
+     * test that cares about `outline`, `actionItems`, `definitions` or `examQuestions` — the
+     * ones the app renders as structured UI — supplies its own payload here.
+     */
+    sections?: NoteSections
+    /**
+     * The model to report as having *produced* the note, when it differs from the one requested.
+     * Models the provider-side fallback: `anthropic.ts` can be asked for one model and answered
+     * by another. Omitted means "the provider did not say", which is what a note falls back to
+     * `model` for.
+     */
+    respondingModel?: string
+  } = {}) {
     this.model = options.model ?? 'fake-model'
     this.failWith = options.failWith
+    this.sections = options.sections
+    this.respondingModel = options.respondingModel
     this.failuresLeft = options.failWith
       ? (options.failTimes ?? Number.POSITIVE_INFINITY)
       : 0
+  }
+
+  /** Wraps sections the way a real generator does: the caller-supplied payload wins if given. */
+  private note(fallback: NoteSections): GeneratedNote {
+    return {
+      sections: this.sections ?? fallback,
+      ...(this.respondingModel ? { model: this.respondingModel } : {}),
+    }
   }
 
   private check(label: string): void {
@@ -43,22 +73,22 @@ export class FakeNoteGenerator implements NoteGenerator {
 
   async synthesise(
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
-  ): Promise<NoteSections> {
+  ): Promise<GeneratedNote> {
     this.check(`synthesise:${type}`)
-    return {
+    return this.note({
       summary: `Synthesised ${summaries.length} parts of a ${type}.`,
       keyPoints: summaries.map((s) => s.summary),
-    }
+    })
   }
 
   async singlePass(
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
-  ): Promise<NoteSections> {
+  ): Promise<GeneratedNote> {
     this.check(`singlePass:${type}`)
-    return {
+    return this.note({
       summary: `Notes on a ${type}: ${stripTimestamps(chunk.text)}`,
       keyPoints: [stripTimestamps(chunk.text)],
-    }
+    })
   }
 }
 

@@ -10,7 +10,29 @@ describe('FakeNoteGenerator', () => {
     const a = await gen.singlePass('lecture', chunk, [])
     const b = await gen.singlePass('lecture', chunk, [])
     expect(a).toEqual(b)
-    expect(a.summary).toContain('Some words.')
+    expect(a.sections.summary).toContain('Some words.')
+  })
+
+  it('returns caller-supplied sections when given them', async () => {
+    const sections = {
+      summary: 'Fixed.',
+      outline: [{ heading: 'Part one', points: ['a'], startMs: 1500 }],
+      examQuestions: [{ question: 'Why?', answer: 'Because.' }],
+    }
+    const gen = new FakeNoteGenerator({ sections })
+
+    expect((await gen.singlePass('lecture', chunk, [])).sections).toEqual(sections)
+    expect((await gen.synthesise('lecture', [], [])).sections).toEqual(sections)
+  })
+
+  it('can report a responding model that differs from the requested one, or none', async () => {
+    const fallback = new FakeNoteGenerator({ model: 'asked-for', respondingModel: 'answered-by' })
+    const produced = await fallback.singlePass('lecture', chunk, [])
+    expect(fallback.model).toBe('asked-for')
+    expect(produced.model).toBe('answered-by')
+
+    const silent = new FakeNoteGenerator({ model: 'asked-for' })
+    expect((await silent.singlePass('lecture', chunk, [])).model).toBeUndefined()
   })
 
   it('records every call so tests can assert how many model calls a job made', async () => {

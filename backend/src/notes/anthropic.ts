@@ -5,10 +5,10 @@ import {
   type NoteCaptureType,
 } from '@/notes/prompts'
 import { validateNoteSections, validateChunkSummary } from '@/notes/validate'
-import { GenerationError, type NoteGenerator } from '@/notes/generator'
+import { GenerationError, type GeneratedNote, type NoteGenerator } from '@/notes/generator'
 import type { GeneratorFactory } from '@/notes/job'
 import type { Chunk } from '@/notes/chunking'
-import type { NoteSections, ChunkSummary } from '@/db/types'
+import type { ChunkSummary } from '@/db/types'
 
 /**
  * The everyday model. Summarising a lecture is extraction and organisation rather than hard
@@ -33,10 +33,46 @@ export const EFFORT = 'medium'
  */
 const MAX_TOKENS = 16_000
 
+/**
+ * How long one model call may take before the SDK gives up.
+ *
+ * The SDK's own default is ten minutes, which is wrong here in both directions it can be wrong.
+ * `drainNoteJobs` runs inside an HTTP request with a ~40s budget that it can only check *between*
+ * steps, and `claimNextJob` treats a `running` job untouched for five minutes as stranded and
+ * hands it to another worker — so a step allowed to run for ten minutes would be reclaimed
+ * mid-flight, every time, on every slow call.
+ *
+ * Two minutes is the largest value that stays inside both: worst case a step starts a hair before
+ * the drain deadline, so the function runs ~40s + 120s = ~160s, comfortably under a 300s
+ * serverless ceiling, and a live worker finishes well inside the five-minute stranded window
+ * rather than being declared dead while it is still working.
+ */
+const REQUEST_TIMEOUT_MS = 120_000
+
+/**
+ * Retries are the job machine's job, not the SDK's.
+ *
+ * The SDK defaults to two retries, which *multiplies* with `MAX_ATTEMPTS = 3` in `job.ts`: nine
+ * API calls and, at the default timeout, up to thirty minutes of wall clock for what the job
+ * machine believes is three attempts. Worse, the SDK's retries are immediate-ish, while the job
+ * machine's backoff (30s, 60s, 120s, …) is what actually lets a 529 clear. Zero here leaves one
+ * call per attempt and exactly one retry policy in the codebase.
+ */
+const MAX_RETRIES = 0
+
+/**
+ * The fields of a response this file reads.
+ *
+ * `content` is typed as loosely as the code treats it: the real `BetaContentBlock` union includes
+ * thinking, redacted-thinking, fallback and future block types, none of which carry `text`, so
+ * `ask` filters on `type` rather than indexing.
+ */
 interface AnthropicResponse {
   stop_reason?: string
   stop_details?: { category?: string | null } | null
   content?: { type: string; text?: string }[]
+  /** Which model actually produced this message — not necessarily the one requested. */
+  model?: string
 }
 
 /**
@@ -63,38 +99,48 @@ export class AnthropicNoteGenerator implements NoteGenerator {
 
   constructor(options: { client?: MessageCreator; model?: string } = {}) {
     this.model = options.model ?? DEFAULT_MODEL
-    this.client = options.client ?? (new Anthropic() as unknown as MessageCreator)
+    this.client = options.client ?? (new Anthropic({
+      timeout: REQUEST_TIMEOUT_MS,
+      maxRetries: MAX_RETRIES,
+    }) as unknown as MessageCreator)
   }
 
+  /**
+   * The responding model is not reported here: a chunk summary is an intermediate that never
+   * reaches the `notes` row, so there is nothing to attribute. What a note records is the model
+   * that produced the note — the synthesis or single-pass call below.
+   */
   async summariseChunk(
     chunk: Chunk, vocabulary: string[],
   ): Promise<{ summary: string; points: string[] }> {
-    const raw = await this.ask(buildChunkPrompt(chunk, vocabulary), chunkSummarySchema())
-    const validated = validateChunkSummary(raw)
+    const { value } = await this.ask(buildChunkPrompt(chunk, vocabulary), chunkSummarySchema())
+    const validated = validateChunkSummary(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
     return validated.value
   }
 
   async synthesise(
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
-  ): Promise<NoteSections> {
+  ): Promise<GeneratedNote> {
     return this.notes(type, buildSynthesisPrompt(type, summaries, vocabulary))
   }
 
   async singlePass(
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
-  ): Promise<NoteSections> {
+  ): Promise<GeneratedNote> {
     return this.notes(type, buildSinglePassPrompt(type, chunk, vocabulary))
   }
 
-  private async notes(type: NoteCaptureType, prompt: string): Promise<NoteSections> {
-    const raw = await this.ask(prompt, noteSchemaFor(type))
-    const validated = validateNoteSections(raw)
+  private async notes(type: NoteCaptureType, prompt: string): Promise<GeneratedNote> {
+    const { value, model } = await this.ask(prompt, noteSchemaFor(type))
+    const validated = validateNoteSections(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
-    return validated.value
+    return { sections: validated.value, ...(model ? { model } : {}) }
   }
 
-  private async ask(prompt: string, schema: Record<string, unknown>): Promise<unknown> {
+  private async ask(
+    prompt: string, schema: Record<string, unknown>,
+  ): Promise<{ value: unknown; model?: string }> {
     let response: AnthropicResponse
     try {
       // Cast once, here: `MessageCreator.create` returns `unknown` so a stub client never has
@@ -129,13 +175,23 @@ export class AnthropicNoteGenerator implements NoteGenerator {
       throw new GenerationError('reply was cut off before the JSON was complete', true)
     }
 
+    // Filter, never index. Thinking is on by default on these models and `fallbacks: 'default'`
+    // can insert a `fallback` block, so `content[0]` is very often not the text block — and none
+    // of the non-text block types carry `text` at all.
     const text = (response.content ?? [])
       .filter((block) => block.type === 'text')
       .map((block) => block.text ?? '')
       .join('')
 
     try {
-      return JSON.parse(text)
+      // The response's own `model` is the only thing that knows whether a fallback answered.
+      // Anything else the caller could consult names the model that was *asked*.
+      return {
+        value: JSON.parse(text),
+        ...(typeof response.model === 'string' && response.model
+          ? { model: response.model }
+          : {}),
+      }
     } catch {
       throw new GenerationError('reply was not valid JSON', true)
     }
