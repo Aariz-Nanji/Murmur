@@ -1,8 +1,9 @@
-import { eq, desc, and } from 'drizzle-orm'
-import { captures, transcripts, bookmarks, notes } from '@/db/schema'
+import { eq, desc, inArray } from 'drizzle-orm'
+import { captures, transcripts, bookmarks, notes, noteJobs } from '@/db/schema'
 import type { Database } from '@/db/client'
 import type { TranscriptSegment } from '@/db/types'
 import { enqueueNoteJob } from '@/notes/job'
+import { describeNoteFailure } from '@/notes/failure'
 
 const CAPTURE_TYPES = ['lecture', 'meeting', 'dictation'] as const
 const CAPTURE_SOURCES = ['ios', 'macos', 'web'] as const
@@ -39,6 +40,31 @@ export type ParseResult =
  */
 function isOffsetMs(value: unknown): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
+ * The largest value `bookmarks.at_ms` can hold. Postgres `integer` is 32-bit signed.
+ *
+ * Segments live in `jsonb` and so have no column-imposed ceiling; a bookmark does, and the
+ * consequence of ignoring it is worse than a dropped bookmark. An `at_ms` of 1e15 passes
+ * `isOffsetMs`, reaches the `INSERT` inside `syncCapture`'s transaction, and Postgres raises
+ * `integer out of range` — which aborts the whole transaction, so the *transcript* never lands
+ * either and the device gets a 500 it will retry forever with the same payload. Validating here
+ * turns a lost lecture into a lost bookmark.
+ *
+ * 2^31−1 ms is a little under 25 days, which is not a recording.
+ */
+const MAX_BOOKMARK_MS = 2_147_483_647
+
+/**
+ * A bookmark offset the database can store and the device can read back.
+ *
+ * Same reasoning as `isOffsetMs`, which this extends: `CaptureBookmark.atMs` is a non-optional
+ * Swift `Int`, so a present-but-undecodable number makes the whole detail fetch throw and the
+ * screen renders its error state with no transcript and no notes at all.
+ */
+function isBookmarkOffsetMs(value: unknown): boolean {
+  return isOffsetMs(value) && (value as number) <= MAX_BOOKMARK_MS
 }
 
 /**
@@ -93,9 +119,11 @@ export function parseCapturePayload(input: unknown): ParseResult {
       )
     : []
 
+  // Dropped rather than rejected, for the same reason a malformed segment is — see above and
+  // `isBookmarkOffsetMs`, which is where the "why not just `typeof === 'number'`" argument lives.
   const marks = Array.isArray(body.bookmarks)
     ? (body.bookmarks as { atMs: number; label?: string }[])
-        .filter((b) => typeof b?.atMs === 'number')
+        .filter((b) => isBookmarkOffsetMs(b?.atMs))
         .map((b) => ({ atMs: b.atMs, label: typeof b.label === 'string' ? b.label : undefined }))
     : []
 
@@ -178,7 +206,12 @@ export async function syncCapture(
     // `generating` with no job that will ever move it out of that state. `enqueueNoteJob`
     // takes `DbClient` rather than `Database`, so `tx` — Drizzle's transaction handle — is
     // accepted directly here with no cast.
-    await enqueueNoteJob(tx, captureId)
+    //
+    // `transcript-changed` is the reason that resets unconditionally, and this is the call site
+    // it exists for: the transcript rows above were just deleted and rewritten, so any chunk
+    // summaries a job has banked describe a document that is gone. A regenerate uses the other
+    // reason and must not reset a job that is mid-flight; see `EnqueueReason`.
+    await enqueueNoteJob(tx, captureId, { reason: 'transcript-changed' })
 
     return { id: captureId, created: !existing }
   })
@@ -192,6 +225,17 @@ export interface CaptureSummary {
   durationSeconds: number
   status: string
   hasNotes: boolean
+  /**
+   * Why the most recent note job gave up, in a sentence meant for the person who recorded this,
+   * or null when the job did not give up.
+   *
+   * The only channel by which a failed generation reaches the device at all. Before it existed,
+   * an abandoned regeneration was completely invisible: the reason sat in `note_jobs.last_error`
+   * and no endpoint returned it, so the screen after a failed regenerate was byte-for-byte the
+   * screen before the button was pressed. Derived by `describeNoteFailure`, which classifies
+   * `last_error` and returns one of its own fixed sentences — the raw string is never echoed.
+   */
+  noteFailure: string | null
 }
 
 export interface CaptureDetail extends CaptureSummary {
@@ -203,6 +247,15 @@ export interface CaptureDetail extends CaptureSummary {
 /**
  * Summaries only — the library view shows dozens of captures and must not drag their full
  * transcripts across the wire. The detail endpoint fetches the text.
+ *
+ * Three queries rather than one join, and the count is the point. `LIMIT` applies to *rows*, and
+ * a join against `notes` produces one row per note — so with multi-version notes (which this
+ * branch introduced) a capture regenerated twice consumed three of the hundred before being
+ * collapsed back to one entry. `hasNotes` stayed correct; the number of captures returned did
+ * not, and the ones silently missing were at the far end of the list where nobody would notice.
+ * Limiting the capture query alone and then asking two questions *about those ids* makes the
+ * limit mean what it says. The follow-ups are keyed on a bounded id list, so they cost a single
+ * index scan each and never grow with the number of note versions.
  */
 export async function listCaptures(
   db: Database,
@@ -215,33 +268,41 @@ export async function listCaptures(
     startedAt: captures.startedAt,
     durationSeconds: captures.durationSeconds,
     status: captures.status,
-    noteId: notes.id,
   })
     .from(captures)
-    .leftJoin(notes, eq(notes.captureId, captures.id))
     .where(options.type ? eq(captures.type, options.type) : undefined)
     .orderBy(desc(captures.startedAt))
     .limit(options.limit ?? 100)
 
-  // The left join yields one row per note, so collapse back to one entry per capture.
-  const byId = new Map<string, CaptureSummary>()
-  for (const row of rows) {
-    const existing = byId.get(row.id)
-    if (existing) {
-      existing.hasNotes = existing.hasNotes || row.noteId !== null
-      continue
-    }
-    byId.set(row.id, {
-      id: row.id,
-      type: row.type,
-      title: row.title,
-      startedAt: row.startedAt,
-      durationSeconds: row.durationSeconds,
-      status: row.status,
-      hasNotes: row.noteId !== null,
-    })
+  if (rows.length === 0) return []
+  const ids = rows.map((row) => row.id)
+
+  const noted = new Set(
+    (await db.selectDistinct({ captureId: notes.captureId }).from(notes)
+      .where(inArray(notes.captureId, ids))).map((row) => row.captureId),
+  )
+
+  const failures = new Map<string, string>()
+  const jobs = await db.select({
+    captureId: noteJobs.captureId,
+    status: noteJobs.status,
+    lastError: noteJobs.lastError,
+  }).from(noteJobs).where(inArray(noteJobs.captureId, ids))
+  for (const job of jobs) {
+    const message = describeNoteFailure(job)
+    if (message) failures.set(job.captureId, message)
   }
-  return [...byId.values()]
+
+  return rows.map((row) => ({
+    id: row.id,
+    type: row.type,
+    title: row.title,
+    startedAt: row.startedAt,
+    durationSeconds: row.durationSeconds,
+    status: row.status,
+    hasNotes: noted.has(row.id),
+    noteFailure: failures.get(row.id) ?? null,
+  }))
 }
 
 // Reuses the `CAPTURE_TYPES` declared above (with `CapturePayload`) as the runtime value to
@@ -274,6 +335,10 @@ export async function getCapture(
   const marks = await db.select().from(bookmarks).where(eq(bookmarks.captureId, id))
   const noteRows = await db.select().from(notes)
     .where(eq(notes.captureId, id)).orderBy(desc(notes.generatedAt))
+  const [job] = await db.select({
+    status: noteJobs.status,
+    lastError: noteJobs.lastError,
+  }).from(noteJobs).where(eq(noteJobs.captureId, id)).limit(1)
 
   return {
     id: capture.id,
@@ -283,6 +348,10 @@ export async function getCapture(
     durationSeconds: capture.durationSeconds,
     status: capture.status,
     hasNotes: noteRows.length > 0,
+    // The whole of finding 3's fix on the read side: a regeneration that failed leaves the
+    // capture's notes, status and timestamps exactly as they were, so this field is the only
+    // thing on the response that differs from the screen the user was already looking at.
+    noteFailure: describeNoteFailure(job),
     transcript: transcript
       ? { fullText: transcript.fullText, segments: transcript.segments, engine: transcript.engine }
       : null,

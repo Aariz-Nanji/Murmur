@@ -72,12 +72,33 @@ export async function POST(
   // does eventually reconcile the two, so this is a cosmetic window rather than a corrupting
   // one — but `enqueueNoteJob` takes a `DbClient` precisely so it can be wrapped, and a
   // transaction around two writes costs nothing.
-  await db.transaction(async (tx) => {
-    await enqueueNoteJob(tx, id, { model })
+  //
+  // `user-requested` is what stops this from being a destructive operation. Unconditional
+  // re-enqueue cleared `chunkSummaries` and `chunksTotal` on whatever job was there — so a
+  // 90-minute lecture six chunks in threw away six summaries that had *already been billed* and
+  // restarted at zero, pinned to a premium model the user had not chosen. With the reason
+  // supplied, an unfinished job is left exactly as it is and reported back instead. A finished or
+  // abandoned job still resets, which is the case a regenerate is actually for.
+  const enqueued = await db.transaction(async (tx) => {
+    const result = await enqueueNoteJob(tx, id, { model, reason: 'user-requested' })
     await tx.update(captures)
       .set({ status: 'generating', updatedAt: new Date() })
       .where(eq(captures.id, id))
+    return result
   })
 
-  return Response.json({ queued: true, model }, { status: 202 })
+  if (enqueued.outcome === 'already-queued') {
+    // Still 202, and still `queued: true`, because from the caller's point of view the request
+    // was accepted and notes are on their way — refusing would be an error message about an
+    // outcome the user wanted anyway. `alreadyRunning` is how the device knows to say "a version
+    // is already being generated" rather than "queued on a better model", which would be a lie:
+    // the in-flight job keeps whatever model it was queued with, named here so the phone can
+    // report the truth rather than the model it asked for.
+    return Response.json(
+      { queued: true, alreadyRunning: true, model: enqueued.model },
+      { status: 202 },
+    )
+  }
+
+  return Response.json({ queued: true, alreadyRunning: false, model }, { status: 202 })
 }

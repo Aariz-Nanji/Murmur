@@ -202,6 +202,46 @@ final class NotesAPITests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "authorization"), "Bearer mk_test")
     }
 
+    func testRegenerateReportsThatAJobWasAlreadyRunning() async throws {
+        // The server no longer restarts an unfinished job, so the phone must stop claiming it
+        // queued one. "Queued on a different, stronger model" under a job that is six chunks in
+        // on the cheap model is wrong in both halves of the sentence.
+        let client = makeClient(
+            status: 202,
+            body: #"{"queued":true,"alreadyRunning":true,"model":"gpt-5.6-luna"}"#
+        )
+
+        let queued = try await client.regenerateNotes(captureId: "cap_1")
+
+        XCTAssertTrue(queued.alreadyRunning)
+        // The model the *running* job carries, not the premium one that was asked for.
+        XCTAssertEqual(queued.model, "gpt-5.6-luna")
+    }
+
+    func testRegenerateReportsAFreshlyQueuedJob() async throws {
+        let client = makeClient(
+            status: 202,
+            body: #"{"queued":true,"alreadyRunning":false,"model":"claude-opus-5"}"#
+        )
+
+        let queued = try await client.regenerateNotes(captureId: "cap_1")
+
+        XCTAssertFalse(queued.alreadyRunning)
+        XCTAssertEqual(queued.model, "claude-opus-5")
+    }
+
+    func testRegenerateAgainstAServerThatSaysNeitherStillCountsAsQueued() async throws {
+        // A 202 is the server saying the request was accepted. A body missing the two fields is
+        // a deployment older than them, not a failure — throwing here would turn a successful
+        // regenerate into an alert.
+        let client = makeClient(status: 202, body: #"{"queued":true}"#)
+
+        let queued = try await client.regenerateNotes(captureId: "cap_1")
+
+        XCTAssertFalse(queued.alreadyRunning)
+        XCTAssertNil(queued.model)
+    }
+
     func testRegenerateTreatsAServerErrorAsRetryable() async throws {
         let client = makeClient(status: 503, body: "")
 
@@ -220,8 +260,45 @@ final class NotesAPITests: XCTestCase {
         return MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
     }
 
+    /// Bounds that make a loop finish in test time.
+    ///
+    /// `retryDelay` is knocked down along with everything else: the production value rides out a
+    /// cold start, and a suite that waited 2 + 4 + 8 seconds every time a stub answered 503
+    /// would spend most of its run asleep.
     private var promptBounds: NoteQueueBounds {
-        NoteQueueBounds(maxIterations: 50, maxDuration: 30, legacyConfirmDelay: 0)
+        NoteQueueBounds(
+            maxIterations: 50, maxDuration: 30, legacyConfirmDelay: 0, retryDelay: 0.01
+        )
+    }
+
+    // MARK: - Watching for the signal
+
+    /// Collects events off a `SyncActivity` so a test can assert on them after the fact.
+    private actor EventLog {
+        private var seen: [SyncEvent] = []
+        func record(_ event: SyncEvent) { seen.append(event) }
+        func all() -> [SyncEvent] { seen }
+    }
+
+    /// Drain a stream into a log until the task is cancelled.
+    ///
+    /// Returned rather than stored, because the test case is not `Sendable` and a `Task` that
+    /// captured `self` would not compile under Swift 6.
+    private func collect(
+        _ stream: AsyncStream<SyncEvent>, into log: EventLog
+    ) -> Task<Void, Never> {
+        Task { for await event in stream { await log.record(event) } }
+    }
+
+    /// Give whatever was published time to reach the log.
+    ///
+    /// Publishing is an actor hop from inside the loop, so an event yielded microseconds before
+    /// `nudge()` returns has not necessarily been recorded by the time the test looks. This is
+    /// the wait, and it doubles as the "nothing arrived" window for the tests that assert none
+    /// did. Every assertion below is on a count of zero or one, which is what makes those
+    /// assertions independent of the stream's one-element coalescing buffer.
+    private func settle() async {
+        try? await Task.sleep(for: .milliseconds(200))
     }
 
     /// The failure the whole design exists to prevent, as a test.
@@ -347,6 +424,276 @@ final class NotesAPITests: XCTestCase {
 
         XCTAssertEqual(outcome.stoppedBecause, .unreachable)
         XCTAssertEqual(outcome.iterations, 0)
+    }
+
+    // MARK: - Riding out a transient failure (finding 6)
+
+    func testARetryableFailureIsRiddenOutRatherThanEndingTheLoop() async throws {
+        // `APIError` exists to answer "could retrying work", and `SyncQueue` has always asked.
+        // This loop did not: every error ended it permanently, so a cold-start 502 — the single
+        // likeliest answer from a function nobody has hit in hours, which is exactly the state
+        // it is in when a lecture finishes — abandoned a job that was perfectly fine.
+        let client = makeLoopClient([
+            (502, Data()),                                // cold start
+            report(steps: 1, done: 1, outstanding: 0),    // and it was there all along
+        ])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .queueEmpty)
+        XCTAssertEqual(outcome.done, 1)
+        // The failed call is not an iteration: it cost no model call, so it must not spend the
+        // money bound either.
+        XCTAssertEqual(outcome.iterations, 1)
+        XCTAssertEqual(NotesStub.callCount, 2)
+    }
+
+    func testATransportFailureMidLoopIsRiddenOutToo() async throws {
+        // The Wi-Fi to cellular handoff, which is guaranteed to happen at some point during a
+        // five-minute loop on a phone someone is carrying.
+        let client = makeLoopClient([
+            report(steps: 1, outstanding: 1),
+            (504, Data()),                                // the gateway gave up on us
+            report(steps: 1, done: 1, outstanding: 0),
+        ])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .queueEmpty)
+        XCTAssertEqual(outcome.done, 1)
+    }
+
+    func testANonRetryableRefusalStillStopsAtOnce() async throws {
+        // The other direction, and just as important: retrying a revoked key burns battery
+        // against a server that will keep saying no. `isRetryable` is what tells the two apart,
+        // so a fix that simply "retries three times on any error" fails here.
+        let client = makeLoopClient([(401, Data(#"{"error":"unauthorized"}"#.utf8))])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .unreachable)
+        XCTAssertEqual(NotesStub.callCount, 1)
+    }
+
+    func testRetryingIsBoundedRatherThanAStandOff() async throws {
+        // An outage that outlasts a few seconds is better left to the next refresh than ground
+        // against from a phone, so the retry budget is small and consecutive.
+        let client = makeLoopClient([(503, Data())])
+        let bounds = NoteQueueBounds(
+            maxIterations: 50, maxDuration: 30, legacyConfirmDelay: 0,
+            maxTransientRetries: 2, retryDelay: 0.01
+        )
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: bounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .unreachable)
+        // The first call plus two retries, and then it gives up.
+        XCTAssertEqual(NotesStub.callCount, 3)
+    }
+
+    func testTheRetryBudgetIsConsecutiveRatherThanCumulative() async throws {
+        // A flaky connection that keeps recovering must not spend down the budget a genuine
+        // outage will need; a counter that never resets would stop this loop on the third blip.
+        let client = makeLoopClient([
+            (503, Data()), report(steps: 1, outstanding: 1),
+            (503, Data()), report(steps: 1, outstanding: 1),
+            (503, Data()), report(steps: 1, done: 1, outstanding: 0),
+        ])
+        let bounds = NoteQueueBounds(
+            maxIterations: 50, maxDuration: 30, legacyConfirmDelay: 0,
+            maxTransientRetries: 1, retryDelay: 0.01
+        )
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: bounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .queueEmpty)
+        XCTAssertEqual(outcome.done, 1)
+    }
+
+    // MARK: - Telling the screens something happened (finding 1)
+
+    func testAFinishedJobTellsTheScreensToLookAgain() async throws {
+        // The bug this whole seam exists for: the loop ran for minutes, succeeded at every step,
+        // and the row that said "Notes pending" went on saying "Notes pending" until the user
+        // happened to pull to refresh — which nothing ever suggested they should.
+        let client = makeLoopClient([report(steps: 1, done: 1, outstanding: 0)])
+        let activity = SyncActivity()
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+
+        let outcome = await NoteJobDriver(activity: activity)
+            .nudge(using: client, bounds: promptBounds)
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(outcome.stoppedBecause, .queueEmpty)
+        let observed = await log.all()
+        XCTAssertEqual(observed, [.notesChanged])
+    }
+
+    func testAnAbandonedJobAlsoTellsTheScreens() async throws {
+        // A capture that gave up has just changed on the server too — and after the failure is
+        // surfaced, it has something new to say. Silence here would be the same bug wearing a
+        // different hat.
+        let client = makeLoopClient([report(steps: 3, failed: 1, outstanding: 0)])
+        let activity = SyncActivity()
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+
+        _ = await NoteJobDriver(activity: activity).nudge(using: client, bounds: promptBounds)
+        await settle()
+        listener.cancel()
+
+        let observed = await log.all()
+        XCTAssertEqual(observed, [.notesChanged])
+    }
+
+    func testIntermediateStepsDoNotWakeTheScreens() async throws {
+        // Seven chunk summaries do not change a single pixel: the capture is `generating`
+        // before and after each one. Publishing per step would have a 90-minute lecture reload
+        // the library seven times to redraw the same rows, fighting whatever the user is doing.
+        let client = makeLoopClient([
+            report(steps: 1, outstanding: 1),
+            report(steps: 1, outstanding: 1),
+            report(steps: 1, done: 1, outstanding: 0),
+        ])
+        let activity = SyncActivity()
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+
+        let outcome = await NoteJobDriver(activity: activity)
+            .nudge(using: client, bounds: promptBounds)
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(outcome.iterations, 3)
+        // One, for the one thing that finished.
+        let observed = await log.all()
+        XCTAssertEqual(observed, [.notesChanged])
+    }
+
+    func testABoundedExitSaysNothingAtAll() async throws {
+        // The one publish that must never happen. A bound exit leaves captures `generating`,
+        // and the library nudges whenever it sees one — so an event here would be reload →
+        // nudge → fresh loop → bound → event, forever, at up to one model call per iteration.
+        // The bounds exist to cap spend; a signal that re-enters the loop uncaps them.
+        let client = makeLoopClient([report(steps: 1, outstanding: 4)])
+        let bounds = NoteQueueBounds(
+            maxIterations: 3, maxDuration: 30, legacyConfirmDelay: 0, retryDelay: 0.01
+        )
+        let activity = SyncActivity()
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+
+        let outcome = await NoteJobDriver(activity: activity).nudge(using: client, bounds: bounds)
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(outcome.stoppedBecause, .iterationLimit)
+        let observed = await log.all()
+        XCTAssertEqual(observed, [])
+    }
+
+    func testAnUnreachableServerSaysNothingEither() async throws {
+        let client = makeLoopClient([(401, Data())])
+        let activity = SyncActivity()
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+
+        _ = await NoteJobDriver(activity: activity).nudge(using: client, bounds: promptBounds)
+        await settle()
+        listener.cancel()
+
+        let observed = await log.all()
+        XCTAssertEqual(observed, [])
+    }
+
+    // MARK: - What is left when a bound ends the loop
+
+    func testABoundedExitReportsTheWorkItKnowsIsStillOutstanding() async throws {
+        // Not a stopping condition — the loop already stopped — but the difference between "it
+        // finished and then noticed the clock" and "a lecture is half generated". The caller
+        // cannot tell those apart from `stoppedBecause` alone.
+        let client = makeLoopClient([report(steps: 1, outstanding: 4)])
+        let bounds = NoteQueueBounds(
+            maxIterations: 2, maxDuration: 30, legacyConfirmDelay: 0, retryDelay: 0.01
+        )
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: bounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .iterationLimit)
+        XCTAssertEqual(outcome.outstanding, 4)
+    }
+
+    func testADeferredRerunIsReportedRatherThanSilentlyDropped() async throws {
+        // A rerun requested mid-loop used to be cleared by the loop's `defer` when a bound
+        // ended it, so a job queued during the last few iterations got no push and nothing
+        // anywhere recorded that. Re-entering the loop instead would defeat the bounds, so it
+        // is reported: the next foreground or refresh is what re-drives it.
+        let client = makeLoopClient([report(steps: 1, outstanding: 1, retryInMs: 30)])
+        let bounds = NoteQueueBounds(
+            maxIterations: 3, maxDuration: 30, legacyConfirmDelay: 0, retryDelay: 0.01
+        )
+        let driver = NoteJobDriver()
+
+        let loop = Task { await driver.nudge(using: client, bounds: bounds) }
+        try await Task.sleep(for: .milliseconds(20))
+        await driver.requestRerun()
+
+        let outcome = await loop.value
+        XCTAssertEqual(outcome.stoppedBecause, .iterationLimit)
+        XCTAssertTrue(outcome.rerunPending)
+    }
+
+    func testAQueueThatEmptiesReportsNoPendingRerun() async throws {
+        let client = makeLoopClient([report(steps: 1, done: 1, outstanding: 0)])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .queueEmpty)
+        XCTAssertFalse(outcome.rerunPending)
+        XCTAssertEqual(outcome.outstanding, 0)
+    }
+
+    // MARK: - The broadcaster itself
+
+    func testEveryListenerHearsAnEvent() async throws {
+        let activity = SyncActivity()
+        let first = EventLog()
+        let second = EventLog()
+        let a = collect(await activity.events(), into: first)
+        let b = collect(await activity.events(), into: second)
+        try await Task.sleep(for: .milliseconds(20))
+
+        await activity.publish(.capturesChanged)
+        await settle()
+        a.cancel()
+        b.cancel()
+
+        // Two screens can be alive at once — the library is still mounted underneath a capture's
+        // detail view — and both have to react.
+        let byFirst = await first.all()
+        let bySecond = await second.all()
+        XCTAssertEqual(byFirst, [.capturesChanged])
+        XCTAssertEqual(bySecond, [.capturesChanged])
+    }
+
+    func testACancelledListenerIsForgotten() async throws {
+        // A detail screen is pushed and popped over and over in one session. Continuations that
+        // outlived their screens would accumulate for the life of the process.
+        let activity = SyncActivity()
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+        try await Task.sleep(for: .milliseconds(20))
+        let whileListening = await activity.subscriberCount
+        XCTAssertEqual(whileListening, 1)
+
+        listener.cancel()
+        _ = await listener.value
+        try await Task.sleep(for: .milliseconds(100))
+
+        let afterCancelling = await activity.subscriberCount
+        XCTAssertEqual(afterCancelling, 0)
     }
 
     func testNudgeGivesUpImmediatelyOnARevokedDevice() async throws {

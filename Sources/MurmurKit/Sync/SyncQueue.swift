@@ -39,23 +39,34 @@ public struct DrainReport: Equatable, Sendable {
 ///
 /// Retrying is safe because sync is idempotent on `clientId`: the server turns a resend into an
 /// update. Nothing here ever regenerates that id.
+///
+/// **The queue is durable, but it is not self-driving.** Nothing in this type schedules anything;
+/// `drain()` and `retryParked()` do what they are told, when they are told. Until recently
+/// `drain()` had exactly one call site — immediately after a recording was transcribed — and
+/// `retryParked()` had none, which meant a lecture recorded in a basement got precisely one
+/// attempt and then waited, invisibly, for the user to happen to record another. The fix is in
+/// the callers (the library's load path and app foregrounding); what this type adds is a way for
+/// them to find out something changed, via `SyncActivity`.
 public actor SyncQueue {
 
     private let directory: URL
     private let client: any CaptureSyncing
     private let policy: BackoffPolicy
     private let now: @Sendable () -> Date
+    private let activity: SyncActivity
 
     public init(
         directory: URL,
         client: any CaptureSyncing,
         policy: BackoffPolicy = .standard,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        activity: SyncActivity = .shared
     ) {
         self.directory = directory
         self.client = client
         self.policy = policy
         self.now = now
+        self.activity = activity
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
@@ -85,8 +96,13 @@ public actor SyncQueue {
         try data.write(to: url(for: item.payload.clientId), options: .atomic)
     }
 
-    public func enqueue(_ payload: CapturePayload) throws {
+    public func enqueue(_ payload: CapturePayload) async throws {
         try write(QueuedCapture(payload: payload))
+        // So the library can show "waiting to upload" the moment a recording is transcribed,
+        // rather than only once it reaches the server — which, on a phone with no signal, is
+        // never. Published after the write, so a subscriber that reacts by reading `pending()`
+        // sees the item it is being told about.
+        await activity.publish(.capturesChanged)
     }
 
     public func remove(_ id: UUID) {
@@ -94,13 +110,21 @@ public actor SyncQueue {
     }
 
     /// Un-park everything, for a "try again" button.
-    public func retryParked() {
+    ///
+    /// Returns how many items it un-parked, so a caller can skip a pointless drain and so a
+    /// button can say whether it did anything.
+    @discardableResult
+    public func retryParked() async -> Int {
+        var revived = 0
         for var item in pending() where item.isParked {
             item.isParked = false
             item.failureCount = 0
             item.lastAttemptAt = nil
             try? write(item)
+            revived += 1
         }
+        if revived > 0 { await activity.publish(.capturesChanged) }
+        return revived
     }
 
     // MARK: - Draining
@@ -134,6 +158,13 @@ public actor SyncQueue {
                 }
                 try? write(item)
             }
+        }
+
+        // Only when the library would actually look different. A `deferred` item is one that is
+        // still waiting exactly as it was waiting before, so republishing on every drain would
+        // have a phone with no signal reload the library on a timer for nothing.
+        if report.synced > 0 || report.parked > 0 {
+            await activity.publish(.capturesChanged)
         }
 
         return report

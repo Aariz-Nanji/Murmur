@@ -19,8 +19,8 @@ let counter = 0
 beforeEach(async () => { ({ db, close } = await createTestDb()) })
 afterEach(async () => { await close() })
 
-/** A capture with a transcript, ready to generate. Returns the capture id. */
-async function seedCapture(segments: TranscriptSegment[]): Promise<string> {
+/** A capture and transcript with no job queued against it yet. Returns the capture id. */
+async function seedCaptureWithoutJob(segments: TranscriptSegment[]): Promise<string> {
   counter += 1
   const [device] = await db.insert(devices)
     .values({ name: 'd', keyHash: `hash-${counter}` }).returning()
@@ -41,8 +41,14 @@ async function seedCapture(segments: TranscriptSegment[]): Promise<string> {
     segments,
     engine: 'parakeet',
   })
-  await enqueueNoteJob(db, capture.id)
   return capture.id
+}
+
+/** A capture with a transcript, ready to generate. Returns the capture id. */
+async function seedCapture(segments: TranscriptSegment[]): Promise<string> {
+  const captureId = await seedCaptureWithoutJob(segments)
+  await enqueueNoteJob(db, captureId, { reason: 'transcript-changed' })
+  return captureId
 }
 
 const shortTranscript: TranscriptSegment[] = [
@@ -111,7 +117,7 @@ describe('enqueueNoteJob', () => {
       .set({ status: 'failed', attempts: 3, chunksTotal: 5, lastError: 'boom' })
       .where(eq(noteJobs.captureId, captureId))
 
-    await enqueueNoteJob(db, captureId)
+    await enqueueNoteJob(db, captureId, { reason: 'transcript-changed' })
 
     const rows = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
     expect(rows).toHaveLength(1)
@@ -125,13 +131,136 @@ describe('enqueueNoteJob', () => {
   it('records a requested model, and clears it when re-queued without one', async () => {
     const captureId = await seedCapture(shortTranscript)
 
-    await enqueueNoteJob(db, captureId, { model: 'premium-model' })
+    await enqueueNoteJob(db, captureId, { model: 'premium-model', reason: 'transcript-changed' })
     let [row] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
     expect(row.model).toBe('premium-model')
 
-    await enqueueNoteJob(db, captureId)
+    await enqueueNoteJob(db, captureId, { reason: 'transcript-changed' })
     ;[row] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
     expect(row.model).toBeNull()
+  })
+
+  it('reports whether it created a job or reset one', async () => {
+    const captureId = await seedCapture(longTranscript)   // `seedCapture` already enqueued one
+
+    expect(await enqueueNoteJob(db, captureId, { reason: 'transcript-changed' }))
+      .toEqual({ outcome: 'reset' })
+
+    const fresh = await seedCaptureWithoutJob(shortTranscript)
+    expect(await enqueueNoteJob(db, fresh, { reason: 'transcript-changed' }))
+      .toEqual({ outcome: 'queued' })
+  })
+
+  it('leaves a part-finished job alone when a user asks for a regeneration', async () => {
+    // The expensive bug. A 90-minute lecture is six or seven `summariseChunk` calls, each one
+    // already billed and banked on the row. An unconditional re-enqueue cleared `chunkSummaries`
+    // and `chunksTotal` — so pressing regenerate six chunks in threw all six away and restarted
+    // at zero, on the premium model, which is the most expensive possible way to answer a
+    // request the job was already most of the way through satisfying.
+    const captureId = await seedCapture(longTranscript)
+    const banked = [
+      { index: 0, startMs: 0, endMs: 30_000, summary: 'one', points: ['a'] },
+      { index: 1, startMs: 30_000, endMs: 60_000, summary: 'two', points: ['b'] },
+    ]
+    await db.update(noteJobs)
+      .set({ status: 'running', chunksTotal: 3, chunkSummaries: banked, model: 'cheap-model' })
+      .where(eq(noteJobs.captureId, captureId))
+    const [before] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+
+    const result = await enqueueNoteJob(db, captureId, {
+      model: 'premium-model', reason: 'user-requested',
+    })
+
+    expect(result).toEqual({ outcome: 'already-queued', model: 'cheap-model' })
+
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.chunkSummaries).toEqual(banked)
+    expect(after.chunksTotal).toBe(3)
+    expect(after.status).toBe('running')
+    // Not silently upgraded to a model the user never chose. `premiumModel()` is what the
+    // regenerate route passes, and the job keeps what it was queued with.
+    expect(after.model).toBe('cheap-model')
+    // Not even a version bump: nothing was written at all, so no in-flight worker's fence is
+    // invalidated and its next step lands normally.
+    expect(after.version).toBe(before.version)
+  })
+
+  it('leaves a pending job alone too, not just a running one', async () => {
+    // `pending` is the state a job sits in between steps, which on this pipeline is most of its
+    // life: one step per HTTP call means a six-chunk lecture is `pending` far more often than it
+    // is `running`. Treating only `running` as "in flight" would miss almost every case.
+    const captureId = await seedCapture(longTranscript)
+    await db.update(noteJobs)
+      .set({ status: 'pending', chunksTotal: 3, chunkSummaries: [
+        { index: 0, startMs: 0, endMs: 30_000, summary: 'one', points: [] },
+      ] })
+      .where(eq(noteJobs.captureId, captureId))
+
+    const result = await enqueueNoteJob(db, captureId, {
+      model: 'premium-model', reason: 'user-requested',
+    })
+
+    expect(result.outcome).toBe('already-queued')
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.chunkSummaries).toHaveLength(1)
+  })
+
+  it('does reset for a user when the job is finished, which is what regenerate is for', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs)
+      .set({ status: 'done', chunksTotal: 3, model: null })
+      .where(eq(noteJobs.captureId, captureId))
+
+    const result = await enqueueNoteJob(db, captureId, {
+      model: 'premium-model', reason: 'user-requested',
+    })
+
+    expect(result).toEqual({ outcome: 'reset' })
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.status).toBe('pending')
+    expect(after.chunksTotal).toBe(0)
+    expect(after.model).toBe('premium-model')
+  })
+
+  it('resets for a user when the job was abandoned', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs)
+      .set({ status: 'failed', attempts: 3, lastError: 'declined (safety)' })
+      .where(eq(noteJobs.captureId, captureId))
+
+    const result = await enqueueNoteJob(db, captureId, {
+      model: 'premium-model', reason: 'user-requested',
+    })
+
+    expect(result).toEqual({ outcome: 'reset' })
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.status).toBe('pending')
+    expect(after.attempts).toBe(0)
+    expect(after.lastError).toBeNull()
+  })
+
+  it('still resets an in-flight job when the transcript itself changed', async () => {
+    // The case the distinction exists to protect. A re-sync replaced the transcript, so the
+    // summaries banked on this row describe a document the user no longer has — keeping them
+    // would synthesise notes about a deleted lecture. This path must stay unconditional.
+    const captureId = await seedCapture(longTranscript)
+    await db.update(noteJobs)
+      .set({ status: 'running', chunksTotal: 3, chunkSummaries: [
+        { index: 0, startMs: 0, endMs: 30_000, summary: 'about the old transcript', points: [] },
+      ] })
+      .where(eq(noteJobs.captureId, captureId))
+    const [before] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+
+    const result = await enqueueNoteJob(db, captureId, { reason: 'transcript-changed' })
+
+    expect(result).toEqual({ outcome: 'reset' })
+    const [after] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(after.status).toBe('pending')
+    expect(after.chunkSummaries).toEqual([])
+    expect(after.chunksTotal).toBe(0)
+    // And the fence is bumped, which is what makes the worker currently holding the row no-op
+    // on its next write instead of resurrecting the state this just cleared.
+    expect(after.version).toBeGreaterThan(before.version)
   })
 })
 
@@ -345,6 +474,38 @@ describe('advanceJob — failure handling', () => {
     expect(outcome).toBe('failed')
     const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
     expect(capture.status).toBe('transcript_only')
+  })
+
+  it('leaves a capture that already has notes as ready, not transcript_only', async () => {
+    // A failed *re*generation. `abandon` flipped the capture to `transcript_only` whenever its
+    // status was `generating` — which, after a regenerate, it is, even for a capture whose
+    // existing notes are untouched and perfectly good. That label is simply false, and false in
+    // the direction that hides the failure: with notes present the library row and the detail
+    // screen both render identically to `ready`, so there was nothing anywhere to say the
+    // attempt had happened.
+    const captureId = await seedCapture(shortTranscript)
+    await db.insert(notes).values({
+      captureId, sections: { summary: 'The notes from the automatic pass.' },
+      model: 'gpt-5.6-luna', promptVersion: 'notes-v1',
+    })
+    const generator = new FakeNoteGenerator({ failWith: new GenerationError('refusal', false) })
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)   // chunking
+    const outcome = await advanceJob(db, (await claimNextJob(db))!, generator)
+
+    expect(outcome).toBe('failed')
+    const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
+    expect(capture.status).toBe('ready')
+
+    // The notes it already had are untouched — that is the whole reason `ready` is the truthful
+    // status here.
+    const noteRows = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(noteRows).toHaveLength(1)
+
+    // And the reason is durably recorded, which is what `getCapture` turns into `noteFailure`.
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('failed')
+    expect(job.lastError).toBeTruthy()
   })
 
   it('fails a capture whose transcript is missing rather than looping forever', async () => {
@@ -605,7 +766,7 @@ describe('drainNoteJobs', () => {
 
   it("asks the factory for the job's pinned model, and writes that model onto the note", async () => {
     const captureId = await seedCapture(shortTranscript)
-    await enqueueNoteJob(db, captureId, { model: 'premium-model' })
+    await enqueueNoteJob(db, captureId, { model: 'premium-model', reason: 'transcript-changed' })
 
     const requested: (string | null)[] = []
     await drainNoteJobs(db, (model) => {
@@ -642,7 +803,7 @@ describe('drainNoteJobs', () => {
     // is reclaimed and stranded again on every poll, forever. It also poisons the eager
     // `after()` drain, so an unrelated user's sync claims it and dies on it too.
     const captureId = await seedCapture(shortTranscript)
-    await enqueueNoteJob(db, captureId, { model: 'claude-opus-5' })
+    await enqueueNoteJob(db, captureId, { model: 'claude-opus-5', reason: 'transcript-changed' })
 
     const result = await drainNoteJobs(db, () => {
       throw new Error('ANTHROPIC_API_KEY is not set')
@@ -672,7 +833,7 @@ describe('drainNoteJobs', () => {
     // becomes `transcript_only` with the missing variable recorded, and the app offers the
     // regenerate button again. Terminal and visible beats pending and silent.
     const captureId = await seedCapture(shortTranscript)
-    await enqueueNoteJob(db, captureId, { model: 'claude-opus-5' })
+    await enqueueNoteJob(db, captureId, { model: 'claude-opus-5', reason: 'transcript-changed' })
 
     const throwing = () => { throw new Error('ANTHROPIC_API_KEY is not set') }
 
@@ -701,7 +862,7 @@ describe('drainNoteJobs', () => {
     // The compounding failure, stated directly: one poisoned job must not take the drain down,
     // because the queue it is sitting in belongs to everybody. A sync's own job is behind it.
     const poisoned = await seedCapture(shortTranscript)
-    await enqueueNoteJob(db, poisoned, { model: 'claude-opus-5' })
+    await enqueueNoteJob(db, poisoned, { model: 'claude-opus-5', reason: 'transcript-changed' })
     const healthy = await seedCapture(shortTranscript)
 
     const result = await drainNoteJobs(db, (model) => {

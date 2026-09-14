@@ -12,15 +12,25 @@ final class CaptureCoordinator {
 
     static let shared = CaptureCoordinator()
 
-    /// Nil until the device has been enrolled. Built lazily because `deviceKey` does not exist
-    /// before enrolment, and this type is a singleton created at app launch.
-    private lazy var queue: SyncQueue? = {
+    private var cachedQueue: SyncQueue?
+
+    /// Nil until the device has been enrolled.
+    ///
+    /// Built on demand and cached rather than `lazy`, and the difference is load-bearing: a
+    /// `lazy var` is evaluated exactly once, so a read taken before enrolment would memoise
+    /// `nil` and this singleton would have no queue for the rest of the process — every
+    /// recording silently unsendable. Now the only thing memoised is a queue that was actually
+    /// built.
+    private var queue: SyncQueue? {
+        if let cachedQueue { return cachedQueue }
         guard let key = DeviceEnrolment.deviceKey else { return nil }
-        return SyncQueue(
+        let built = SyncQueue(
             directory: URL.documentsDirectory.appendingPathComponent("SyncQueue", isDirectory: true),
             client: MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         )
-    }()
+        cachedQueue = built
+        return built
+    }
 
     private let transcriber = ParakeetTranscriber()
 
@@ -59,6 +69,45 @@ final class CaptureCoordinator {
         // Not awaited, and deliberately outside the caller's error path: a lecture that synced
         // fine must not report an error because a nudge did not land.
         NoteQueueNudger.shared.nudge()
+    }
+
+    // MARK: - Re-driving the outbox
+
+    /// Send anything still sitting on disk.
+    ///
+    /// `SyncQueue.drain()` used to have exactly one call site — the line above, right after a
+    /// recording was transcribed — which made the outbox durable but single-shot. A lecture
+    /// recorded with no signal got one attempt, failed it, and then waited for the user to
+    /// happen to record *another* lecture, because nothing else ever drained. That also made
+    /// `BackoffPolicy.standard`'s documented "roughly an hour of trying" fictional: twelve
+    /// attempts at growing intervals only happen if something asks twelve times.
+    ///
+    /// Safe to call as often as a screen likes. Items inside their backoff are skipped by
+    /// `isDue`, parked items are skipped entirely, and sync is idempotent on `clientId`.
+    @discardableResult
+    func drainPending() async -> DrainReport {
+        await queue?.drain() ?? DrainReport()
+    }
+
+    /// What is still waiting to reach the server, so the library can show it.
+    ///
+    /// Worth showing for the same reason the outbox exists: until a capture syncs it does not
+    /// appear in the library at all, because the library lists what the *server* has. A lecture
+    /// recorded in a basement therefore vanished from the user's point of view while being
+    /// perfectly safe on disk, which is the worst possible combination of true and reassuring.
+    func pendingUploads() async -> [QueuedCapture] {
+        await queue?.pending() ?? []
+    }
+
+    /// Un-park everything and try it immediately — the "try again" button's action.
+    ///
+    /// `retryParked()` had zero call sites before this. Parking exists precisely so a user can
+    /// re-drive an item the queue gave up on, and nothing in the app could.
+    @discardableResult
+    func retryParkedUploads() async -> DrainReport {
+        guard let queue else { return DrainReport() }
+        await queue.retryParked()
+        return await queue.drain()
     }
 
     /// Read the AAC file back as 16 kHz mono Float32 — the format the model wants.

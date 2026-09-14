@@ -249,6 +249,63 @@ final class MurmurAPIClientTests: XCTestCase {
         XCTAssertTrue(detail.bookmarks.isEmpty)
     }
 
+    func testFetchCaptureCarriesTheReasonAFailedGenerationGaveUp() async throws {
+        // The whole of a failed regeneration, on the wire. Note what is *not* different: the
+        // capture is `ready`, it has its notes, and their model and timestamp are unchanged —
+        // because a regeneration that fails leaves all of that exactly as it was. `noteFailure`
+        // is the only field that says anything happened at all, which is why it exists.
+        let body = #"""
+        {"id":"cap_1","type":"lecture","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+         "durationSeconds":5400,"status":"ready","hasNotes":true,
+         "noteFailure":"The model would not write notes for this recording. Regenerating on a different model may work.",
+         "transcript":null,"bookmarks":[],
+         "notes":[{"id":"note_1","model":"gpt-5.6-luna","generatedAt":"2026-08-18T10:00:00.000Z",
+                   "sections":{"summary":"Stereochemistry."}}]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let detail = try await client.fetchCapture(id: "cap_1")
+
+        XCTAssertEqual(detail.status, "ready")
+        XCTAssertEqual(detail.notes.count, 1)
+        XCTAssertTrue(detail.noteFailure?.contains("would not write notes") == true)
+    }
+
+    func testACaptureWithNoFailureAndAnOlderServerBothDecodeAsNoFailure() async throws {
+        // `listBody` above omits the field entirely, which is what a deployment predating it
+        // sends. Absent must mean "nothing to report", not a decoding error that empties the
+        // library.
+        StubProtocol.handler = { [listBody] _ in (200, listBody) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let items = try await client.listCaptures()
+
+        XCTAssertEqual(items.count, 2)
+        XCTAssertNil(items.first?.noteFailure)
+    }
+
+    func testListCarriesAFailureReasonPerCapture() async throws {
+        let body = #"""
+        {"items":[
+          {"id":"cap_1","type":"lecture","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+           "durationSeconds":5400,"status":"ready","hasNotes":true,
+           "noteFailure":"Note generation did not succeed after several attempts."},
+          {"id":"cap_2","type":"meeting","title":"Standup","startedAt":"2026-08-17T09:00:00.000Z",
+           "durationSeconds":600,"status":"ready","hasNotes":true,"noteFailure":null}
+        ]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let items = try await client.listCaptures()
+
+        // Two captures that are byte-for-byte identical on every other field. Without this one,
+        // the library row for the first is indistinguishable from the row for the second.
+        XCTAssertNotNil(items.first?.noteFailure)
+        XCTAssertNil(items.last?.noteFailure)
+    }
+
     func testFetchCaptureMapsNotFoundToARejection() async {
         StubProtocol.handler = { _ in (404, #"{"error":"not_found"}"#.data(using: .utf8)!) }
         let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())

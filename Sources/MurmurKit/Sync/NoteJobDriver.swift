@@ -37,14 +37,41 @@ public struct NoteQueueBounds: Equatable, Sendable {
     /// Forty-five seconds outlasts a full-length step.
     public var legacyConfirmDelay: TimeInterval
 
+    /// How many times in a row the loop will ride out a *retryable* failure before giving up.
+    ///
+    /// `APIError.isRetryable` exists to answer "could trying again work", and `SyncQueue` has
+    /// always consulted it; this loop used to treat every error alike and stop permanently. The
+    /// errors that answers wrongly are the ordinary ones on this deployment: a cold-start 502
+    /// from a function that has not been hit in hours, a 500 or 504 under load, and — the one
+    /// that will happen during a 90-minute lecture — a Wi-Fi to cellular handoff, which surfaces
+    /// as `.transport` mid-loop. Ending the loop there abandons a job that is fine, mid-flight,
+    /// for no reason but a two-second gap.
+    ///
+    /// Three, and consecutive: a success anywhere resets the count, so a flaky connection that
+    /// keeps recovering does not spend down a budget a genuine outage will need. Small on
+    /// purpose — the work is durable server-side, so an outage that outlasts three tries is
+    /// better left to the next refresh than ground against from a phone.
+    public var maxTransientRetries: Int
+
+    /// First backoff after a retryable failure; doubles per consecutive retry.
+    ///
+    /// Short, because the loop's own `maxDuration` is the real ceiling and a long wait here
+    /// simply converts into less work done inside it. Two, four and eight seconds covers a cold
+    /// start and a radio handoff, which is what this is for.
+    public var retryDelay: TimeInterval
+
     public init(
         maxIterations: Int = 12,
         maxDuration: TimeInterval = 300,
-        legacyConfirmDelay: TimeInterval = 45
+        legacyConfirmDelay: TimeInterval = 45,
+        maxTransientRetries: Int = 3,
+        retryDelay: TimeInterval = 2
     ) {
         self.maxIterations = maxIterations
         self.maxDuration = maxDuration
         self.legacyConfirmDelay = legacyConfirmDelay
+        self.maxTransientRetries = maxTransientRetries
+        self.retryDelay = retryDelay
     }
 
     public static let `default` = NoteQueueBounds()
@@ -58,6 +85,26 @@ public struct NoteQueueNudge: Equatable, Sendable {
     public let failed: Int
     public let stoppedBecause: StopReason
 
+    /// What the server last said it still owed, or nil if it never got to say (no call landed,
+    /// or the server predates the field).
+    ///
+    /// Not a stopping condition — the loop already used it for that — but the honest answer to
+    /// "was there work left when this gave up?", which `stoppedBecause` alone cannot give: a
+    /// `.timeLimit` with nothing outstanding is a loop that finished and then noticed the clock,
+    /// and a `.timeLimit` with three outstanding is a lecture that is still half generated.
+    public let outstanding: Int?
+
+    /// True when a nudge arrived while this loop was running and a bound ended the loop before
+    /// it could be honoured.
+    ///
+    /// Deliberately reported rather than acted on. A deferred rerun used to be silently dropped
+    /// here, which abandoned known-outstanding work — but the fix is not to re-enter the loop,
+    /// because the bounds are the money and battery caps and a loop that renews itself whenever
+    /// it still has work to do has no cap at all. The re-entry points are the ones a person
+    /// creates: foregrounding the app, loading the library, opening or refreshing a capture.
+    /// This field is what lets a caller log or show that the queue was left owing something.
+    public let rerunPending: Bool
+
     public enum StopReason: String, Equatable, Sendable {
         /// The server said nothing is outstanding — or, against an old server, said so twice.
         case queueEmpty
@@ -65,7 +112,8 @@ public struct NoteQueueNudge: Equatable, Sendable {
         case timeLimit
         /// The app was backgrounded or the caller cancelled. Whatever is left is still queued.
         case cancelled
-        /// The server could not be reached, or refused. Deliberately not surfaced to the user.
+        /// The server refused in a way retrying cannot fix, or could not be reached even after
+        /// `NoteQueueBounds.maxTransientRetries` tries. Deliberately not surfaced to the user.
         case unreachable
         /// Another nudge was already driving the queue; this one was folded into it as a rerun.
         case alreadyRunning
@@ -101,14 +149,25 @@ public struct NoteQueueNudge: Equatable, Sendable {
 ///  * **It never touches the UI and never blocks it.** An actor, awaited off the main actor, with
 ///    a result the caller is free to ignore — which every caller does.
 ///  * **A nudge that arrives mid-loop is deferred, not dropped.** See `requestRerun`.
+///
+/// **It does, now, say when something finished.** Not by touching the UI — by publishing
+/// `SyncEvent.notesChanged` to a `SyncActivity`, which screens subscribe to. That seam is the
+/// answer to the oldest bug in this file's history: the loop would run for minutes, succeed at
+/// every step, and leave the row that said "Notes pending" saying "Notes pending", because
+/// nothing owned the step between "the work finished" and "the screen shows it". Publishing only
+/// on `done`/`failed` — never on an intermediate step, never on a bound exit — is what keeps
+/// that signal from turning into a refresh loop that re-nudges itself; see `publishIfLanded`.
 public actor NoteJobDriver {
 
     public static let shared = NoteJobDriver()
 
     private var isRunning = false
     private var rerunRequested = false
+    private let activity: SyncActivity
 
-    public init() {}
+    public init(activity: SyncActivity = .shared) {
+        self.activity = activity
+    }
 
     /// Ask the loop already in flight to take one more look before it finishes.
     ///
@@ -136,7 +195,10 @@ public actor NoteJobDriver {
     ) async -> NoteQueueNudge {
         guard !isRunning else {
             requestRerun()
-            return NoteQueueNudge(iterations: 0, steps: 0, done: 0, failed: 0, stoppedBecause: .alreadyRunning)
+            return NoteQueueNudge(
+                iterations: 0, steps: 0, done: 0, failed: 0, stoppedBecause: .alreadyRunning,
+                outstanding: nil, rerunPending: true
+            )
         }
         isRunning = true
         // A request made before this loop existed is already satisfied by the pass about to run.
@@ -152,11 +214,13 @@ public actor NoteJobDriver {
         var done = 0
         var failed = 0
         var idleReports = 0
+        var outstanding: Int?
+        var consecutiveFailures = 0
 
         func result(_ reason: NoteQueueNudge.StopReason) -> NoteQueueNudge {
             NoteQueueNudge(
                 iterations: iterations, steps: steps, done: done, failed: failed,
-                stoppedBecause: reason
+                stoppedBecause: reason, outstanding: outstanding, rerunPending: rerunRequested
             )
         }
 
@@ -165,6 +229,25 @@ public actor NoteJobDriver {
             guard rerunRequested else { return false }
             rerunRequested = false
             return true
+        }
+
+        /// Tell the screens, but only when something they render actually changed.
+        ///
+        /// `done` and `failed` are exactly the transitions that move a capture out of
+        /// `generating` — to `ready`, or to `transcript_only`/`ready`-with-a-failure. An
+        /// intermediate step ("chunk four of seven is summarised") changes nothing on screen, so
+        /// publishing it would reload the library seven times to redraw the same rows and fight
+        /// whatever the user was doing.
+        ///
+        /// The exclusion that matters most is the one that is not written here: nothing is
+        /// published when the loop *ends*. A bound exit leaves captures still `generating`, and
+        /// the library nudges whenever it sees one — so an end-of-loop event would be reload →
+        /// nudge → new loop → bound → event → reload, forever, at one model call an iteration.
+        /// Publishing only on completion is self-limiting instead: each event requires a job to
+        /// have finished, and there are finitely many jobs.
+        func publishIfLanded(_ report: JobRunReport) async {
+            guard report.done > 0 || report.failed > 0 else { return }
+            await activity.publish(.notesChanged)
         }
 
         while true {
@@ -180,14 +263,47 @@ public actor NoteJobDriver {
             } catch {
                 // Quiet on purpose. `APIError` never carries credential material, so this is safe
                 // to log, and a debug line is the only trace a failed nudge should leave.
-                Log.app.debug("note queue nudge stopped: \(error.localizedDescription, privacy: .public)")
-                return result(Task.isCancelled ? .cancelled : .unreachable)
+                if Task.isCancelled { return result(.cancelled) }
+
+                // `APIError.isRetryable` is the whole reason that type distinguishes its cases,
+                // and it was being ignored here: every error ended the loop permanently. A
+                // 401 or a `rejected` should indeed stop — retrying a revoked key just burns
+                // battery against a server that will keep saying no — but a cold-start 502, a
+                // 500, a 504 or a radio handoff is a gap, not a verdict.
+                let retryable = (error as? APIError)?.isRetryable ?? false
+                consecutiveFailures += 1
+                guard retryable, consecutiveFailures <= bounds.maxTransientRetries else {
+                    Log.app.debug(
+                        "note queue nudge stopped: \(error.localizedDescription, privacy: .public)"
+                    )
+                    return result(.unreachable)
+                }
+
+                // Doubling, from `retryDelay`. Bounded by the loop's own deadline like every
+                // other wait here, so a retry can never push past the battery bound.
+                let backoff = bounds.retryDelay * pow(2, Double(consecutiveFailures - 1))
+                Log.app.debug(
+                    "note queue nudge retrying after \(error.localizedDescription, privacy: .public)"
+                )
+                if Date().addingTimeInterval(backoff) >= deadline { return result(.timeLimit) }
+                do {
+                    try await Task.sleep(for: .seconds(backoff))
+                } catch {
+                    return result(.cancelled)
+                }
+                continue
             }
+
+            // Consecutive, not cumulative: a connection that keeps recovering must not spend
+            // down the budget a genuine outage will need.
+            consecutiveFailures = 0
 
             iterations += 1
             steps += report.steps
             done += report.done
             failed += report.failed
+            outstanding = report.outstanding
+            await publishIfLanded(report)
 
             let wait: TimeInterval
             if let outstanding = report.outstanding {

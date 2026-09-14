@@ -163,4 +163,167 @@ final class SyncQueueTests: XCTestCase {
         let report = await queue.drain()
         XCTAssertEqual(report.deferred, 2)
     }
+
+    // MARK: - Saying that something changed (finding 4)
+
+    private actor EventLog {
+        private var seen: [SyncEvent] = []
+        func record(_ event: SyncEvent) { seen.append(event) }
+        func all() -> [SyncEvent] { seen }
+    }
+
+    private func collect(
+        _ stream: AsyncStream<SyncEvent>, into log: EventLog
+    ) -> Task<Void, Never> {
+        Task { for await event in stream { await log.record(event) } }
+    }
+
+    private func settle() async {
+        try? await Task.sleep(for: .milliseconds(200))
+    }
+
+    func testAQueuedRecordingIsAnnouncedBeforeItEverReachesTheServer() async throws {
+        // A capture that has not synced is in no library — the library lists what the *server*
+        // has — so until this signal existed, a lecture recorded with no signal simply vanished
+        // from the user's point of view while sitting perfectly safe on disk.
+        let activity = SyncActivity()
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+        let queue = SyncQueue(
+            directory: directory, client: FakeClient(.failRetryable), activity: activity
+        )
+
+        try await queue.enqueue(payload(title: "Bioenergetics"))
+        await settle()
+        listener.cancel()
+
+        let observed = await log.all()
+        XCTAssertEqual(observed, [.capturesChanged])
+    }
+
+    func testASuccessfulDrainAnnouncesThatTheLibraryHasChanged() async throws {
+        let activity = SyncActivity()
+        let queue = SyncQueue(
+            directory: directory, client: FakeClient(.succeed), activity: activity
+        )
+        try await queue.enqueue(payload())
+
+        // Subscribed after the enqueue, so only the drain's own announcement is in scope.
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let report = await queue.drain()
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(report.synced, 1)
+        let observed = await log.all()
+        XCTAssertEqual(observed, [.capturesChanged])
+    }
+
+    func testAnItemStillWaitingOutItsBackoffAnnouncesNothing() async throws {
+        // The library's load path drains, and a phone with no signal loads the library often.
+        // Announcing "nothing happened" on every one of those would reload the list on a timer.
+        let activity = SyncActivity()
+        let queue = SyncQueue(
+            directory: directory, client: FakeClient(.failRetryable), activity: activity
+        )
+        try await queue.enqueue(payload())
+
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let report = await queue.drain()
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(report.deferred, 1)
+        let observed = await log.all()
+        XCTAssertEqual(observed, [])
+    }
+
+    func testRunningOutOfRetriesIsAnnounced() async throws {
+        // Parking is the one failure the user can act on, via the retry button — so it is the
+        // one failure that has to reach a screen.
+        let activity = SyncActivity()
+        let queue = SyncQueue(
+            directory: directory, client: FakeClient(.failPermanent), activity: activity
+        )
+        try await queue.enqueue(payload())
+
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let report = await queue.drain()
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(report.parked, 1)
+        let observed = await log.all()
+        XCTAssertEqual(observed, [.capturesChanged])
+    }
+
+    func testRetryParkedReportsWhatItRevivedAndSaysSo() async throws {
+        // `retryParked()` had zero call sites in the whole app, which made parking a one-way
+        // door: the queue gave up and nothing could ask it to try again. It now returns a count
+        // so a caller can skip a pointless drain, and announces so the list redraws.
+        let activity = SyncActivity()
+        let client = FakeClient(.failPermanent)
+        let queue = SyncQueue(directory: directory, client: client, activity: activity)
+        try await queue.enqueue(payload(title: "Krebs cycle"))
+        _ = await queue.drain()
+
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let revived = await queue.retryParked()
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(revived, 1)
+        let observed = await log.all()
+        XCTAssertEqual(observed, [.capturesChanged])
+
+        await client.set(.succeed)
+        let report = await queue.drain()
+        XCTAssertEqual(report.synced, 1)
+    }
+
+    func testRetryParkedWithNothingParkedIsSilent() async throws {
+        let activity = SyncActivity()
+        let queue = SyncQueue(
+            directory: directory, client: FakeClient(.failRetryable), activity: activity
+        )
+        try await queue.enqueue(payload())
+
+        let log = EventLog()
+        let listener = collect(await activity.events(), into: log)
+        try await Task.sleep(for: .milliseconds(20))
+
+        let revived = await queue.retryParked()
+        await settle()
+        listener.cancel()
+
+        XCTAssertEqual(revived, 0)
+        let observed = await log.all()
+        XCTAssertEqual(observed, [])
+    }
+
+    func testPendingStillListsAnItemThatHasNeverSyncedSoAScreenCanShowIt() async throws {
+        // What the library reads to render its "Waiting to upload" section. Without it the most
+        // recent lecture is absent from every screen in the app until it reaches the server.
+        let queue = SyncQueue(directory: directory, client: FakeClient(.failRetryable))
+        try await queue.enqueue(payload(title: "Photosynthesis"))
+        _ = await queue.drain()
+
+        let waiting = await queue.pending()
+        XCTAssertEqual(waiting.count, 1)
+        XCTAssertEqual(waiting.first?.payload.title, "Photosynthesis")
+        XCTAssertEqual(waiting.first?.failureCount, 1)
+        XCTAssertFalse(waiting.first?.isParked == true)
+    }
 }

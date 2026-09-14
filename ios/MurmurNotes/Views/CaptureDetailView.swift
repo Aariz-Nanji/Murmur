@@ -54,6 +54,16 @@ struct CaptureDetailView: View {
             }
         }
         .task { await load() }
+        // The signal half of the fix: without it this screen sat on "Notes are being generated
+        // now… refresh to check" through a successful three-minute generation and afterwards.
+        // `reload()` and not `regenerate()` — a screen must never re-enter the work that told it
+        // something happened.
+        .task {
+            for await event in await SyncActivity.shared.events() {
+                guard event == .notesChanged else { continue }
+                await reload()
+            }
+        }
         // Once `detail` is non-nil the body never shows the inline error view again, so a failure
         // from a refresh or a regeneration needs somewhere else to go.
         .alert("Something went wrong", isPresented: .constant(error != nil && detail != nil)) {
@@ -152,15 +162,48 @@ struct CaptureDetailView: View {
             ContentUnavailableView {
                 Label("No notes yet", systemImage: "sparkles")
             } description: {
-                Text(regenerationNotice ?? emptyStateDescription(for: detail))
+                Text(regenerationNotice ?? detail.noteFailure ?? emptyStateDescription(for: detail))
             } actions: {
                 Button("Read the transcript") { section = .transcript }
-                Button(isRegenerating ? "Requesting…" : "Generate notes") {
-                    Task { await regenerate() }
+
+                // Two buttons, never both, and which one appears is decided by whether the
+                // server already owes this capture some notes.
+                //
+                // The old screen showed "Generate notes" unconditionally, directly under text
+                // saying "Notes are being generated now". Pressing it was the *expected* thing
+                // to do — nothing else on the screen ever changed — and it called the
+                // regenerate endpoint, which used to discard a part-finished job's already-paid-
+                // for chunk summaries and restart on the premium model the user had not chosen.
+                // The server no longer destroys that work, but a screen should not offer an
+                // action whose honest description is "do again, differently, what is already
+                // happening". Offering the refresh is what the user actually wanted.
+                if isGenerating(detail) {
+                    Button(isLoading ? "Checking…" : "Check for notes") {
+                        Task { await reload() }
+                    }
+                    .disabled(isLoading)
+                } else {
+                    // Named for what it does. The empty state's button and `versionSection`'s
+                    // hit the same endpoint and the same premium model; only one of them used
+                    // to say so.
+                    Button(isRegenerating ? "Requesting…" : "Generate on a better model") {
+                        Task { await regenerate() }
+                    }
+                    .disabled(isRegenerating)
                 }
-                .disabled(isRegenerating)
             }
         }
+    }
+
+    /// Whether the server currently owes this capture a set of notes.
+    ///
+    /// `status` is the server's word and is treated as a closed question with an open
+    /// vocabulary: only the exact string `generating` means work is in flight, and anything
+    /// unrecognised means "not in flight", which leaves the regenerate button available. That is
+    /// the safe direction to be wrong in — the server refuses to clobber an unfinished job
+    /// anyway, so the worst case is a button that reports "already being generated".
+    private func isGenerating(_ detail: CaptureDetail) -> Bool {
+        detail.status == "generating"
     }
 
     @ViewBuilder
@@ -204,26 +247,44 @@ struct CaptureDetailView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            if detail.status == "generating" {
+            if isGenerating(detail) {
                 Text("A new version is being generated. These notes stay until it arrives.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+
+            // The entire visible difference between "you never pressed the button" and "you
+            // pressed it, three attempts failed over three and a half minutes and the job was
+            // abandoned". Everything else on this screen — the notes, the model, the timestamp,
+            // the capture's status — is identical in both cases, which is exactly why a failed
+            // regeneration used to be invisible.
+            if let failure = detail.noteFailure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
             }
 
             Button(isRegenerating ? "Requesting…" : "Regenerate on a better model") {
                 Task { await regenerate() }
             }
-            .disabled(isRegenerating)
+            // Disabled while a generation is in flight, because there is nothing for it to do:
+            // the server leaves an unfinished job alone rather than restarting it, so the
+            // button's only possible effect would be to say "already running".
+            .disabled(isRegenerating || isGenerating(detail))
 
             // Said plainly because otherwise the button reads as destructive. It is not: the
             // regeneration runs on a different, stronger model and is stored as an additional
             // version, so the worst case is two sets of notes rather than a good set overwritten
             // by a worse one. That is the whole reason notes are versioned.
-            Text(regenerationNotice
-                 ?? "Adds a new version on a different, stronger model. This one is kept either way.")
+            Text(regenerationNotice ?? regenerateCaption(for: detail))
                 .font(.caption).foregroundStyle(.secondary)
         } header: {
             Text("This version")
         }
+    }
+
+    private func regenerateCaption(for detail: CaptureDetail) -> String {
+        isGenerating(detail)
+            ? "Available again once the version in progress finishes."
+            : "Adds a new version on a different, stronger model. This one is kept either way."
     }
 
     /// What to say when a capture has no notes.
@@ -311,11 +372,17 @@ struct CaptureDetailView: View {
             let fetched = try await client.fetchCapture(id: summary.id)
             detail = fetched
 
-            if fetched.status == "generating" {
+            if isGenerating(fetched) {
                 // Refreshing is not just looking — it is the moment to push the queue, exactly as
                 // the library does. Without this, a regeneration requested from this screen gets
                 // one nudge and is then never pushed again from here, and the user has to go back
                 // to the library to make progress on notes they asked for from this one.
+                //
+                // Safe against the event subscription above, which also calls this: a nudge
+                // publishes only when a job *finishes*, and a capture whose job just finished is
+                // no longer `generating`, so the event cannot drive a nudge for the capture it
+                // was published about. For a different capture's event it starts (or folds
+                // into) a loop that this capture genuinely still needs.
                 NoteQueueNudger.shared.nudge()
             } else {
                 // The work this notice was describing has landed (or been abandoned), so the
@@ -341,8 +408,13 @@ struct CaptureDetailView: View {
 
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         do {
-            try await client.regenerateNotes(captureId: summary.id)
-            regenerationNotice = "Queued on a different, stronger model. Refresh in a few minutes — anything already here is kept."
+            let queued = try await client.regenerateNotes(captureId: summary.id)
+            // Two different true sentences, because the server now does two different things.
+            // Claiming "queued on a stronger model" when the server left an existing job alone
+            // would be the same class of lie the old unconditional re-enqueue told in reverse.
+            regenerationNotice = queued.alreadyRunning
+                ? "A version was already being generated, so that one was left to finish rather than restarted. It will appear here when it is ready."
+                : "Queued on a different, stronger model. This takes a few minutes — anything already here is kept."
             // Not awaited: this loops until the server says the queue is empty, which is minutes.
             // If a loop is already running it is asked to take another look rather than dropped,
             // which is what gets the job just queued above pushed at all.

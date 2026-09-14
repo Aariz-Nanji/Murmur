@@ -2,6 +2,12 @@ import SwiftUI
 import MurmurKit
 
 struct LibraryView: View {
+    /// Foregrounding is one of the two automatic re-entry points into background work — the
+    /// other is `refresh()` itself. Without it, a nudge loop that hit its iteration or time
+    /// bound while the user was elsewhere left the rest of a lecture unpushed until something
+    /// was tapped, and an outbox item that failed its one attempt waited indefinitely.
+    @Environment(\.scenePhase) private var scenePhase
+
     @State private var recorder = AudioRecorderService()
     @State private var isRecording = false
     @State private var error: String?
@@ -11,6 +17,10 @@ struct LibraryView: View {
     @State private var transcribingProgress: Double?
 
     @State private var captures: [CaptureSummary] = []
+    /// Recordings that are transcribed and safely on disk but have not reached the server.
+    /// They are not in `captures` — the library lists what the server has — so without this the
+    /// user's most recent lecture is simply absent while it waits for a signal.
+    @State private var waiting: [QueuedCapture] = []
     @State private var isLoading = false
     /// Distinguishes "we have not looked yet" from "we looked and there is nothing", so a fresh
     /// launch does not flash an empty-library message before the first request returns.
@@ -19,7 +29,7 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if captures.isEmpty && hasLoadedOnce && !isLoading {
+                if captures.isEmpty && waiting.isEmpty && hasLoadedOnce && !isLoading {
                     emptyState
                 } else {
                     list
@@ -32,8 +42,22 @@ struct LibraryView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) { recordBar }
-            .refreshable { await load() }
-            .task { await load() }
+            .refreshable { await refresh() }
+            .task { await refresh() }
+            // The other half of the missing signal. `NoteJobDriver` and `SyncQueue` publish when
+            // something they did changed what this screen should show; this is what turns that
+            // into a reload. Deliberately `reload()` and not `refresh()`: reloading re-reads,
+            // while refreshing also drains the outbox and nudges the note queue, and a signal
+            // that re-triggered the work that produced it is a loop that spends money.
+            .task {
+                for await _ in await SyncActivity.shared.events() {
+                    await reload()
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active, hasLoadedOnce else { return }
+                Task { await refresh() }
+            }
             .fullScreenCover(isPresented: $isRecording) {
                 RecordingView(recorder: recorder) { finishRecording() }
             }
@@ -48,11 +72,32 @@ struct LibraryView: View {
     // MARK: - Pieces
 
     private var list: some View {
-        List(captures) { capture in
-            NavigationLink {
-                CaptureDetailView(summary: capture)
-            } label: {
-                CaptureRow(capture: capture)
+        List {
+            if !waiting.isEmpty {
+                SwiftUI.Section {
+                    ForEach(waiting, id: \.payload.clientId) { item in
+                        WaitingRow(item: item)
+                    }
+                    if waiting.contains(where: { $0.isParked }) {
+                        Button("Try uploading again") {
+                            Task { await retryUploads() }
+                        }
+                    }
+                } header: {
+                    Text("Waiting to upload")
+                } footer: {
+                    Text("These are saved on this phone. They appear above once they reach the server.")
+                }
+            }
+
+            // Not navigable, on purpose: a waiting capture has no server id, so a detail screen
+            // for one would fetch a capture that does not exist yet and render an error.
+            ForEach(captures) { capture in
+                NavigationLink {
+                    CaptureDetailView(summary: capture)
+                } label: {
+                    CaptureRow(capture: capture)
+                }
             }
         }
         .listStyle(.plain)
@@ -94,9 +139,31 @@ struct LibraryView: View {
 
     // MARK: - Actions
 
-    private func load() async {
+    /// Look again, and push whatever still needs pushing.
+    ///
+    /// The app's one place where outstanding background work gets re-driven, and the reason
+    /// there now is one: `SyncQueue.drain()` had a single call site (just after a recording was
+    /// transcribed) and `retryParked()` had none, so a lecture that failed its one upload
+    /// attempt waited for the user to record another lecture. Launch, pull-to-refresh and
+    /// foregrounding all come through here.
+    ///
+    /// Ordered deliberately: send local work first, so a capture that reaches the server during
+    /// this call is in the list this call then fetches, rather than appearing one refresh late.
+    private func refresh() async {
+        await CaptureCoordinator.shared.drainPending()
+        await reload(pushingQueue: true)
+    }
+
+    /// Re-read, and change nothing.
+    ///
+    /// What a `SyncActivity` event triggers. It must not drain or nudge: the event was published
+    /// *by* a drain or a nudge, and re-entering the thing that published it is a loop — and one
+    /// that costs a model call per turn.
+    private func reload(pushingQueue: Bool = false) async {
         isLoading = true
         defer { isLoading = false; hasLoadedOnce = true }
+
+        waiting = await CaptureCoordinator.shared.pendingUploads()
 
         guard let key = DeviceEnrolment.deviceKey else { return }
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
@@ -104,11 +171,11 @@ struct LibraryView: View {
             captures = try await client.listCaptures()
 
             // A capture still `generating` means the server has queued work it has not finished,
-            // and on Hobby the scheduled backstop only runs once a day — so pull-to-refresh is
-            // the moment to push the queue. Matched positively rather than by exclusion: the
-            // server owns this vocabulary, and a status this build has never heard of should not
-            // start a loop that spends money.
-            if captures.contains(where: { $0.status == "generating" }) {
+            // and nothing on the server side is scheduled to finish it — so this is the moment
+            // to push the queue. Matched positively rather than by exclusion: the server owns
+            // this vocabulary, and a status this build has never heard of should not start a
+            // loop that spends money.
+            if pushingQueue, captures.contains(where: { $0.status == "generating" }) {
                 NoteQueueNudger.shared.nudge()
             }
         } catch {
@@ -116,6 +183,11 @@ struct LibraryView: View {
             // already on screen rather than blanking a library the user was reading.
             self.error = error.localizedDescription
         }
+    }
+
+    private func retryUploads() async {
+        await CaptureCoordinator.shared.retryParkedUploads()
+        await reload()
     }
 
     private func startRecording() {
@@ -147,7 +219,7 @@ struct LibraryView: View {
                 ) { fraction in
                     Task { @MainActor in transcribingProgress = fraction }
                 }
-                await load()
+                await refresh()
             } catch {
                 // The audio file is still on disk and the capture keeps its clientId, so this is
                 // recoverable rather than a lost lecture (design §4).
@@ -161,6 +233,31 @@ struct LibraryView: View {
     /// fixing when titles become editable; not worth inventing a scheme for now.
     private func defaultTitle() -> String {
         "Lecture — " + Date().formatted(date: .abbreviated, time: .shortened)
+    }
+}
+
+/// A recording that is on this phone and not yet on the server.
+///
+/// Says which of the two waiting states it is in, because they call for different things from
+/// the user: one needs patience, the other needs the button underneath this list.
+private struct WaitingRow: View {
+    let item: QueuedCapture
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.payload.title).font(.headline).lineLimit(2)
+            HStack(spacing: 6) {
+                Image(systemName: item.isParked
+                      ? "exclamationmark.arrow.triangle.2.circlepath"
+                      : "arrow.up.circle")
+                Text(item.isParked
+                     ? "Upload did not succeed — saved on this phone"
+                     : "Waiting to upload")
+            }
+            .font(.caption)
+            .foregroundStyle(item.isParked ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -195,7 +292,16 @@ private struct CaptureRow: View {
     /// `status` is a plain string because the server owns the vocabulary, so the only branch that
     /// really matters is the last one: a value this build has never seen is not an error and must
     /// not render as one. It says nothing extra and the row stays perfectly usable.
+    ///
+    /// `noteFailure` is checked before the status, and that order is the fix for a regeneration
+    /// that failed leaving no trace anywhere: a capture that already had notes ends up back at
+    /// `ready` with its notes intact, so every status-derived label says exactly what it said
+    /// before the button was pressed. The failure is the only thing that changed, so it is the
+    /// thing the row leads with.
     private var statusNote: String? {
+        if capture.noteFailure != nil {
+            return capture.hasNotes ? "New version failed" : "Notes did not generate"
+        }
         switch capture.status {
         case "generating":
             // With notes already present this is a regeneration, and saying so matters — the

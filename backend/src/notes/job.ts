@@ -155,6 +155,40 @@ export function backoffMs(attempts: number): number {
 }
 
 /**
+ * Why a note job is being queued. There is no default, because the two answers behave
+ * differently and picking the wrong one silently destroys either work or correctness.
+ *
+ * `transcript-changed` — a sync (first or repeat) has just written a transcript. Whatever a
+ * job already knew about this capture describes a document that may no longer exist, so the job
+ * is reset unconditionally: chunk count cleared, banked chunk summaries discarded, attempts and
+ * backoff rewound, model pin cleared. A running worker's belief about the row is exactly what is
+ * being invalidated, so this path deliberately ignores the job's current state.
+ *
+ * `user-requested` — somebody pressed regenerate. The transcript is unchanged, so an unfinished
+ * job is *already doing the thing being asked for*, only on a different model. Resetting it
+ * would throw away chunk summaries that have already been paid for, on a lecture that may be six
+ * calls in, and restart from zero. So this path leaves a `pending`/`running` job alone and says
+ * so. Once that job reaches `done` or `failed` the same request resets it, which is the moment a
+ * user asking for "better notes" can be honoured without destroying anything.
+ */
+export type EnqueueReason = 'transcript-changed' | 'user-requested'
+
+/**
+ * What `enqueueNoteJob` did.
+ *
+ * `already-queued` is not a failure and not a no-op to be papered over: it is the answer that
+ * lets the regenerate route tell the user "a version is already on its way" instead of silently
+ * charging them for a restart they did not ask for.
+ */
+export type EnqueueOutcome =
+  | { outcome: 'queued' }
+  | { outcome: 'reset' }
+  | { outcome: 'already-queued'; model: string | null }
+
+/** Statuses that mean a job is unfinished and something will still work on it. */
+const UNFINISHED: readonly ('pending' | 'running')[] = ['pending', 'running']
+
+/**
  * Queue note generation for a capture.
  *
  * Takes `DbClient` rather than `Database` because it is called from inside `syncCapture`'s
@@ -163,25 +197,43 @@ export function backoffMs(attempts: number): number {
  * base type both a top-level `Database` and a `db.transaction(...)` callback's handle extend,
  * so either can be passed here with no cast.
  *
- * Re-running it (a sync retry, or an explicit regenerate) resets the job rather than inserting
- * a second one: the unique index would reject the insert, and a stale half-finished job is not
- * what a regenerate means.
+ * Re-running it resets the job rather than inserting a second one: the unique index would reject
+ * the insert, and a stale half-finished job is not what a re-sync means. Whether it resets at all
+ * depends on `options.reason` — see `EnqueueReason`, which is required precisely so that a future
+ * call site has to decide rather than inherit whichever behaviour happened to be the default.
  *
  * `options.model` pins the job to one model; omitting it means "whatever the default is when
- * this runs", and a re-queue without it deliberately clears a previous pin.
+ * this runs", and a reset without it deliberately clears a previous pin.
  *
- * This write is deliberately unguarded by the optimistic fence the rest of this module uses
+ * The reset write is deliberately unguarded by the optimistic fence the rest of this module uses
  * (see `fencedUpdate`): a re-sync must always be able to reset the job regardless of what a
- * running worker currently believes about it — that worker's belief is exactly what is being
- * invalidated. It still *bumps* `version` on the conflict path, because invalidating that belief
- * is precisely what makes any in-flight worker's next write no-op instead of resurrecting the
- * state this reset just cleared.
+ * running worker currently believes about it. It still *bumps* `version`, because invalidating
+ * that belief is precisely what makes any in-flight worker's next write no-op instead of
+ * resurrecting the state this reset just cleared.
+ *
+ * The `user-requested` path's read-then-write is not fenced either, and does not need to be. The
+ * worst a lost race can do is reset a job that became unfinished between the read and the write —
+ * i.e. behave exactly as this function did before the distinction existed — and the window is one
+ * statement wide against a button a human presses. The expensive case this exists to prevent is
+ * the *steady* state: a job that is visibly six chunks into a 90-minute lecture, which is
+ * minutes long, not milliseconds.
  */
 export async function enqueueNoteJob(
   db: DbClient,
   captureId: string,
-  options: { model?: string } = {},
-): Promise<void> {
+  options: { model?: string; reason: EnqueueReason },
+): Promise<EnqueueOutcome> {
+  if (options.reason === 'user-requested') {
+    const [existing] = await db.select({
+      status: noteJobs.status,
+      model: noteJobs.model,
+    }).from(noteJobs).where(eq(noteJobs.captureId, captureId)).limit(1)
+
+    if (existing && UNFINISHED.includes(existing.status as 'pending' | 'running')) {
+      return { outcome: 'already-queued', model: existing.model }
+    }
+  }
+
   const fresh = {
     status: 'pending' as const,
     attempts: 0,
@@ -193,12 +245,17 @@ export async function enqueueNoteJob(
     updatedAt: new Date(),
   }
 
-  await db.insert(noteJobs)
+  const [row] = await db.insert(noteJobs)
     .values({ captureId, ...fresh })
     .onConflictDoUpdate({
       target: noteJobs.captureId,
       set: { ...fresh, version: sql`${noteJobs.version} + 1` },
     })
+    .returning({ version: noteJobs.version })
+
+  // `version` is only ever zero on a row this statement just inserted; the conflict path always
+  // increments it. Cheaper and more truthful than a second round trip to ask.
+  return { outcome: row && row.version === 0 ? 'queued' : 'reset' }
 }
 
 /**
@@ -571,16 +628,26 @@ async function fencedUpdate(
 }
 
 /**
- * Terminal failure. The capture keeps its transcript and becomes `transcript_only` rather than
- * `failed`: a lecture whose notes did not generate is still a lecture the user recorded, and
- * the app offers a regenerate action from this state.
+ * Terminal failure. The capture keeps its transcript rather than becoming `failed`: a lecture
+ * whose notes did not generate is still a lecture the user recorded, and the app offers a
+ * regenerate action from this state.
+ *
+ * Which state it keeps depends on whether the capture already has notes, and that distinction is
+ * the difference between a truthful screen and a silent one. A *first* generation that gives up
+ * leaves a capture with a transcript and nothing else, which is what `transcript_only` means. A
+ * failed **re**generation leaves a capture whose existing notes are untouched and perfectly good
+ * — calling that `transcript_only` is simply false, and it is false in the direction that hides
+ * the failure: the row reads exactly as it did before the button was pressed, notes badge and
+ * all, so nothing anywhere says the attempt happened. It goes back to `ready`, and the reason is
+ * carried separately by `describeNoteFailure` (notes/failure.ts) off this job's `last_error`,
+ * which `getCapture` and `listCaptures` surface as `noteFailure`.
  *
  * The job update is fenced, and the capture update is inside the same transaction and after it,
  * so a stale worker that has already lost ownership of the job can never flip a capture that a
- * fresher worker is still legitimately working on (or has already finished) into
- * `transcript_only` underneath it. Throws `LostOwnershipError` on a lost fence, rather than
- * silently skipping the capture update, so the whole transaction — including whatever the
- * caller already decided to do with the failure — rolls back cleanly; see `tryAbandon`.
+ * fresher worker is still legitimately working on (or has already finished) underneath it.
+ * Throws `LostOwnershipError` on a lost fence, rather than silently skipping the capture update,
+ * so the whole transaction — including whatever the caller already decided to do with the
+ * failure — rolls back cleanly; see `tryAbandon`.
  */
 async function abandon(db: Database, job: NoteJobRow, reason: string): Promise<void> {
   await db.transaction(async (tx) => {
@@ -593,8 +660,16 @@ async function abandon(db: Database, job: NoteJobRow, reason: string): Promise<v
       throw new LostOwnershipError('lost ownership of the note job before it could be marked failed')
     }
 
+    // Read inside the transaction, after the fence: a note inserted by the worker that took this
+    // row away would otherwise be missed, and the capture demoted out from under it.
+    const [existingNote] = await tx.select({ id: notes.id }).from(notes)
+      .where(eq(notes.captureId, job.captureId)).limit(1)
+
     await tx.update(captures)
-      .set({ status: 'transcript_only', updatedAt: new Date() })
+      .set({
+        status: existingNote ? 'ready' : 'transcript_only',
+        updatedAt: new Date(),
+      })
       .where(and(
         eq(captures.id, job.captureId),
         inArray(captures.status, ['generating', 'syncing']),

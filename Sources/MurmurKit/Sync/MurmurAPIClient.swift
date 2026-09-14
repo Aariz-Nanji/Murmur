@@ -97,6 +97,36 @@ public struct JobRunReport: Codable, Equatable, Sendable {
     public var isIdle: Bool { steps == 0 && done == 0 && failed == 0 }
 }
 
+/// What the server did with a request to regenerate a capture's notes.
+///
+/// `alreadyRunning` is the field that stops the phone from lying. A regenerate used to reset
+/// whatever job was there — clearing chunk summaries already paid for and re-pinning the job to
+/// the premium model — so "queued on a different, stronger model" was always true and always
+/// expensive. The server now leaves an unfinished job alone, which means the phone can be told
+/// "there is already a version on the way, on *this* model" and can say so instead of claiming
+/// credit for a job it did not queue.
+///
+/// Both fields are optional on the wire: a deployment older than them answers 202 with neither,
+/// which decodes as "queued, model unknown", the same thing the phone used to assume.
+public struct RegenerationRequest: Codable, Equatable, Sendable {
+    /// The model the job will actually run on, as the server named it. Nil when it did not say.
+    public let model: String?
+    /// True when a job for this capture was already unfinished, so nothing was re-queued and
+    /// nothing already generated was discarded.
+    public let alreadyRunning: Bool
+
+    public init(model: String?, alreadyRunning: Bool) {
+        self.model = model
+        self.alreadyRunning = alreadyRunning
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        alreadyRunning = try container.decodeIfPresent(Bool.self, forKey: .alreadyRunning) ?? false
+    }
+}
+
 /// The seam the sync queue depends on, so the queue's tests need no network at all.
 public protocol CaptureSyncing: Sendable {
     func sync(_ payload: CapturePayload) async throws -> SyncOutcome
@@ -189,7 +219,8 @@ public struct MurmurAPIClient: CaptureSyncing {
     ///
     /// Returns as soon as the job is queued — 202, not 200. The notes themselves arrive minutes
     /// later, which is why nothing here returns a `NoteVersion`.
-    public func regenerateNotes(captureId: String) async throws {
+    @discardableResult
+    public func regenerateNotes(captureId: String) async throws -> RegenerationRequest {
         var request = authorised(URLRequest(
             url: baseURL.appendingPathComponent("api/captures/\(captureId)/notes")
         ))
@@ -197,6 +228,16 @@ public struct MurmurAPIClient: CaptureSyncing {
 
         let (data, status) = try await Self.send(request, using: session)
         try Self.throwIfFailure(status: status, data: data)
+
+        // Unlike every other response here, an unreadable body is *not* an error. The server
+        // said 202: the request was accepted and a job exists. What the body adds is which model
+        // and whether one was already running, both of which only affect the wording of a
+        // message — and a server older than those fields sends neither. Throwing would turn a
+        // successful regenerate into an alert.
+        guard let decoded = try? JSONDecoder().decode(RegenerationRequest.self, from: data) else {
+            return RegenerationRequest(model: nil, alreadyRunning: false)
+        }
+        return decoded
     }
 
     private func authorised(_ request: URLRequest) -> URLRequest {

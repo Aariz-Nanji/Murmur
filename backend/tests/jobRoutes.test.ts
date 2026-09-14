@@ -212,6 +212,58 @@ describe('POST /api/captures/:id/notes', () => {
     expect(noteRows).toHaveLength(1)
   })
 
+  it('does not throw away a part-finished job, and says it did not', async () => {
+    // The finding, end to end through the route. Six chunks in on a 90-minute lecture means six
+    // model calls already billed and banked on the row; the old handler cleared them
+    // unconditionally and re-pinned the job to the premium model, so the single most likely
+    // user action — pressing the button again because nothing on screen had changed — cost the
+    // most it possibly could and started over.
+    const captureId = await seedCapture()
+    const banked = [
+      { index: 0, startMs: 0, endMs: 30_000, summary: 'one', points: ['a'] },
+      { index: 1, startMs: 30_000, endMs: 60_000, summary: 'two', points: ['b'] },
+    ]
+    await db.update(noteJobs)
+      .set({ status: 'running', chunksTotal: 6, chunkSummaries: banked, model: 'cheap-model' })
+      .where(eq(noteJobs.captureId, captureId))
+
+    const response = await regenerate(
+      request(`/api/captures/${captureId}/notes`),
+      { params: Promise.resolve({ id: captureId }) },
+    )
+
+    // 202 and `queued: true`: from the caller's point of view the request was accepted and
+    // notes are on their way, which is true. `alreadyRunning` is what stops the phone from
+    // claiming it queued something on a stronger model when it did not.
+    expect(response.status).toBe(202)
+    expect(await response.json())
+      .toEqual({ queued: true, alreadyRunning: true, model: 'cheap-model' })
+
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.chunkSummaries).toEqual(banked)
+    expect(job.chunksTotal).toBe(6)
+    expect(job.model).toBe('cheap-model')     // not silently upgraded
+    expect(job.status).toBe('running')        // and not knocked back to pending underneath a worker
+  })
+
+  it('still queues a premium job when the previous one finished', async () => {
+    const captureId = await seedCapture()
+    await db.update(noteJobs).set({ status: 'done' }).where(eq(noteJobs.captureId, captureId))
+
+    const response = await regenerate(
+      request(`/api/captures/${captureId}/notes`),
+      { params: Promise.resolve({ id: captureId }) },
+    )
+
+    expect(response.status).toBe(202)
+    expect(await response.json())
+      .toEqual({ queued: true, alreadyRunning: false, model: 'premium-model' })
+
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('pending')
+    expect(job.model).toBe('premium-model')
+  })
+
   it('refuses, and queues nothing, when the premium provider has no key', async () => {
     // The regenerate path can be unconfigured while the automatic path is fine — two providers,
     // two keys, and `missingGeneratorConfig()` with no argument truthfully reports an
@@ -340,6 +392,35 @@ describe('POST /api/captures', () => {
     logged.mockRestore()
   })
 
+  it('still resets an in-flight job, because the transcript it was working on has changed', async () => {
+    // The other half of the distinction, through the route that has to keep it. A regenerate
+    // must not clear banked chunk summaries; a re-sync must. The summaries on this row describe
+    // the transcript `syncCapture` just deleted and rewrote, so keeping them would synthesise a
+    // lecture the user no longer has.
+    const first = await syncCaptureRoute(request('/api/captures', true, payload))
+    const { id } = await first.json() as { id: string }
+    await db.update(noteJobs)
+      .set({
+        status: 'running',
+        chunksTotal: 4,
+        chunkSummaries: [
+          { index: 0, startMs: 0, endMs: 1_000, summary: 'about the old transcript', points: [] },
+        ],
+      })
+      .where(eq(noteJobs.captureId, id))
+
+    const resend = await syncCaptureRoute(request('/api/captures', true, {
+      ...payload,
+      transcript: { ...payload.transcript, fullText: 'A corrected transcript.' },
+    }))
+    expect(resend.status).toBe(200)   // idempotent on clientId
+
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, id))
+    expect(job.status).toBe('pending')
+    expect(job.chunkSummaries).toEqual([])
+    expect(job.chunksTotal).toBe(0)
+  })
+
   it('lets a failing drain escape the callback, so Next reports it', async () => {
     const response = await syncCaptureRoute(request('/api/captures', true, payload))
     expect(response.status).toBe(201)
@@ -396,6 +477,22 @@ describe('POST /api/captures', () => {
       expect.objectContaining({ message: expect.stringContaining('waitUntil') }),
     )
     logged.mockRestore()
+  })
+})
+
+describe('vercel.json', () => {
+  it('declares no cron on a POST-only, device-authenticated endpoint', async () => {
+    // A cron here provably could not work: Vercel crons issue `GET` and this route exports only
+    // `POST` (405), and it is device-authenticated anyway (401). Shipping it bought one expected
+    // error a day in the logs, which is how people learn to stop reading logs. If a `GET` that
+    // accepts `Bearer $CRON_SECRET` is ever added, delete this test along with the reasoning in
+    // backend/README.md — until then it is what keeps the entry from drifting back in.
+    const { readFileSync } = await import('node:fs')
+    const config = JSON.parse(readFileSync('vercel.json', 'utf8')) as Record<string, unknown>
+    const { GET } = await import('@/app/api/jobs/run/route') as Record<string, unknown>
+
+    expect(config.crons).toBeUndefined()
+    expect(GET).toBeUndefined()
   })
 })
 

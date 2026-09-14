@@ -18,10 +18,21 @@ public struct CaptureSummary: Codable, Equatable, Sendable, Identifiable {
     /// stop an old app from listing captures.
     public let status: String
     public let hasNotes: Bool
+    /// Why the last attempt to generate notes gave up, in a sentence meant to be shown, or nil
+    /// if it did not.
+    ///
+    /// Optional for two different reasons at once, and both matter. Most captures have no
+    /// failure to report — and a server older than this field sends nothing, which must decode
+    /// as "no failure known" rather than as an error.
+    ///
+    /// The server derives this from a closed set of sentences (`notes/failure.ts`); it is never
+    /// `note_jobs.last_error`, which is operator-facing text assembled from provider SDK
+    /// messages and has no business on a phone. Safe to render verbatim.
+    public let noteFailure: String?
 
     public init(
         id: String, type: CaptureType, title: String, startedAt: Date,
-        durationSeconds: Int, status: String, hasNotes: Bool
+        durationSeconds: Int, status: String, hasNotes: Bool, noteFailure: String? = nil
     ) {
         self.id = id
         self.type = type
@@ -30,6 +41,7 @@ public struct CaptureSummary: Codable, Equatable, Sendable, Identifiable {
         self.durationSeconds = durationSeconds
         self.status = status
         self.hasNotes = hasNotes
+        self.noteFailure = noteFailure
     }
 }
 
@@ -94,6 +106,10 @@ public struct CaptureDetail: Codable, Equatable, Sendable, Identifiable {
     public let durationSeconds: Int
     public let status: String
     public let hasNotes: Bool
+    /// See `CaptureSummary.noteFailure`. Non-nil here is the *only* difference between the
+    /// detail screen before a failed regeneration and after one — the capture's status, its
+    /// notes and their timestamps are all exactly as they were.
+    public let noteFailure: String?
 
     /// Null while a capture is still syncing, and for a capture whose transcript never arrived.
     public let transcript: TranscriptBody?

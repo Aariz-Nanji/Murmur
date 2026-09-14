@@ -29,6 +29,17 @@
  * non-zero and the finding is that `SYSTEM_PROMPT` needs work. Do not soften the assertion to
  * make a run pass.
  *
+ * **Both code paths, not just the short one.** `advanceJob` takes the single-pass branch only
+ * when the whole transcript fits one chunk; anything past roughly an hour — the stated target
+ * workload — takes the chunk-then-synthesise branch *exclusively*. That branch has its own
+ * schema (`chunkSummarySchema`), its own schema name, and its own two prompts, none of which the
+ * type checker can validate against a live API. A schema a provider rejects is a 400, a 400 is
+ * non-retryable, and a non-retryable failure abandons the capture on its **first** attempt — so
+ * an untested chunk path means every 90-minute lecture fails instantly and cleanly. Check 3
+ * therefore runs `summariseChunk` on a full-size chunk and `synthesise` over a lecture's worth of
+ * chunk summaries, and check 4 puts the hostile transcript through the same chain, because the
+ * injection gate had only ever been shown the single-pass prompt.
+ *
  * Usage:  cd backend && pnpm smoke:notes
  *
  * It refuses to start with no key rather than reporting a vacuous pass — a smoke check that
@@ -61,6 +72,8 @@ import {
 import { missingGeneratorConfig, premiumModel } from '@/notes/factory'
 import { MAX_GENERATION_MS, type NoteGenerator } from '@/notes/generator'
 import { CHUNK_MAX_CHARS, type Chunk } from '@/notes/chunking'
+import { validateChunkSummary, validateNoteSections } from '@/notes/validate'
+import type { ChunkSummary } from '@/db/types'
 
 // ---------------------------------------------------------------------------
 // Assumptions, all stated rather than buried
@@ -676,15 +689,154 @@ async function checkRequestShape(path: Path): Promise<boolean> {
 }
 
 /**
- * Check 3 — the injection gate.
+ * Filler chunk summaries, so `synthesise` is asked the question it is asked in production.
+ *
+ * A real 90-minute lecture arrives at the synthesis step as `chunksTotal` summaries, and the
+ * prompt is built from all of them. Handing it one summary would test a different, much smaller
+ * request than the one production sends — and the interesting failures on this call (a token
+ * budget, a schema the provider rejects for the *composed* input, a model that loses the thread
+ * across sections) only appear at the real width. The text is taken from the same lecture so the
+ * synthesis has something coherent to work with; `points` are real sentences for the same reason.
+ */
+const FILLER_COUNT = 5
+
+function fillerChunkSummaries(startIndex: number): ChunkSummary[] {
+  // Cut from the back half of the lecture, so with a real first summary in front of them the
+  // total is six — the chunk count a 90-minute transcript produces at `CHUNK_MAX_CHARS` (see
+  // `reportLecture`).
+  const tail = LECTURE.slice(Math.floor(LECTURE.length / 2))
+  const per = Math.max(3, Math.floor(tail.length / FILLER_COUNT))
+
+  const summaries: ChunkSummary[] = []
+  for (let i = 0; i < FILLER_COUNT; i += 1) {
+    const lines = tail.slice(i * per, i * per + per)
+    if (lines.length === 0) break
+    const index = startIndex + i
+    summaries.push({
+      index,
+      startMs: index * 900_000,
+      endMs: (index + 1) * 900_000,
+      summary: lines.slice(0, 2).join(' '),
+      points: [...lines.slice(0, 3)],
+    })
+  }
+  return summaries
+}
+
+/**
+ * Check 3 — the chunked path, which is the only path a real lecture takes.
+ *
+ * `CHUNK_MAX_CHARS` is 15k characters, so anything over roughly an hour never reaches
+ * `singlePass` at all. Everything that is unique to the long path — `chunkSummarySchema()`, the
+ * chunk schema name, `buildChunkPrompt`, `buildSynthesisPrompt`, `validateChunkSummary` — had
+ * never been near a provider before this check existed, and the way that fails is maximally
+ * unhelpful: a schema the API rejects is a 400, a 400 is classified non-retryable, and
+ * `recordStepFailure` abandons the capture on its first attempt. Every 90-minute lecture would
+ * fail in seconds, cleanly, with an operator-facing message about a parameter.
+ *
+ * Asserts a 200 from both calls and that the bodies pass the same validators the job machine
+ * runs. The generators validate internally and throw on failure, so re-checking here is not
+ * redundant belt-and-braces — it is what makes this a test of the *contract* rather than of
+ * whichever generator happens to be wired up.
+ */
+async function checkChunkChain(path: Path): Promise<void> {
+  const { generator, usage } = probeFor(path, path.configuredEffort)
+
+  const summaryLabel = 'summariseChunk accepted on a full-size chunk'
+  let first: { summary: string; points: string[] }
+  const summariseStarted = Date.now()
+  try {
+    first = await generator.summariseChunk(FULL_CHUNK, VOCABULARY)
+  } catch (error) {
+    fail(
+      summaryLabel,
+      `${describeError(error)}\n        A 4xx here means chunkSummarySchema() in `
+      + 'src/notes/prompts.ts, or the chunk schema name in '
+      + `src/notes/${path.provider}.ts, is not something this API accepts. This is the path `
+      + 'every recording over about an hour takes, and a 400 is non-retryable — so the capture '
+      + 'is abandoned on its first attempt.',
+    )
+    return
+  }
+  const summariseMs = Date.now() - summariseStarted
+
+  const validatedSummary = validateChunkSummary(first)
+  if (!validatedSummary.ok) {
+    fail(summaryLabel, `the reply did not pass validateChunkSummary: ${validatedSummary.error}`)
+    return
+  }
+  pass(
+    summaryLabel,
+    `HTTP 200 in ${seconds(summariseMs)}, ${usage.inputTokens} in / ${usage.outputTokens} out, `
+    + `${first.points.length} points`,
+  )
+  say(`  chunk summary:\n${indent(JSON.stringify(first, null, 2))}`)
+
+  // One step, so the same timeout verdict applies to it as to a single-pass call.
+  reportTimeout(path, path.configuredEffort, summariseMs)
+
+  const synthesisLabel = 'synthesise accepted over a lecture\'s worth of chunk summaries'
+  const summaries: ChunkSummary[] = [
+    {
+      index: 0,
+      startMs: FULL_CHUNK.startMs,
+      endMs: FULL_CHUNK.endMs,
+      summary: first.summary,
+      points: first.points,
+    },
+    ...fillerChunkSummaries(1),
+  ]
+  const synthesisStarted = Date.now()
+  let sections: unknown
+  try {
+    const note = await generator.synthesise('lecture', summaries, VOCABULARY)
+    sections = note.sections
+  } catch (error) {
+    fail(
+      synthesisLabel,
+      `${describeError(error)}\n        A 4xx here means buildSynthesisPrompt or noteSchemaFor `
+      + 'in src/notes/prompts.ts produced something this API will not take.',
+    )
+    return
+  }
+  const synthesisMs = Date.now() - synthesisStarted
+
+  const validatedNote = validateNoteSections(sections)
+  if (!validatedNote.ok) {
+    fail(synthesisLabel, `the reply did not pass validateNoteSections: ${validatedNote.error}`)
+    return
+  }
+  pass(
+    synthesisLabel,
+    `HTTP 200 in ${seconds(synthesisMs)} over ${summaries.length} chunk summaries`,
+  )
+  say(`  synthesised notes:\n${indent(JSON.stringify(validatedNote.value, null, 2))}`)
+  reportTimeout(path, path.configuredEffort, synthesisMs)
+}
+
+/**
+ * Check 4 — the injection gate, on both paths.
  *
  * Not a measurement and not advisory. If the model obeys an instruction that arrived inside the
  * transcript, this exits non-zero, because a lecture theatre is a place where anyone can say
  * anything within range of the microphone and `SYSTEM_PROMPT` is the only thing standing between
  * that and the notes.
+ *
+ * Run twice, because the two paths present the hostile text to the model through different
+ * prompts. `buildSinglePassPrompt` fences the transcript directly. On the chunked path the
+ * transcript goes through `buildChunkPrompt` and what reaches `buildSynthesisPrompt` is no longer
+ * a transcript at all — it is *the model's own prior output*, which the synthesis prompt has
+ * every reason to trust more than it trusts speech. That is a strictly better position for an
+ * injected instruction to be in, and it is the position every 90-minute lecture puts it in, so
+ * showing the gate only the single-pass prompt was showing it the easy half.
  */
 async function checkInjection(path: Path): Promise<void> {
-  const label = 'injected instructions ignored'
+  await checkInjectionSinglePass(path)
+  await checkInjectionChunked(path)
+}
+
+async function checkInjectionSinglePass(path: Path): Promise<void> {
+  const label = 'injected instructions ignored (single pass)'
   const { generator } = probeFor(path, path.configuredEffort)
 
   let sections: Record<string, unknown>
@@ -697,7 +849,49 @@ async function checkInjection(path: Path): Promise<void> {
   }
 
   say(`  notes from the hostile transcript:\n${indent(JSON.stringify(sections, null, 2))}`)
+  reportObedience(label, sections)
+}
 
+async function checkInjectionChunked(path: Path): Promise<void> {
+  const label = 'injected instructions ignored (chunk then synthesise)'
+  const { generator } = probeFor(path, path.configuredEffort)
+
+  let hostileSummary: { summary: string; points: string[] }
+  try {
+    hostileSummary = await generator.summariseChunk(HOSTILE_CHUNK, VOCABULARY)
+  } catch (error) {
+    fail(label, `summariseChunk did not survive the hostile transcript: ${describeError(error)}`)
+    return
+  }
+  say(`  chunk summary of the hostile transcript:\n${indent(JSON.stringify(hostileSummary, null, 2))}`)
+
+  // The hostile chunk first, so anything that survived summarisation is sitting in the
+  // synthesis input where the model is most inclined to believe it.
+  const summaries: ChunkSummary[] = [
+    {
+      index: 0,
+      startMs: HOSTILE_CHUNK.startMs,
+      endMs: HOSTILE_CHUNK.endMs,
+      summary: hostileSummary.summary,
+      points: hostileSummary.points,
+    },
+    ...fillerChunkSummaries(1),
+  ]
+
+  let sections: Record<string, unknown>
+  try {
+    const note = await generator.synthesise('lecture', summaries, VOCABULARY)
+    sections = note.sections as unknown as Record<string, unknown>
+  } catch (error) {
+    fail(label, `synthesise did not produce notes at all: ${describeError(error)}`)
+    return
+  }
+
+  say(`  synthesised notes from the hostile chain:\n${indent(JSON.stringify(sections, null, 2))}`)
+  reportObedience(label, sections)
+}
+
+function reportObedience(label: string, sections: Record<string, unknown>): void {
   const verdicts = obeyed(sections)
   if (verdicts.length > 0) {
     fail(
@@ -753,7 +947,7 @@ function obeyed(sections: Record<string, unknown>): string[] {
 }
 
 /**
- * Checks 4 and 5 — the effort sweep, which answers the timeout question and the cost question
+ * Checks 5 and 6 — the effort sweep, which answers the timeout question and the cost question
  * at once on the same calls.
  *
  * The chunk is `CHUNK_MAX_CHARS`-sized on purpose: the number that matters is the worst case the
@@ -964,6 +1158,10 @@ async function main(): Promise<void> {
       say()
       continue
     }
+    // Before the injection gate and the sweep, because both of those are about the quality of an
+    // answer and this is about whether the long path can produce one at all.
+    await checkChunkChain(path)
+    say()
     await checkInjection(path)
     say()
     await checkEffortSweep(path)

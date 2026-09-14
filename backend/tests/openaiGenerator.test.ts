@@ -612,7 +612,7 @@ describe('advanceJob on the OpenAI provider', () => {
       segments: [{ text: 'Cells make energy.', startMs: 0, endMs: 5000 }],
       engine: 'parakeet',
     })
-    await enqueueNoteJob(db, capture.id)
+    await enqueueNoteJob(db, capture.id, { reason: 'transcript-changed' })
     return capture.id
   }
 

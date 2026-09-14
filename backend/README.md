@@ -283,31 +283,33 @@ deployment syncs captures fine and never generates a note.
 capture still `generating`; that polling loop is the mechanism, and `after()` on sync starts the
 first pass. Nothing else is load-bearing.
 
-`vercel.json` adds a cron on the same path as a **backstop**, not as the mechanism:
+`vercel.json` **used to** declare a cron on the same path as a backstop:
 
 ```json
 { "crons": [{ "path": "/api/jobs/run", "schedule": "0 4 * * *" }] }
 ```
 
-Once a day, deliberately. **Hobby-plan projects only get one cron run per day**, so an hourly
-schedule buys nothing here and can be rejected outright. Even at its intended frequency a single
-daily sweep cannot keep a queue moving — each invocation drains for at most `DRAIN_BUDGET_MS`
-(50s) and does one step per job — so if you ever find yourself relying on this, the queue has
-already been stuck for hours and the phone is the thing to look at.
-
-**As written, the cron cannot invoke the endpoint at all, and that is worth knowing before you
-count on it:**
+It has been removed, because it provably could not invoke the endpoint:
 
 - Vercel crons issue a **`GET`**. `src/app/api/jobs/run/route.ts` exports only `POST`, so a cron
-  request gets `405`, not even `401`.
+  request got `405`, not even `401`.
 - Even with a `GET` handler, the route is device-authenticated: it spends money per call, so an
   open endpoint is a way for a stranger to run up a bill. A cron sends either no `Authorization`
-  header or `Bearer $CRON_SECRET`, neither of which is an `mk_` device key, so it would get
+  header or `Bearer $CRON_SECRET`, neither of which is an `mk_` device key, so it would have got
   `401`.
 
-Making it work means adding a `GET` that accepts `Authorization: Bearer $CRON_SECRET` alongside
-the device key — Vercel's documented pattern — and setting `CRON_SECRET` in the project
-environment. That is a change to the endpoint's auth model and has deliberately not been made
-here: on Hobby the cron could not do anything useful anyway, and a second credential on a
-money-spending endpoint should be a decision rather than a side effect. Until then the cron entry
-is inert, and the once-daily `405` in the logs is the expected symptom.
+So the entry was inert and its only observable effect was one `405` a day in the logs — which is
+worse than nothing, because a recurring expected error in a log is how people learn to stop
+reading logs.
+
+**If you move to a paid plan and want it back**, the change is: add a `GET` to
+`src/app/api/jobs/run/route.ts` that accepts `Authorization: Bearer $CRON_SECRET` alongside the
+device key — Vercel's documented pattern — set `CRON_SECRET` in the project environment, and put
+the `crons` block back. That is a change to the endpoint's auth model, and a second credential on
+a money-spending endpoint should be a decision rather than a side effect, which is why it has not
+been made speculatively.
+
+Note also that a *daily* sweep could not keep the queue moving even if it ran: each invocation
+drains for at most `DRAIN_BUDGET_MS` (50s) and does one step per job, and **Hobby-plan projects
+only get one cron run per day**. If you ever find yourself relying on a cron here, the queue has
+already been stuck for hours and the phone is the thing to look at.

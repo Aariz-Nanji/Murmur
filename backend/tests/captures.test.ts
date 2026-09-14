@@ -99,6 +99,63 @@ describe('parseCapturePayload', () => {
     }
   })
 
+  it('drops a bookmark whose offset no client could decode, or no column could hold', () => {
+    // Exactly the hardening `segments` got, applied to the field that was left behind.
+    // `CaptureBookmark.atMs` is a non-optional Swift `Int` with identical exposure, so an
+    // undecodable value fails the *whole* detail fetch on the device.
+    //
+    // And one failure segments cannot have: `bookmarks.at_ms` is a Postgres `integer`, 32-bit
+    // signed, while segments live in jsonb. A value above 2^31−1 passes every "is this a sane
+    // millisecond offset" check and then raises `integer out of range` inside `syncCapture`'s
+    // transaction — which rolls back the *transcript* too, so the device gets a 500 and retries
+    // the same payload forever. Dropping the bookmark turns a lost lecture into a lost marker.
+    const unusable = [
+      1e21, -1, 1.5, Number.MAX_VALUE, Number.MAX_SAFE_INTEGER, Infinity, NaN, '0', null,
+      2_147_483_648,   // one past what the column can hold
+    ]
+
+    for (const bad of unusable) {
+      const result = parseCapturePayload({
+        ...validPayload,
+        bookmarks: [{ atMs: bad, label: 'hostile' }],
+      })
+      expect(result.ok, `atMs ${String(bad)}`).toBe(true)
+      if (!result.ok) return
+      expect(result.value.bookmarks, `atMs ${String(bad)}`).toEqual([])
+    }
+  })
+
+  it('keeps a bookmark right at the edge of what the column holds', () => {
+    // The boundary belongs in the test, because an off-by-one here silently discards a real
+    // bookmark rather than raising anything. 2^31−1 ms is a little under 25 days.
+    const result = parseCapturePayload({
+      ...validPayload,
+      bookmarks: [
+        { atMs: 0 },
+        { atMs: 2_147_483_647, label: 'the last legal millisecond' },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.bookmarks.map((b) => b.atMs)).toEqual([0, 2_147_483_647])
+  })
+
+  it('keeps the good bookmarks alongside a dropped one', () => {
+    const result = parseCapturePayload({
+      ...validPayload,
+      bookmarks: [
+        { atMs: 1_000, label: 'kept' },
+        { atMs: 1e21, label: 'dropped' },
+        { atMs: 2_000, label: 'also kept' },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.bookmarks.map((b) => b.label)).toEqual(['kept', 'also kept'])
+  })
+
   it('keeps the good segments alongside a dropped one', () => {
     const result = parseCapturePayload({
       ...validPayload,
@@ -284,6 +341,62 @@ describe('listCaptures', () => {
     expect(list).toHaveLength(1)
     expect(list[0].hasNotes).toBe(true)
   })
+
+  it('gives the limit to captures, not to note versions', async () => {
+    // The bug this replaces: the query left-joined `notes` to compute `hasNotes`, and `LIMIT`
+    // counts *rows*. A capture regenerated twice therefore consumed three of the hundred before
+    // being collapsed back to one entry — so a library of captures that had all been regenerated
+    // returned a third of them, and the missing ones were at the far end of the list where
+    // nobody would look. `hasNotes` stayed right the whole time, which is why this survived.
+    for (let i = 0; i < 4; i += 1) {
+      const parsed = parseCapturePayload({
+        ...validPayload,
+        clientId: `1111111${i}-1111-4111-8111-111111111111`,
+        title: `Lecture ${i}`,
+        startedAt: new Date(Date.UTC(2026, 7, 10 + i)).toISOString(),
+      })
+      if (!parsed.ok) throw new Error(parsed.error)
+      const { id } = await syncCapture(db, deviceId, parsed.value)
+      await db.insert(notes).values([
+        { captureId: id, sections: { summary: 'v1' }, model: 'test', promptVersion: '1' },
+        { captureId: id, sections: { summary: 'v2' }, model: 'test', promptVersion: '2' },
+        { captureId: id, sections: { summary: 'v3' }, model: 'test', promptVersion: '3' },
+      ])
+    }
+
+    const list = await listCaptures(db, { limit: 3 })
+
+    // Three captures, not "three rows' worth of captures" — which with three versions each was
+    // exactly one.
+    expect(list).toHaveLength(3)
+    expect(list.map((row) => row.title)).toEqual(['Lecture 3', 'Lecture 2', 'Lecture 1'])
+    expect(list.every((row) => row.hasNotes)).toBe(true)
+  })
+
+  it('carries the reason a capture gave up on notes', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+    await db.update(noteJobs)
+      .set({ status: 'failed', lastError: 'declined (safety)' })
+      .where(eq(noteJobs.captureId, id))
+
+    const [row] = await listCaptures(db)
+
+    // Without this field the row is identical to a capture nobody ever asked to regenerate.
+    expect(row.noteFailure).toBeTruthy()
+    // And it is a sentence, not the stored operator text.
+    expect(row.noteFailure).not.toContain('declined (safety)')
+  })
+
+  it('says nothing about note failure for a job that has not failed', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    await syncCapture(db, deviceId, parsed.value)
+
+    const [row] = await listCaptures(db)
+    expect(row.noteFailure).toBeNull()
+  })
 })
 
 describe('isCaptureType', () => {
@@ -323,5 +436,43 @@ describe('getCapture', () => {
   it('returns null for an unknown id', async () => {
     const missing = await getCapture(db, '00000000-0000-0000-0000-000000000000')
     expect(missing).toBeNull()
+  })
+
+  it('tells the device that a regeneration failed, over an otherwise unchanged capture', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+    await db.insert(notes).values({
+      captureId: id, sections: { summary: 'Perfectly good notes.' },
+      model: 'gpt-5.6-luna', promptVersion: 'notes-v1',
+    })
+    await db.update(captures).set({ status: 'ready' }).where(eq(captures.id, id))
+    await db.update(noteJobs)
+      .set({ status: 'failed', attempts: 3, lastError: 'response failed (server_error)' })
+      .where(eq(noteJobs.captureId, id))
+
+    const detail = await getCapture(db, id)
+
+    // Everything else on this response is byte-for-byte what it was before the user pressed
+    // regenerate — the status, the note, its model, its timestamp. That is precisely why a
+    // failed regeneration was invisible, and why this one field is the entire fix on the read
+    // side.
+    expect(detail?.status).toBe('ready')
+    expect(detail?.notes).toHaveLength(1)
+    expect(detail?.noteFailure).toBeTruthy()
+    expect(detail?.noteFailure).not.toContain('server_error')
+  })
+
+  it('reports no failure for a capture whose job is still running', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+    await db.update(noteJobs)
+      .set({ status: 'running', lastError: 'a blip that was recovered from' })
+      .where(eq(noteJobs.captureId, id))
+
+    // `last_error` survives a recovered retry, so keying off its presence rather than off the
+    // job's status would report a failure to a user whose notes are on their way.
+    expect((await getCapture(db, id))?.noteFailure).toBeNull()
   })
 })
