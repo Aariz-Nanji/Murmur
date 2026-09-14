@@ -11,8 +11,7 @@ import UIKit
 ///    phone or switch apps in the middle of it. A background task assertion buys the in-flight
 ///    request time to land instead of being cut off mid-connection, and its expiration handler
 ///    cancels the loop so it stops cleanly between calls. Nothing is lost either way — the job is
-///    durable server-side and the next refresh resumes it — but a cancelled loop beats a stalled
-///    one holding an assertion the system will kill the app for.
+///    durable server-side and the next refresh resumes it.
 ///  * **Fire and forget.** Every call site is a UI action, and none of them want to wait. Nothing
 ///    here is awaited, nothing here throws, and nothing here can put an error on screen.
 @MainActor
@@ -25,30 +24,52 @@ final class NoteQueueNudger {
 
     private init() {}
 
-    /// Start pushing the note queue, unless a push is already running.
+    /// Start pushing the note queue, or — if a push is already running — make sure it takes one
+    /// more look before it stops.
     ///
-    /// The guard is not just an optimisation. `NoteJobDriver` already folds a concurrent nudge
-    /// into the running one, so a second call would be a no-op anyway — but it would still take
-    /// out a background assertion that nothing ever ends.
+    /// The second half matters more than it looks. A running loop has already decided what the
+    /// queue contained, so a caller arriving afterwards has news it does not: `finishRecording`
+    /// nudges from `CaptureCoordinator.finish` and then again from `load()`, and `regenerate()`
+    /// queues a premium job under a loop that may be one answer away from stopping. Silently
+    /// dropping those leaves a job nobody ever pushes.
     func nudge() {
-        guard task == nil, let key = DeviceEnrolment.deviceKey else { return }
+        guard let key = DeviceEnrolment.deviceKey else { return }
+
+        guard task == nil else {
+            // A single actor hop, so no assertion is warranted — and taking one here would be a
+            // second assertion nothing ever ends.
+            Task { await NoteJobDriver.shared.requestRerun() }
+            return
+        }
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
 
         assertion = UIApplication.shared.beginBackgroundTask(withName: "murmur.note-queue") { [weak self] in
             // UIKit calls this on the main thread when the system's grace period runs out, so the
             // isolation is real rather than assumed — but the closure is not typed as isolated,
             // which is exactly what `assumeIsolated` is for.
-            MainActor.assumeIsolated { self?.task?.cancel() }
+            //
+            // The assertion is ended *here*, not left to the loop's own exit. Apple's contract is
+            // that the handler ends it, and the app is terminated if it does not — within seconds.
+            // Waiting for cancellation to travel through URLSession, into an `APIError`, out of
+            // the driver and back to `finish()` makes a watchdog depend on someone else's latency,
+            // and URLSession being usually prompt is not a good enough reason to bet the process
+            // on it. Cancelling the loop is still right, it just is not what satisfies the system.
+            MainActor.assumeIsolated {
+                self?.task?.cancel()
+                self?.endAssertion()
+            }
         }
 
         task = Task {
             await NoteJobDriver.shared.nudge(using: client)
-            finish()
+            task = nil
+            endAssertion()
         }
     }
 
-    private func finish() {
-        task = nil
+    /// Idempotent, because the expiration handler and the loop's own exit both call it and either
+    /// one can come first.
+    private func endAssertion() {
         guard assertion != .invalid else { return }
         UIApplication.shared.endBackgroundTask(assertion)
         assertion = .invalid

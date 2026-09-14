@@ -3,7 +3,7 @@ import { eq, sql } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices, captures, transcripts, notes, noteJobs, vocabularyTerms } from '@/db/schema'
 import {
-  enqueueNoteJob, claimNextJob, advanceJob, drainNoteJobs, MAX_ATTEMPTS, backoffMs,
+  enqueueNoteJob, claimNextJob, advanceJob, drainNoteJobs, queueOutlook, MAX_ATTEMPTS, backoffMs,
 } from '@/notes/job'
 import { FakeNoteGenerator } from '@/notes/fake'
 import { GenerationError, type GeneratedNote, type NoteGenerator } from '@/notes/generator'
@@ -555,7 +555,7 @@ describe('drainNoteJobs', () => {
 
   it('returns zero work when there is nothing to do', async () => {
     expect(await drainNoteJobs(db, () => new FakeNoteGenerator()))
-      .toEqual({ steps: 0, done: 0, failed: 0 })
+      .toEqual({ steps: 0, done: 0, failed: 0, outstanding: 0, retryInMs: null })
   })
 
   it('claims nothing at all when the budget cannot cover a whole step', async () => {
@@ -565,7 +565,9 @@ describe('drainNoteJobs', () => {
       budgetMs: 10_000, stepMs: 30_000,
     })
 
-    expect(result).toEqual({ steps: 0, done: 0, failed: 0 })
+    // Nothing was done, but the job is still owed — which is exactly the distinction a looping
+    // caller needs and the counts alone cannot make.
+    expect(result).toEqual({ steps: 0, done: 0, failed: 0, outstanding: 1, retryInMs: 0 })
     // The row must be *untouched*, not merely un-advanced. Claiming a job and then running out
     // of time is the failure this guard exists for: the platform kills the function mid-step and
     // the row sits in `running`, unclaimable by anyone else, for the whole stranded window.
@@ -721,5 +723,63 @@ describe('backoffMs', () => {
     expect(backoffMs(1)).toBeLessThan(backoffMs(2))
     expect(backoffMs(2)).toBeLessThan(backoffMs(3))
     expect(backoffMs(50)).toBeLessThanOrEqual(15 * 60_000)
+  })
+})
+
+describe('queueOutlook', () => {
+  it('reports nothing outstanding on an empty queue', async () => {
+    expect(await queueOutlook(db)).toEqual({ outstanding: 0, retryInMs: null })
+  })
+
+  it('reports a claimable job as outstanding and due now', async () => {
+    await seedCapture(shortTranscript)
+    expect(await queueOutlook(db)).toEqual({ outstanding: 1, retryInMs: 0 })
+  })
+
+  it('still reports a job another worker is holding', async () => {
+    // The whole reason this function exists. A `running` row makes `claimNextJob` return null, so
+    // a drain reports {0,0,0} within milliseconds — indistinguishable from an empty queue unless
+    // something looks at the queue itself. A caller that stops here abandons the lecture.
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs).set({ status: 'running' })
+      .where(eq(noteJobs.captureId, captureId))
+
+    const outlook = await queueOutlook(db)
+    expect(outlook.outstanding).toBe(1)
+    expect(outlook.retryInMs).toBeGreaterThan(0)   // held: ask again shortly
+  })
+
+  it('reports the backoff gate of a job waiting to be retried', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs)
+      .set({ status: 'pending', nextAttemptAt: new Date(Date.now() + 30_000) })
+      .where(eq(noteJobs.captureId, captureId))
+
+    const outlook = await queueOutlook(db)
+    expect(outlook.outstanding).toBe(1)
+    // Telling a phone to retry immediately here would spin it against a gate it cannot open.
+    expect(outlook.retryInMs).toBeGreaterThan(20_000)
+  })
+
+  it('ignores jobs that are done or abandoned', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await db.update(noteJobs).set({ status: 'failed' })
+      .where(eq(noteJobs.captureId, captureId))
+
+    expect(await queueOutlook(db)).toEqual({ outstanding: 0, retryInMs: null })
+  })
+
+  it('is what a drain that stopped early reports, so the caller knows to come back', async () => {
+    await seedCapture(longTranscript)
+
+    const result = await drainNoteJobs(db, () => new FakeNoteGenerator(), { maxSteps: 1 })
+
+    expect(result.done).toBe(0)
+    expect(result.outstanding).toBe(1)
+    expect(result.retryInMs).toBe(0)      // more to do, and doable right now
+
+    const finished = await drainNoteJobs(db, () => new FakeNoteGenerator())
+    expect(finished.done).toBe(1)
+    expect(finished.outstanding).toBe(0)  // …and now, and only now, the caller may stop
   })
 })

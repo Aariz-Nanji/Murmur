@@ -20,6 +20,13 @@ export const maxDuration = 60
  * Device-authenticated rather than public: it spends money per call, so an open endpoint would
  * be a way for a stranger to run up a bill. The phone calls this after a sync and whenever it
  * sees a capture still generating; a scheduled trigger can call the same endpoint.
+ *
+ * The response is `{steps, done, failed, outstanding, retryInMs}`. The first three describe what
+ * this invocation did; the last two describe what the queue still owes and are the ones a looping
+ * caller should read. The counts alone cannot tell a caller whether to ask again — all three are
+ * zero both when the queue is empty and when every claim lost a race to another worker, which on
+ * this deployment is routine rather than rare. `outstanding: 0` is the only thing that means
+ * "stop"; see `queueOutlook` in `notes/job.ts`.
  */
 export async function POST(request: Request): Promise<Response> {
   const startedAt = Date.now()

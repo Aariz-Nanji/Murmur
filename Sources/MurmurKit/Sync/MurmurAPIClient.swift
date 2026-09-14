@@ -7,6 +7,12 @@ public enum APIError: LocalizedError, Equatable, Sendable {
     case forbidden
     /// The server understood the request and refused it. Resending unchanged will not help.
     case rejected(String)
+    /// The deployment is missing something the request needs — an API key it has never been
+    /// given, typically. The detail names the setting and never its value.
+    ///
+    /// Separate from `.server` because it is the one 5xx that never heals on its own: telling the
+    /// user "it will retry" would be false, and would hide the only actionable thing there is.
+    case notConfigured(String)
     case server(Int)
     case transport(String)
 
@@ -18,7 +24,7 @@ public enum APIError: LocalizedError, Equatable, Sendable {
     public var isRetryable: Bool {
         switch self {
         case .server, .transport: return true
-        case .unauthorized, .forbidden, .rejected: return false
+        case .unauthorized, .forbidden, .rejected, .notConfigured: return false
         }
     }
 
@@ -27,6 +33,7 @@ public enum APIError: LocalizedError, Equatable, Sendable {
         case .unauthorized: return "This device is not authorised. Register it again in Settings."
         case .forbidden: return "Registration was refused."
         case .rejected(let detail): return "The server rejected this recording: \(detail)"
+        case .notConfigured(let detail): return "The server is not set up to do that yet: \(detail)."
         case .server(let code): return "The server had a problem (HTTP \(code)). It will retry."
         case .transport(let detail): return "Could not reach the server: \(detail)"
         }
@@ -54,24 +61,39 @@ public struct DeviceRegistration: Codable, Equatable, Sendable {
     public let key: String
 }
 
-/// What one pass of the server's note queue accomplished.
+/// What one pass of the server's note queue accomplished, and what it still owes.
 ///
-/// `steps` counts claimed jobs the server actually advanced, `done` those it finished and
-/// `failed` those it gave up on. All three zero is **ambiguous**: the queue may be empty, or the
-/// server may have lost three claim races in a row and stopped asking. `NoteJobDriver` is what
-/// resolves that ambiguity; nothing should read a single zero report as "there is no work left".
+/// The two halves answer different questions, and only the second one is safe to loop on.
+///
+/// `steps`/`done`/`failed` describe what *this invocation* managed. All three zero is
+/// **ambiguous**: the queue may be empty, or every claim may have lost a race to another worker —
+/// which on this deployment is routine, because a sync fires an eager server-side drain that can
+/// hold a job for most of a minute while the phone is nudging at the same moment.
+///
+/// `outstanding` describes the queue itself and has no such ambiguity: it counts jobs that are
+/// neither finished nor abandoned, whoever is currently holding them, so zero means zero.
+/// `retryInMs` says how long before the earliest of them can be worked — zero when one is
+/// claimable now, a backoff gate when one is waiting out a failure, a short poll when the only
+/// work left is in someone else's hands.
+///
+/// Both are optional because a deployment older than this field will not send them. A client that
+/// does not see them has to fall back to timing around the ambiguity; see `NoteJobDriver`.
 public struct JobRunReport: Codable, Equatable, Sendable {
     public let steps: Int
     public let done: Int
     public let failed: Int
+    public let outstanding: Int?
+    public let retryInMs: Int?
 
-    public init(steps: Int, done: Int, failed: Int) {
+    public init(steps: Int, done: Int, failed: Int, outstanding: Int? = nil, retryInMs: Int? = nil) {
         self.steps = steps
         self.done = done
         self.failed = failed
+        self.outstanding = outstanding
+        self.retryInMs = retryInMs
     }
 
-    /// True when this pass moved nothing — see the ambiguity described above.
+    /// True when this pass moved nothing. Says nothing about whether work remains — see above.
     public var isIdle: Bool { steps == 0 && done == 0 && failed == 0 }
 }
 
@@ -236,7 +258,21 @@ public struct MurmurAPIClient: CaptureSyncing {
             let detail = (body?["detail"] as? String) ?? (body?["error"] as? String) ?? "HTTP \(status)"
             throw APIError.rejected(detail)
         default:
+            // A 503 `not_configured` is a deployment that has never been given a key, so it will
+            // still be a 503 in ten minutes. Reporting it as a transient server problem would be
+            // a lie told on the one screen where the user just pressed a button.
+            if let detail = notConfiguredDetail(in: data) {
+                throw APIError.notConfigured(detail)
+            }
             throw APIError.server(status)
         }
+    }
+
+    /// The `detail` of a `not_configured` body, which names a setting and never its value.
+    private static func notConfiguredDetail(in data: Data) -> String? {
+        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              body["error"] as? String == "not_configured"
+        else { return nil }
+        return (body["detail"] as? String) ?? "a required setting is missing"
     }
 }

@@ -77,6 +77,58 @@ export const DRAIN_BUDGET_MS = 50_000
  */
 const MAX_CONSECUTIVE_MISSES = 3
 
+/**
+ * What to tell a caller to wait when the only work left is held by another worker.
+ *
+ * There is no way to know when that worker will release the row: its step is bounded by
+ * `MAX_STEP_MS`, but a typical model call finishes in a fraction of that and the row goes back to
+ * `pending` immediately. So the honest answer is "soon, ask again" rather than a derived number,
+ * and the cost of asking is an auth query and this count — no model call, no money. Five seconds
+ * is short enough to pick the job up promptly when the holder finishes early and long enough that
+ * waiting out a full-length step costs single-digit requests.
+ */
+const HELD_JOB_POLL_MS = 5_000
+
+/** What is left in the queue once a drain has done what it can. */
+export type QueueOutlook = {
+  /** Jobs neither done nor abandoned, whoever currently holds them. */
+  outstanding: number
+  /** How long before the earliest of them could be worked. Null when nothing is outstanding. */
+  retryInMs: number | null
+}
+
+/**
+ * Look at what the queue still owes, independently of what this drain managed to do.
+ *
+ * This exists because the counts a drain returns cannot answer the question its caller actually
+ * has. `{steps:0, done:0, failed:0}` is returned both when the queue is empty and when every
+ * claim attempt lost a race to another worker — and losing that race is the *ordinary* case on
+ * this deployment, because `/api/captures` fires an eager drain that holds a row `running` for up
+ * to `MAX_STEP_MS` while the phone is nudging at the same moment. A client timing around that
+ * ambiguity has to guess a delay; a client told `outstanding` does not have to guess at all.
+ *
+ * `running` rows count as outstanding. They are work that is not finished, and whether this
+ * worker or another one finishes them makes no difference to a caller deciding whether to ask
+ * again.
+ */
+export async function queueOutlook(db: Database): Promise<QueueOutlook> {
+  const rows = await db.select({
+    status: noteJobs.status,
+    nextAttemptAt: noteJobs.nextAttemptAt,
+  }).from(noteJobs).where(inArray(noteJobs.status, ['pending', 'running']))
+
+  if (rows.length === 0) return { outstanding: 0, retryInMs: null }
+
+  const now = Date.now()
+  const waits = rows.map((row) => row.status === 'running'
+    // Held by someone. `nextAttemptAt` says nothing about when they will be done with it.
+    ? HELD_JOB_POLL_MS
+    // Pending: `nextAttemptAt` is the backoff gate, and zero means claimable right now.
+    : Math.max(0, row.nextAttemptAt.getTime() - now))
+
+  return { outstanding: rows.length, retryInMs: Math.min(...waits) }
+}
+
 export type NoteJobRow = typeof noteJobs.$inferSelect
 
 /**
@@ -385,7 +437,7 @@ export async function drainNoteJobs(
   db: Database,
   generatorFor: GeneratorFactory,
   options: { budgetMs?: number; maxSteps?: number; stepMs?: number } = {},
-): Promise<{ steps: number; done: number; failed: number }> {
+): Promise<{ steps: number; done: number; failed: number } & QueueOutlook> {
   const deadline = Date.now() + (options.budgetMs ?? DRAIN_BUDGET_MS)
   const maxSteps = options.maxSteps ?? 200
   const stepMs = options.stepMs ?? MAX_STEP_MS
@@ -447,7 +499,10 @@ export async function drainNoteJobs(
     if (outcome === 'failed') failed += 1
   }
 
-  return { steps, done, failed }
+  // Asked after the loop, so it describes what is left rather than what was there on arrival.
+  // One extra query per drain, and it is what makes a caller's "should I ask again?" a fact
+  // rather than a guess — see `queueOutlook`.
+  return { steps, done, failed, ...(await queueOutlook(db)) }
 }
 
 // --- internals -------------------------------------------------------------

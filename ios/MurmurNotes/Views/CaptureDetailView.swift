@@ -308,7 +308,21 @@ struct CaptureDetailView: View {
 
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         do {
-            detail = try await client.fetchCapture(id: summary.id)
+            let fetched = try await client.fetchCapture(id: summary.id)
+            detail = fetched
+
+            if fetched.status == "generating" {
+                // Refreshing is not just looking — it is the moment to push the queue, exactly as
+                // the library does. Without this, a regeneration requested from this screen gets
+                // one nudge and is then never pushed again from here, and the user has to go back
+                // to the library to make progress on notes they asked for from this one.
+                NoteQueueNudger.shared.nudge()
+            } else {
+                // The work this notice was describing has landed (or been abandoned), so the
+                // notice is now false. Leaving it would have "refresh in a few minutes" sitting
+                // under the very notes it was waiting for.
+                regenerationNotice = nil
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -328,12 +342,14 @@ struct CaptureDetailView: View {
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         do {
             try await client.regenerateNotes(captureId: summary.id)
-            // Not awaited: this loops until the queue is empty, which is minutes.
-            NoteQueueNudger.shared.nudge()
             regenerationNotice = "Queued on a different, stronger model. Refresh in a few minutes — anything already here is kept."
+            // Not awaited: this loops until the server says the queue is empty, which is minutes.
+            // If a loop is already running it is asked to take another look rather than dropped,
+            // which is what gets the job just queued above pushed at all.
+            NoteQueueNudger.shared.nudge()
             // Picks up the capture's new `generating` status so the screen reflects the request
             // immediately, rather than looking unchanged until the notes themselves land.
-            detail = try await client.fetchCapture(id: summary.id)
+            await reload()
         } catch {
             self.error = error.localizedDescription
         }
