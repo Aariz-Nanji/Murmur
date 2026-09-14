@@ -13,6 +13,7 @@
 		A1000012 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000011 /* KeychainStore.swift */; };
 		A1000014 /* DeviceEnrolment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000013 /* DeviceEnrolment.swift */; };
 		A1000016 /* CaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000015 /* CaptureCoordinator.swift */; };
+		A1000018 /* NoteQueueNudger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000017 /* NoteQueueNudger.swift */; };
 		A1000102 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000101 /* LibraryView.swift */; };
 		A1000104 /* RecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000103 /* RecordingView.swift */; };
 		A1000106 /* CaptureDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000105 /* CaptureDetailView.swift */; };
@@ -27,6 +28,7 @@
 		A1000011 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		A1000013 /* DeviceEnrolment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceEnrolment.swift; sourceTree = "<group>"; };
 		A1000015 /* CaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureCoordinator.swift; sourceTree = "<group>"; };
+		A1000017 /* NoteQueueNudger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteQueueNudger.swift; sourceTree = "<group>"; };
 		A1000101 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
 		A1000103 /* RecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingView.swift; sourceTree = "<group>"; };
 		A1000105 /* CaptureDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDetailView.swift; sourceTree = "<group>"; };
@@ -87,6 +89,7 @@
 				A1000011 /* KeychainStore.swift */,
 				A1000013 /* DeviceEnrolment.swift */,
 				A1000015 /* CaptureCoordinator.swift */,
+				A1000017 /* NoteQueueNudger.swift */,
 			);
 			path = Sync;
 			sourceTree = "<group>";
@@ -181,6 +184,7 @@
 				A1000012 /* KeychainStore.swift in Sources */,
 				A1000014 /* DeviceEnrolment.swift in Sources */,
 				A1000016 /* CaptureCoordinator.swift in Sources */,
+				A1000018 /* NoteQueueNudger.swift in Sources */,
 				A1000102 /* LibraryView.swift in Sources */,
 				A1000104 /* RecordingView.swift in Sources */,
 				A1000106 /* CaptureDetailView.swift in Sources */,

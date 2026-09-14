@@ -50,6 +50,15 @@ final class CaptureCoordinator {
         // disk and the next drain sends it.
         try await queue?.enqueue(payload)
         _ = await queue?.drain()
+
+        // Then push the note queue. The server does start a job when the transcript lands, but its
+        // eager drain is best-effort and does nothing at all when the sync itself ate the sixty
+        // second budget — which a large transcript insert against a cold database easily does. So
+        // the phone is the primary driver, not a backstop.
+        //
+        // Not awaited, and deliberately outside the caller's error path: a lecture that synced
+        // fine must not report an error because a nudge did not land.
+        NoteQueueNudger.shared.nudge()
     }
 
     /// Read the AAC file back as 16 kHz mono Float32 — the format the model wants.

@@ -54,6 +54,27 @@ public struct DeviceRegistration: Codable, Equatable, Sendable {
     public let key: String
 }
 
+/// What one pass of the server's note queue accomplished.
+///
+/// `steps` counts claimed jobs the server actually advanced, `done` those it finished and
+/// `failed` those it gave up on. All three zero is **ambiguous**: the queue may be empty, or the
+/// server may have lost three claim races in a row and stopped asking. `NoteJobDriver` is what
+/// resolves that ambiguity; nothing should read a single zero report as "there is no work left".
+public struct JobRunReport: Codable, Equatable, Sendable {
+    public let steps: Int
+    public let done: Int
+    public let failed: Int
+
+    public init(steps: Int, done: Int, failed: Int) {
+        self.steps = steps
+        self.done = done
+        self.failed = failed
+    }
+
+    /// True when this pass moved nothing — see the ambiguity described above.
+    public var isIdle: Bool { steps == 0 && done == 0 && failed == 0 }
+}
+
 /// The seam the sync queue depends on, so the queue's tests need no network at all.
 public protocol CaptureSyncing: Sendable {
     func sync(_ payload: CapturePayload) async throws -> SyncOutcome
@@ -119,6 +140,41 @@ public struct MurmurAPIClient: CaptureSyncing {
         } catch {
             throw APIError.rejected("unreadable capture")
         }
+    }
+
+    /// Ask the server to work its note queue, once.
+    ///
+    /// Generation is server-side and takes minutes, so the phone does not wait for notes — it
+    /// drives the queue one invocation at a time and finds the result on a later refresh. The
+    /// server does as much as fits inside its function ceiling and returns what it managed, so a
+    /// single call is rarely enough to finish a lecture; `NoteJobDriver` is the thing that loops.
+    @discardableResult
+    public func runNoteJobs() async throws -> JobRunReport {
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/jobs/run")))
+        request.httpMethod = "POST"
+
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        do {
+            return try JSONDecoder().decode(JobRunReport.self, from: data)
+        } catch {
+            throw APIError.rejected("unreadable job report")
+        }
+    }
+
+    /// Queue a fresh set of notes for a capture, on the premium model. Existing versions are kept.
+    ///
+    /// Returns as soon as the job is queued — 202, not 200. The notes themselves arrive minutes
+    /// later, which is why nothing here returns a `NoteVersion`.
+    public func regenerateNotes(captureId: String) async throws {
+        var request = authorised(URLRequest(
+            url: baseURL.appendingPathComponent("api/captures/\(captureId)/notes")
+        ))
+        request.httpMethod = "POST"
+
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
     }
 
     private func authorised(_ request: URLRequest) -> URLRequest {

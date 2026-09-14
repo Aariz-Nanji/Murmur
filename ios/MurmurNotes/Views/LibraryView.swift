@@ -102,6 +102,15 @@ struct LibraryView: View {
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         do {
             captures = try await client.listCaptures()
+
+            // A capture still `generating` means the server has queued work it has not finished,
+            // and on Hobby the scheduled backstop only runs once a day — so pull-to-refresh is
+            // the moment to push the queue. Matched positively rather than by exclusion: the
+            // server owns this vocabulary, and a status this build has never heard of should not
+            // start a loop that spends money.
+            if captures.contains(where: { $0.status == "generating" }) {
+                NoteQueueNudger.shared.nudge()
+            }
         } catch {
             // Deliberately does not clear `captures`: a failed refresh should leave what is
             // already on screen rather than blanking a library the user was reading.
@@ -169,15 +178,36 @@ private struct CaptureRow: View {
                 if capture.hasNotes {
                     Text("·")
                     Label("Notes", systemImage: "sparkles").labelStyle(.titleAndIcon)
-                } else if capture.status == "generating" {
+                }
+                if let note = statusNote {
                     Text("·")
-                    Text("Notes pending")
+                    Text(note)
                 }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
+    }
+
+    /// What, if anything, to say about this capture's progress beyond the Notes badge.
+    ///
+    /// `status` is a plain string because the server owns the vocabulary, so the only branch that
+    /// really matters is the last one: a value this build has never seen is not an error and must
+    /// not render as one. It says nothing extra and the row stays perfectly usable.
+    private var statusNote: String? {
+        switch capture.status {
+        case "generating":
+            // With notes already present this is a regeneration, and saying so matters — the
+            // existing notes are not about to vanish, a second version is on its way.
+            return capture.hasNotes ? "New version coming" : "Notes pending"
+        case "transcribing": return "Transcribing"
+        case "syncing": return "Syncing"
+        case "transcript_only": return capture.hasNotes ? nil : "Transcript only"
+        case "failed": return "Did not finish"
+        case "ready": return nil
+        default: return nil
+        }
     }
 
     private var durationText: String {
