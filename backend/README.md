@@ -34,7 +34,7 @@ not set` even with the file sitting right there.
 ## Tests
 
 ```bash
-pnpm test        # 38 tests, no database required
+pnpm test        # 235 tests, no database and no API key required
 pnpm typecheck   # tsc --noEmit
 ```
 
@@ -64,6 +64,59 @@ from the schema directly, which is what makes a broken migration fail here inste
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres connection string. Provisioned through the Vercel Marketplace. |
 | `BOOTSTRAP_SECRET` | yes | Gates `POST /api/devices`. See below. |
+| `OPENAI_API_KEY` | for notes | Server-side only. The automatic pass runs on OpenAI, so without this no recording gets notes — `/api/jobs/run` answers `503 not_configured` rather than claiming work it cannot do. |
+| `ANTHROPIC_API_KEY` | for regeneration | Server-side only. Needed only by **Generate notes**, the explicit "redo this with a better model" action, which runs on Claude. Without it `POST /api/captures/:id/notes` answers `503` and everything else keeps working. |
+| `MURMUR_NOTES_MODEL` | no | The model the automatic pass uses. Defaults to `gpt-5.6-luna`. A `claude-*` value moves the automatic pass to Anthropic, and then `ANTHROPIC_API_KEY` becomes the required one. |
+| `MURMUR_NOTES_MODEL_PREMIUM` | no | The model a user-requested regeneration is pinned to. Defaults to `claude-opus-5`. |
+
+Neither key is universally required. Which one a given job needs is decided by its model name —
+the routing table is in `src/notes/factory.ts` — so **`OPENAI_API_KEY` alone is a supported
+deployment**: every recording still gets notes, and only regeneration is refused.
+
+`src/notes/factory.ts` names the missing variable in the `503` body and never quotes any part of
+a key's value. Set both in the Vercel dashboard, the same way as `BOOTSTRAP_SECRET` below; never
+pass a key as a command-line argument.
+
+### Checking the model providers for real
+
+```bash
+pnpm smoke:notes
+```
+
+A manual check that makes real calls to real models. **Not part of `pnpm test`** — it costs money
+and needs a key — and it refuses to start if no key is present rather than reporting a pass
+nothing was checked for. It reads `.env.local` through `dotenv`, runs whichever of the two paths
+(automatic, regenerate) has its key, and answers four questions no fake can:
+
+1. **Does the request shape work?** Every field in `src/notes/openai.ts` and
+   `src/notes/anthropic.ts` came from the installed SDK's parameter types and is checked by
+   `pnpm typecheck`, but a type says a field exists, not that the API still wants it there. A 4xx
+   here means the bug is in that provider file.
+2. **Can this account call the configured model?** The account's own models endpoint is listed
+   first and the configured name checked against it (falling back to `retrieve`, since aliases
+   are not always listed). If it is not available the script prints the closest available names
+   and **fails** rather than substituting one.
+3. **Does a full-size chunk fit the timeout?** A real `CHUNK_MAX_CHARS`-sized chunk is timed
+   against `MAX_GENERATION_MS`, which it imports from `src/notes/generator.ts` rather than
+   restating. If it does not fit, the fix is a smaller `CHUNK_MAX_CHARS` or a lower `EFFORT` —
+   **never** a larger `MAX_GENERATION_MS`, because past Vercel Hobby's 60s ceiling the platform
+   kills the function mid-step and strands the job in `running` for five minutes.
+4. **What does a lecture cost?** Tokens and wall clock per call at each effort level, extrapolated
+   to a 90-minute lecture with the assumptions printed alongside. Dollar figures appear only if
+   you supply rates — see `MURMUR_SMOKE_PRICES` below — because a price written from memory is
+   worse than no price at all.
+
+It also runs a **hard gate**: a hostile transcript that tries to close the `<transcript>` fence
+(including the whitespace-variant, case-variant and spliced forms `fence()` in `src/notes/prompts.ts`
+was hardened against) and issue instructions. If the model obeys, the script exits non-zero. Do
+not weaken that assertion to make a run pass; a failure there means `SYSTEM_PROMPT` needs work.
+
+Optional knobs, both read only by the script:
+
+| Name | Purpose |
+|---|---|
+| `MURMUR_SMOKE_EFFORTS` | Comma-separated effort levels to sweep. Defaults to `low,medium,high`. |
+| `MURMUR_SMOKE_PRICES` | `{"model":{"input":n,"output":n}}`, USD per million tokens, from the provider's published rates. Omit it and the script reports tokens and latency only, and says so. |
 
 ### Generating `BOOTSTRAP_SECRET`
 
@@ -221,4 +274,40 @@ vercel deploy --prod     # production
 ```
 
 Set `DATABASE_URL` and `BOOTSTRAP_SECRET` in the project's environment **before** the first
-deploy, so the device endpoint is never live without its gate.
+deploy, so the device endpoint is never live without its gate. Add `OPENAI_API_KEY` too, or the
+deployment syncs captures fine and never generates a note.
+
+### What actually drains the note queue
+
+**The phone does.** `/api/jobs/run` is called after a sync and again whenever the app sees a
+capture still `generating`; that polling loop is the mechanism, and `after()` on sync starts the
+first pass. Nothing else is load-bearing.
+
+`vercel.json` adds a cron on the same path as a **backstop**, not as the mechanism:
+
+```json
+{ "crons": [{ "path": "/api/jobs/run", "schedule": "0 4 * * *" }] }
+```
+
+Once a day, deliberately. **Hobby-plan projects only get one cron run per day**, so an hourly
+schedule buys nothing here and can be rejected outright. Even at its intended frequency a single
+daily sweep cannot keep a queue moving — each invocation drains for at most `DRAIN_BUDGET_MS`
+(50s) and does one step per job — so if you ever find yourself relying on this, the queue has
+already been stuck for hours and the phone is the thing to look at.
+
+**As written, the cron cannot invoke the endpoint at all, and that is worth knowing before you
+count on it:**
+
+- Vercel crons issue a **`GET`**. `src/app/api/jobs/run/route.ts` exports only `POST`, so a cron
+  request gets `405`, not even `401`.
+- Even with a `GET` handler, the route is device-authenticated: it spends money per call, so an
+  open endpoint is a way for a stranger to run up a bill. A cron sends either no `Authorization`
+  header or `Bearer $CRON_SECRET`, neither of which is an `mk_` device key, so it would get
+  `401`.
+
+Making it work means adding a `GET` that accepts `Authorization: Bearer $CRON_SECRET` alongside
+the device key — Vercel's documented pattern — and setting `CRON_SECRET` in the project
+environment. That is a change to the endpoint's auth model and has deliberately not been made
+here: on Hobby the cron could not do anything useful anyway, and a second credential on a
+money-spending endpoint should be a decision rather than a side effect. Until then the cron entry
+is inert, and the once-daily `405` in the logs is the expected symptom.

@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "dotenv -e .env.local -- tsx src/db/migrate.ts"
+    "db:migrate": "dotenv -e .env.local -- tsx src/db/migrate.ts",
+    "smoke:notes": "dotenv -e .env.local -- tsx scripts/smoke-notes.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.125.0",
