@@ -7,8 +7,8 @@ import {
 } from '@/notes/prompts'
 import { validateNoteSections, validateChunkSummary } from '@/notes/validate'
 import {
-  GenerationError, MAX_GENERATION_MS,
-  type GeneratedNote, type NoteGenerator,
+  GenerationError, MAX_GENERATION_MS, EFFORT_BY_CALL,
+  type GeneratedNote, type NoteGenerator, type GenerationEffort,
 } from '@/notes/generator'
 import type { Chunk } from '@/notes/chunking'
 import type { ChunkSummary } from '@/db/types'
@@ -29,15 +29,16 @@ import type { ChunkSummary } from '@/db/types'
 export const DEFAULT_MODEL = 'gpt-5.6-luna'
 
 /**
- * Reasoning effort, the counterpart to `EFFORT` in `anthropic.ts` and set to the same level for
- * the same reason: reasoning tokens bill as output, output dominates the cost of a 90-minute
- * lecture, and organising a transcript is not an intelligence-limited task.
+ * Reasoning effort is no longer a constant of this file, and used to be one in two files at once.
  *
- * `Shared.Reasoning.effort` accepts `none | minimal | low | medium | high | xhigh | max`
- * (`resources/shared.d.ts`); `medium` is its documented default, stated explicitly here so that
- * a change to the default cannot silently move the bill.
+ * There was an `EFFORT = 'medium'` here and a matching one in `anthropic.ts`, each applying to all
+ * three calls, kept in step by a comment asking the reader to keep them in step. Both are gone:
+ * the level is a property of the call, not of the provider, and it lives on the seam in
+ * `EFFORT_BY_CALL` (`notes/generator.ts`) with the measurement that set it. What stays here is the
+ * spelling — this API nests the dial at `reasoning.effort`, and `Shared.ReasoningEffort`
+ * (`resources/shared.d.ts`) admits `none | minimal | low | medium | high | xhigh | max`, two more
+ * levels than Anthropic offers and therefore two more than `GenerationEffort` will name.
  */
-export const EFFORT = 'medium'
 
 /**
  * Generous on purpose, exactly as on the Anthropic side. `max_output_tokens` is documented as
@@ -152,6 +153,7 @@ export class OpenAINoteGenerator implements NoteGenerator {
   ): Promise<{ summary: string; points: string[] }> {
     const { value } = await this.ask(
       buildChunkPrompt(chunk, vocabulary), CHUNK_SCHEMA_NAME, chunkSummarySchema(),
+      EFFORT_BY_CALL.summariseChunk,
     )
     const validated = validateChunkSummary(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
@@ -161,17 +163,29 @@ export class OpenAINoteGenerator implements NoteGenerator {
   async synthesise(
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
   ): Promise<GeneratedNote> {
-    return this.notes(type, buildSynthesisPrompt(type, summaries, vocabulary))
+    return this.notes(
+      type, buildSynthesisPrompt(type, summaries, vocabulary), EFFORT_BY_CALL.synthesise,
+    )
   }
 
   async singlePass(
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
   ): Promise<GeneratedNote> {
-    return this.notes(type, buildSinglePassPrompt(type, chunk, vocabulary))
+    return this.notes(
+      type, buildSinglePassPrompt(type, chunk, vocabulary), EFFORT_BY_CALL.singlePass,
+    )
   }
 
-  private async notes(type: NoteCaptureType, prompt: string): Promise<GeneratedNote> {
-    const { value, model } = await this.ask(prompt, NOTE_SCHEMA_NAME, noteSchemaFor(type))
+  /**
+   * `effort` is passed down rather than looked up here, because `notes` serves two different
+   * calls — `synthesise` and `singlePass` — which no longer run at the same level.
+   */
+  private async notes(
+    type: NoteCaptureType, prompt: string, effort: GenerationEffort,
+  ): Promise<GeneratedNote> {
+    const { value, model } = await this.ask(
+      prompt, NOTE_SCHEMA_NAME, noteSchemaFor(type), effort,
+    )
     const validated = validateNoteSections(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
     return { sections: validated.value, ...(model ? { model } : {}) }
@@ -179,6 +193,7 @@ export class OpenAINoteGenerator implements NoteGenerator {
 
   private async ask(
     prompt: string, schemaName: string, schema: Record<string, unknown>,
+    effort: GenerationEffort,
   ): Promise<{ value: unknown; model?: string }> {
     // Annotated with the SDK's own parameter type rather than built inline, which is the point
     // of the exercise: `ResponseCreator.create` takes `Record<string, unknown>` so a stub can be
@@ -194,7 +209,9 @@ export class OpenAINoteGenerator implements NoteGenerator {
       instructions: SYSTEM_PROMPT,
       input: prompt,
       max_output_tokens: MAX_OUTPUT_TOKENS,
-      reasoning: { effort: EFFORT },
+      // The dial, spelled this API's way. The assignment is also the compile-time check that every
+      // level `GenerationEffort` admits is one `Shared.ReasoningEffort` accepts.
+      reasoning: { effort },
       // Structured output. `strict: true` is what makes the schema binding rather than advisory,
       // and it is exactly the mode `prompts.ts` already builds for: every object carries
       // `additionalProperties: false` and lists every declared property in `required`, which is

@@ -5,11 +5,14 @@ import type { TranscriptSegment } from '@/db/types'
  *
  * This number is a measurement, not a preference. It was 15,000 until `pnpm smoke:notes` timed
  * real calls against it for the first time. Every figure below is wall clock from that script
- * against `claude-sonnet-5` at `effort: 'medium'` — the model and effort level the automatic pass
- * actually runs on — on a chunk packed to the budget the chunker would produce. Runs on
+ * against `claude-sonnet-5` at `effort: 'medium'` — the model the automatic pass runs on, at what
+ * is now `DEFAULT_EFFORT` (`notes/generator.ts`) — on a chunk packed to the budget the chunker
+ * would produce. The `synthesise` column is the exception and is labelled where it appears: that
+ * call has since been dropped to `SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET`, precisely because of what this
+ * table measured. Runs on
  * 2026-09-14 (15,000 and 6,000, one run each) and 2026-09-14 plus 2026-09-16 (5,000, two runs):
  *
- *   budget   actual   summariseChunk   singlePass     synthesise (over N chunk summaries)
+ *   budget   actual   summariseChunk   singlePass     synthesise at 'medium' (over N summaries)
  *   15,000   14,895   36.0s, 37.4s, 46.8s and 55.6s across four calls — all over budget
  *    6,000    5,998   8.7s             27.4s          38.3s  (12)
  *    5,000    4,989   8.0s, 10.8s      25.7s, 26.2s   40.8s, 42.8s  (14)
@@ -35,10 +38,14 @@ import type { TranscriptSegment } from '@/db/types'
  * worst 10.8s (69% headroom) and `singlePass` worst 26.2s (25% headroom). `synthesise` is not, and
  * shrinking the chunk cannot make it so — its input is the chunk summaries, so fewer characters
  * per chunk means *more* summaries to fold together, and it got worse as the chunk got smaller
- * (38.3s at 6,000, 42.8s at 5,000). It is over `MAX_GENERATION_MS` at every size tried. That is a
- * live problem with a different fix — a lower `EFFORT`, a shorter note schema, a hierarchical
- * synthesis, or a larger platform ceiling — and it is recorded, not solved, here. See
- * `.superpowers/sdd/2026-09-12-notes-pipeline/retune-report.md`.
+ * (38.3s at 6,000, 42.8s at 5,000). It is over `MAX_GENERATION_MS` at every size tried, and a
+ * different lever was applied rather than this one: the effort level is now per call, and
+ * `synthesise` alone runs at `low`. That helped — 42.8s to 39.2s on sonnet, 48.6s to 42.8s on opus
+ * — **without closing the gap**, so the call is still over budget and this constant is still not
+ * the reason. See `SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET` in `notes/generator.ts`, which carries
+ * that measurement and what is left to try, and the reports in
+ * `.superpowers/sdd/2026-09-12-notes-pipeline/` (`retune-report.md`,
+ * `synthesis-effort-report.md`).
  *
  * Smaller chunks are not free on the phone either. A 90-minute lecture (~17,000 tokens) is 14
  * chunks, so 14 `summariseChunk` calls plus one `synthesise` — 15 model calls, and since the

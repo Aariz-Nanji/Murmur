@@ -96,15 +96,19 @@ nothing was checked for. It reads `.env.local` through `dotenv`, runs whichever 
    first and the configured name checked against it (falling back to `retrieve`, since aliases
    are not always listed). If it is not available the script prints the closest available names
    and **fails** rather than substituting one.
-3. **Does a full-size chunk fit the timeout?** A real `CHUNK_MAX_CHARS`-sized chunk is timed
-   against `MAX_GENERATION_MS`, which it imports from `src/notes/generator.ts` rather than
-   restating. If it does not fit, the fix is a smaller `CHUNK_MAX_CHARS` or a lower `EFFORT` —
-   **never** a larger `MAX_GENERATION_MS`, because past Vercel Hobby's 60s ceiling the platform
-   kills the function mid-step and strands the job in `running` for five minutes.
-4. **What does a lecture cost?** Tokens and wall clock per call at each effort level, extrapolated
-   to a 90-minute lecture with the assumptions printed alongside. Dollar figures appear only if
-   you supply rates — see `MURMUR_SMOKE_PRICES` below — because a price written from memory is
-   worse than no price at all.
+3. **Does each call fit the timeout?** All three are timed — `summariseChunk` and `singlePass` on
+   a real `CHUNK_MAX_CHARS`-sized chunk, `synthesise` over a lecture's worth of chunk summaries —
+   against `MAX_GENERATION_MS`, which the script imports from `src/notes/generator.ts` rather than
+   restating. If a call does not fit, the fix is a lower effort **for that call**, in
+   `EFFORT_BY_CALL` (`src/notes/generator.ts`); a smaller `CHUNK_MAX_CHARS` is a lever only for the
+   two calls a chunk is the input to, and measurably makes `synthesise` *worse*, since that call
+   folds chunk summaries and a smaller chunk yields more of them. It is **never** a larger
+   `MAX_GENERATION_MS`, because past Vercel Hobby's 60s ceiling the platform kills the function
+   mid-step and strands the job in `running` for five minutes.
+4. **What does a lecture cost?** Tokens and wall clock per call, extrapolated to a 90-minute
+   lecture with the assumptions printed alongside. Dollar figures appear only if you supply rates
+   — see `MURMUR_SMOKE_PRICES` below — because a price written from memory is worse than no price
+   at all.
 
 It also runs a **hard gate**: a hostile transcript that tries to close the `<transcript>` fence
 (including the whitespace-variant, case-variant and spliced forms `fence()` in `src/notes/prompts.ts`
@@ -115,7 +119,7 @@ Optional knobs, both read only by the script:
 
 | Name | Purpose |
 |---|---|
-| `MURMUR_SMOKE_EFFORTS` | Comma-separated effort levels to sweep. Defaults to `low,medium,high`. |
+| `MURMUR_SMOKE_EFFORTS` | Comma-separated effort levels to sweep, on the `singlePass` call only. Defaults to `low,medium,high`. It does not change the levels the other calls run at — those come from `EFFORT_BY_CALL` in `src/notes/generator.ts`, where the effort level is a property of which call is being made rather than of the provider. |
 | `MURMUR_SMOKE_PRICES` | `{"model":{"input":n,"output":n}}`, USD per million tokens, from the provider's published rates. Omit it and the script reports tokens and latency only, and says so. |
 
 ### Generating `BOOTSTRAP_SECRET`

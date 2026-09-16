@@ -2,9 +2,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices, captures, transcripts, notes } from '@/db/schema'
-import { OpenAINoteGenerator, DEFAULT_MODEL, EFFORT } from '@/notes/openai'
+import { OpenAINoteGenerator, DEFAULT_MODEL } from '@/notes/openai'
 import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
-import { GenerationError } from '@/notes/generator'
+import {
+  GenerationError, DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET,
+} from '@/notes/generator'
 import { enqueueNoteJob, claimNextJob, advanceJob } from '@/notes/job'
 import type { Database } from '@/db/client'
 import type { NoteSections } from '@/db/types'
@@ -17,6 +19,11 @@ function sentFormat(body: Record<string, unknown>) {
   return text.format as {
     type?: string; name?: string; strict?: boolean; schema?: Record<string, unknown>
   }
+}
+
+/** The effort level the generator actually sent, read from where this provider nests it. */
+function sentEffort(body: Record<string, unknown>) {
+  return (body.reasoning as Record<string, unknown>).effort
 }
 
 /** A stub standing in for `client.responses`. Records the request body it was given. */
@@ -80,9 +87,9 @@ describe('OpenAINoteGenerator', () => {
     // `name` is required by the API and constrained to [A-Za-z0-9_-]{1,64}.
     expect(format.name).toMatch(/^[A-Za-z0-9_-]{1,64}$/)
 
-    const reasoning = body.reasoning as Record<string, unknown>
-    expect(reasoning.effort).toBe(EFFORT)
-    expect(EFFORT).toBe('medium')
+    // Effort nests inside `reasoning`. Which level belongs to which call is asserted on its own,
+    // below.
+    expect(sentEffort(body)).toBe(DEFAULT_EFFORT)
 
     // Single-turn, and the input is a recording of a real person speaking. `store` defaults to
     // true when omitted, so leaving it out is a decision to keep a server-side copy.
@@ -145,6 +152,30 @@ describe('OpenAINoteGenerator', () => {
     expect(sentFormat(bodies[1]).schema).toEqual(noteSchemaFor('lecture'))
     // Distinct names too, or the two calls are indistinguishable in OpenAI's own logs.
     expect(sentFormat(bodies[0]).name).not.toBe(sentFormat(bodies[1]).name)
+  })
+
+  it('gives each call the effort level that call was measured to need', async () => {
+    // The mirror of the assertion in `anthropicGenerator.test.ts`, and it has to exist twice:
+    // `EFFORT_BY_CALL` (`notes/generator.ts`) is the seam's table, but a table nothing reads is a
+    // suggestion. The measurement that set it was taken on the Anthropic models — this asserts
+    // that the *other* provider honours the same per-call split rather than quietly keeping one
+    // level for everything, which is the state both providers were in before it.
+    const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const generator = new OpenAINoteGenerator({ client })
+
+    await generator.summariseChunk(chunk, [])
+    await generator.synthesise('lecture', [], [])
+    await generator.singlePass('lecture', chunk, [])
+
+    expect(bodies.map(sentEffort)).toEqual([
+      DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET, DEFAULT_EFFORT,
+    ])
+
+    // Pinned to literals on purpose. The assertion above is satisfied by *any* two values,
+    // including two equal ones — so on its own it would stay green if the levels were swapped, or
+    // collapsed back to a single level everywhere. These two lines are what make that fail.
+    expect(DEFAULT_EFFORT).toBe('medium')
+    expect(SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET).toBe('low')
   })
 
   it('never sends parameters that would fight the job machine or the schema', async () => {

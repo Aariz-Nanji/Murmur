@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import {
-  AnthropicNoteGenerator, DEFAULT_MODEL, PREMIUM_MODEL, EFFORT,
-} from '@/notes/anthropic'
+import { AnthropicNoteGenerator, DEFAULT_MODEL, PREMIUM_MODEL } from '@/notes/anthropic'
 import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
-import { GenerationError } from '@/notes/generator'
+import {
+  GenerationError, DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET,
+} from '@/notes/generator'
 
 const chunk = { index: 0, startMs: 0, endMs: 1000, text: '[0] Cells make energy.' }
 
@@ -11,6 +11,11 @@ const chunk = { index: 0, startMs: 0, endMs: 1000, text: '[0] Cells make energy.
 function sentFormat(body: Record<string, unknown>) {
   const outputConfig = body.output_config as Record<string, unknown>
   return outputConfig.format as { type?: string; schema?: Record<string, unknown> }
+}
+
+/** The effort level the generator actually sent, read from where this provider nests it. */
+function sentEffort(body: Record<string, unknown>) {
+  return (body.output_config as Record<string, unknown>).effort
 }
 
 /** A stub standing in for `client.beta.messages`. Records the request body it was given. */
@@ -61,9 +66,9 @@ describe('AnthropicNoteGenerator', () => {
     expect(format.schema).toEqual(noteSchemaFor('lecture'))
 
     const outputConfig = body.output_config as Record<string, unknown>
-    // Effort nests inside output_config; at the top level it is silently ignored.
-    expect(outputConfig.effort).toBe(EFFORT)
-    expect(EFFORT).toBe('medium')
+    // Effort nests inside output_config; at the top level it is silently ignored. Which level
+    // belongs to which call is asserted on its own, below.
+    expect(outputConfig.effort).toBe(DEFAULT_EFFORT)
 
     expect(body.betas).toContain('server-side-fallback-2026-07-01')
     expect(body.fallbacks).toBe('default')
@@ -92,6 +97,31 @@ describe('AnthropicNoteGenerator', () => {
     // synthesis pass is producing the note.
     expect(sentFormat(bodies[0]).schema).toEqual(chunkSummarySchema())
     expect(sentFormat(bodies[1]).schema).toEqual(noteSchemaFor('lecture'))
+  })
+
+  it('gives each call the effort level that call was measured to need', async () => {
+    // The finding this encodes: at `medium`, `synthesise` measured 40.8s and 42.8s on
+    // `claude-sonnet-5` and 48.6s on `claude-opus-5` against a 35s `MAX_GENERATION_MS`, while
+    // `summariseChunk` (10.8s) and `singlePass` (26.2s) were comfortably inside it. So the level
+    // belongs to the call, and a single provider-wide constant — which is what this replaced —
+    // cannot express it. `EFFORT_BY_CALL` in `notes/generator.ts` holds the table and the
+    // provenance; this asserts that this provider actually honours it, per call.
+    const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const generator = new AnthropicNoteGenerator({ client })
+
+    await generator.summariseChunk(chunk, [])
+    await generator.synthesise('lecture', [], [])
+    await generator.singlePass('lecture', chunk, [])
+
+    expect(bodies.map(sentEffort)).toEqual([
+      DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET, DEFAULT_EFFORT,
+    ])
+
+    // Pinned to literals on purpose. The assertion above is satisfied by *any* two values,
+    // including two equal ones — so on its own it would stay green if the levels were swapped, or
+    // collapsed back to a single level everywhere. These two lines are what make that fail.
+    expect(DEFAULT_EFFORT).toBe('medium')
+    expect(SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET).toBe('low')
   })
 
   it('never sends parameters these models reject', async () => {

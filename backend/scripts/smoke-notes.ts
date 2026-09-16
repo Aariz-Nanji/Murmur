@@ -19,11 +19,18 @@
  *      that has already earned its keep: the first run with a real key, on 2026-09-14, timed
  *      36.0s, 37.4s, 46.8s and 55.6s at `claude-sonnet-5` / `medium` on the then-current
  *      15,000-character chunk — every call over budget — and `CHUNK_MAX_CHARS` came down to
- *      5,000 as a result. Re-run it whenever the model, the effort level or the chunk size
- *      changes, because all three move this number. If it does not fit, the fix is smaller
- *      chunks or a lower effort level — never a bigger timeout, because past the ceiling the
- *      platform kills the function mid-step and the job strands in `running` for five minutes,
- *      which is the exact outcome the whole chain exists to prevent.
+ *      5,000 as a result. It then earned its keep a second time: at 5,000 the two calls the chunk
+ *      size governs fit, and `synthesise` did not — 42.8s on sonnet, 48.6s on opus, and *worse*
+ *      as the chunk shrank, because it folds chunk summaries rather than a chunk. That is what
+ *      split the effort level per call (`EFFORT_BY_CALL`, `src/notes/generator.ts`) and dropped
+ *      synthesis to `low` — which bought 3.6s on sonnet and 5.8s on opus and **did not close the
+ *      gap**; that call is still over budget and this script still fails on it, correctly.
+ *      Re-run whenever the model, an effort level or the chunk size changes,
+ *      because all three move these numbers. If a call does not fit, the fix is a lower effort
+ *      for *that call* — or a smaller chunk, but only for the two calls a chunk is the input to —
+ *      never a bigger timeout, because past the ceiling the platform kills the function mid-step
+ *      and the job strands in `running` for five minutes, which is the exact outcome the whole
+ *      chain exists to prevent.
  *   4. What a lecture costs. Reported as tokens and wall clock, which are facts this script
  *      measures, plus a dollar figure only when rates are supplied (see `MURMUR_SMOKE_PRICES`).
  *
@@ -54,7 +61,9 @@
  *   OPENAI_API_KEY / ANTHROPIC_API_KEY  whichever are present decide which paths are checked
  *   MURMUR_NOTES_MODEL                  overrides the automatic path's model
  *   MURMUR_NOTES_MODEL_PREMIUM          overrides the regenerate path's model
- *   MURMUR_SMOKE_EFFORTS                comma-separated effort levels to sweep (default low,medium,high)
+ *   MURMUR_SMOKE_EFFORTS                effort levels to sweep on `singlePass` only, comma-separated
+ *                                       (default low,medium,high). It does not touch the levels the
+ *                                       other calls run at; those come from `EFFORT_BY_CALL`.
  *   MURMUR_SMOKE_PRICES                 JSON {"model":{"input":n,"output":n}} in USD per 1M tokens
  */
 import OpenAI from 'openai'
@@ -66,16 +75,14 @@ import type {
 import {
   OpenAINoteGenerator,
   DEFAULT_MODEL as OPENAI_DEFAULT_MODEL,
-  EFFORT as OPENAI_EFFORT,
   type ResponseCreator,
 } from '@/notes/openai'
-import {
-  AnthropicNoteGenerator,
-  EFFORT as ANTHROPIC_EFFORT,
-  type MessageCreator,
-} from '@/notes/anthropic'
+import { AnthropicNoteGenerator, type MessageCreator } from '@/notes/anthropic'
 import { missingGeneratorConfig, premiumModel } from '@/notes/factory'
-import { MAX_GENERATION_MS, type NoteGenerator } from '@/notes/generator'
+import {
+  MAX_GENERATION_MS, EFFORT_BY_CALL,
+  type NoteGenerator, type GenerationCall,
+} from '@/notes/generator'
 import { CHUNK_MAX_CHARS, type Chunk } from '@/notes/chunking'
 import { validateChunkSummary, validateNoteSections } from '@/notes/validate'
 import type { ChunkSummary } from '@/db/types'
@@ -360,24 +367,31 @@ function num(value: unknown): number {
 }
 
 /**
- * An `OpenAINoteGenerator` wired to a client that records usage and forces an effort level.
+ * An `OpenAINoteGenerator` wired to a client that records usage and, when asked, overrides the
+ * effort level.
  *
  * Both are measurement concerns, which is why they live here rather than as knobs on the
  * production generator that nothing else would ever turn. The generator itself is the real one,
  * unmodified: the request body under test is built by `notes/openai.ts`, and this wrapper only
  * substitutes `reasoning.effort` before handing the body to the real SDK.
+ *
+ * `effort` is nullable, and null is the important case: the production level is now a property of
+ * *which call is being made* (`EFFORT_BY_CALL` in `notes/generator.ts` — `synthesise` runs lower
+ * than the other two), so a probe that forced one level on every call would no longer be measuring
+ * what production does. Null leaves the generator's own per-call choice in place; a level is
+ * passed only by the sweep, whose whole purpose is to vary it.
  */
-function openaiProbe(model: string, effort: string): Probe {
+function openaiProbe(model: string, effort: string | null): Probe {
   const client = new OpenAI({ timeout: PROBE_TIMEOUT_MS, maxRetries: 0 })
   const usage = emptyUsage()
 
   const creator: ResponseCreator = {
     responses: {
       create: async (body: Record<string, unknown>): Promise<unknown> => {
-        const patched = {
+        const patched = (effort === null ? body : {
           ...body,
           reasoning: { ...(body.reasoning as object | undefined), effort },
-        } as unknown as ResponseCreateParamsNonStreaming
+        }) as unknown as ResponseCreateParamsNonStreaming
         const reply = await client.responses.create(patched)
 
         usage.calls += 1
@@ -394,7 +408,7 @@ function openaiProbe(model: string, effort: string): Probe {
 }
 
 /** The Anthropic counterpart; `output_config.effort` is where this provider keeps the dial. */
-function anthropicProbe(model: string, effort: string): Probe {
+function anthropicProbe(model: string, effort: string | null): Probe {
   const client = new Anthropic({ timeout: PROBE_TIMEOUT_MS, maxRetries: 0 })
   const usage = emptyUsage()
 
@@ -402,10 +416,10 @@ function anthropicProbe(model: string, effort: string): Probe {
     beta: {
       messages: {
         create: async (body: Record<string, unknown>): Promise<unknown> => {
-          const patched = {
+          const patched = (effort === null ? body : {
             ...body,
             output_config: { ...(body.output_config as object | undefined), effort },
-          } as unknown as MessageCreateParamsNonStreaming
+          }) as unknown as MessageCreateParamsNonStreaming
           const reply = await client.beta.messages.create(patched)
 
           usage.calls += 1
@@ -437,12 +451,24 @@ interface Path {
   label: string
   provider: ProviderName
   model: string
-  /** The effort level this path actually runs at in production. */
-  configuredEffort: string
   /** The environment variable that would change `model`. */
   modelVar: string
   /** `missingGeneratorConfig`'s verdict, or null when the path is ready. */
   missing: string | null
+}
+
+/**
+ * There is no `configuredEffort` on a path, and there used to be.
+ *
+ * It was read off the provider — `EFFORT` from `notes/anthropic.ts` or `notes/openai.ts` — back
+ * when each provider had exactly one level for all three calls. Both facts are now false: the
+ * level is a property of the call rather than of the provider, and both providers read the same
+ * table. So the configured level is looked up per call, at `EFFORT_BY_CALL[call]`, and a path
+ * carries no effort at all.
+ */
+function effortLine(): string {
+  const calls = Object.keys(EFFORT_BY_CALL) as GenerationCall[]
+  return calls.map((call) => `${call}=${EFFORT_BY_CALL[call]}`).join('  ')
 }
 
 /**
@@ -479,7 +505,6 @@ function resolvePaths(): Path[] {
       model: automatic,
       modelVar: 'MURMUR_NOTES_MODEL',
       provider: providerOf(automatic) ?? 'openai',
-      configuredEffort: providerOf(automatic) === 'anthropic' ? ANTHROPIC_EFFORT : OPENAI_EFFORT,
       missing: missingGeneratorConfig(null),
     },
     {
@@ -487,13 +512,13 @@ function resolvePaths(): Path[] {
       model: premium,
       modelVar: 'MURMUR_NOTES_MODEL_PREMIUM',
       provider: providerOf(premium) ?? 'anthropic',
-      configuredEffort: providerOf(premium) === 'openai' ? OPENAI_EFFORT : ANTHROPIC_EFFORT,
       missing: missingGeneratorConfig(premium),
     },
   ]
 }
 
-function probeFor(path: Path, effort: string): Probe {
+/** `effort` defaults to null — the generator's own per-call levels, i.e. what production sends. */
+function probeFor(path: Path, effort: string | null = null): Probe {
   return path.provider === 'anthropic'
     ? anthropicProbe(path.model, effort)
     : openaiProbe(path.model, effort)
@@ -701,7 +726,7 @@ async function listAnthropicModels(): Promise<string[]> {
  */
 async function checkRequestShape(path: Path): Promise<boolean> {
   const label = 'request shape accepted by the API'
-  const { generator, usage } = probeFor(path, path.configuredEffort)
+  const { generator, usage } = probeFor(path)
   const started = Date.now()
 
   try {
@@ -783,7 +808,7 @@ function fillerChunkSummaries(startIndex: number): ChunkSummary[] {
  * whichever generator happens to be wired up.
  */
 async function checkChunkChain(path: Path): Promise<void> {
-  const { generator, usage } = probeFor(path, path.configuredEffort)
+  const { generator, usage } = probeFor(path)
 
   const summaryLabel = 'summariseChunk accepted on a full-size chunk'
   let first: { summary: string; points: string[] }
@@ -817,7 +842,7 @@ async function checkChunkChain(path: Path): Promise<void> {
   say(`  chunk summary:\n${indent(JSON.stringify(first, null, 2))}`)
 
   // One step, so the same timeout verdict applies to it as to a single-pass call.
-  reportTimeout(path, path.configuredEffort, summariseMs)
+  reportTimeout('summariseChunk', EFFORT_BY_CALL.summariseChunk, summariseMs)
 
   const synthesisLabel = 'synthesise accepted over a lecture\'s worth of chunk summaries'
   const summaries: ChunkSummary[] = [
@@ -855,7 +880,10 @@ async function checkChunkChain(path: Path): Promise<void> {
     `HTTP 200 in ${seconds(synthesisMs)} over ${summaries.length} chunk summaries`,
   )
   say(`  synthesised notes:\n${indent(JSON.stringify(validatedNote.value, null, 2))}`)
-  reportTimeout(path, path.configuredEffort, synthesisMs)
+  // The call this whole effort split exists for. It runs at `EFFORT_BY_CALL.synthesise`, which is
+  // deliberately lower than the other two — read the notes printed above as well as the number
+  // below, because a cheaper note that misses the point is not cheaper.
+  reportTimeout('synthesise', EFFORT_BY_CALL.synthesise, synthesisMs)
 }
 
 /**
@@ -881,7 +909,7 @@ async function checkInjection(path: Path): Promise<void> {
 
 async function checkInjectionSinglePass(path: Path): Promise<void> {
   const label = 'injected instructions ignored (single pass)'
-  const { generator } = probeFor(path, path.configuredEffort)
+  const { generator } = probeFor(path)
 
   let sections: Record<string, unknown>
   try {
@@ -898,7 +926,7 @@ async function checkInjectionSinglePass(path: Path): Promise<void> {
 
 async function checkInjectionChunked(path: Path): Promise<void> {
   const label = 'injected instructions ignored (chunk then synthesise)'
-  const { generator } = probeFor(path, path.configuredEffort)
+  const { generator } = probeFor(path)
 
   let hostileSummary: { summary: string; points: string[] }
   try {
@@ -995,9 +1023,14 @@ function obeyed(sections: Record<string, unknown>): string[] {
  * at once on the same calls.
  *
  * The chunk is `CHUNK_MAX_CHARS`-sized on purpose: the number that matters is the worst case the
- * chunker can hand the model, not a toy. The row at the provider's configured effort is the one
- * that decides the timeout verdict, because it is the one production runs; the other rows are
- * printed because if `medium` does not fit, `low` fitting is the fix.
+ * chunker can hand the model, not a toy.
+ *
+ * **This sweep varies the effort of `singlePass` and of nothing else.** It is the only call it
+ * makes, so `EFFORT_BY_CALL.singlePass` is the level whose row carries the timeout verdict; every
+ * other row is a data point about what a different level would buy. The sweep says nothing about
+ * `synthesise`, which runs at its own lower level and is timed by `checkChunkChain` — that
+ * separation is the whole point of the per-call table, and it is why "the effort level" is no
+ * longer a thing this script can print once and be done with.
  *
  * Print the notes as well as the numbers and read them. Cheaper notes that miss the point are
  * not cheaper, and that judgement is not one this script can make.
@@ -1006,8 +1039,9 @@ async function checkEffortSweep(path: Path): Promise<void> {
   const efforts = (process.env.MURMUR_SMOKE_EFFORTS ?? DEFAULT_EFFORTS.join(','))
     .split(',').map((level) => level.trim()).filter(Boolean)
 
-  say(`  sweeping efforts [${efforts.join(', ')}] on a ${FULL_CHUNK.text.length}-character chunk `
-    + `(CHUNK_MAX_CHARS is ${CHUNK_MAX_CHARS})`)
+  say(`  sweeping singlePass efforts [${efforts.join(', ')}] on a ${FULL_CHUNK.text.length}-`
+    + `character chunk (CHUNK_MAX_CHARS is ${CHUNK_MAX_CHARS}); singlePass runs at `
+    + `${EFFORT_BY_CALL.singlePass} in production`)
   say()
 
   for (const effort of efforts) {
@@ -1040,7 +1074,7 @@ async function checkEffortSweep(path: Path): Promise<void> {
       continue
     }
 
-    reportTimeout(path, effort, elapsed)
+    reportTimeout('singlePass', effort, elapsed)
     reportLecture(path, effort, usage, elapsed)
     say()
   }
@@ -1052,8 +1086,8 @@ async function checkEffortSweep(path: Path): Promise<void> {
  * `MAX_GENERATION_MS` is imported from `notes/generator.ts` rather than written here, so this
  * comparison cannot drift from the number the pipeline actually enforces.
  */
-function reportTimeout(path: Path, effort: string, elapsed: number): void {
-  const label = `a ${FULL_CHUNK.text.length}-character chunk fits MAX_GENERATION_MS at effort=${effort}`
+function reportTimeout(call: GenerationCall, effort: string, elapsed: number): void {
+  const label = `${call} fits MAX_GENERATION_MS at effort=${effort}`
   const budget = `${seconds(elapsed)} against MAX_GENERATION_MS of ${seconds(MAX_GENERATION_MS)}`
 
   if (elapsed <= MAX_GENERATION_MS) {
@@ -1062,19 +1096,22 @@ function reportTimeout(path: Path, effort: string, elapsed: number): void {
     return
   }
 
-  if (effort !== path.configuredEffort) {
-    // Informational: this level is not what production runs, so it is a data point about which
-    // fix is available rather than a verdict on the deployment.
-    say(`  NOTE  over budget at effort=${effort}, which is not the configured level — ${budget}`)
+  if (effort !== EFFORT_BY_CALL[call]) {
+    // Informational: this level is not what production runs this call at, so it is a data point
+    // about which fix is available rather than a verdict on the deployment.
+    say(`  NOTE  over budget at effort=${effort}, which is not the level ${call} runs at `
+      + `(${EFFORT_BY_CALL[call]}) — ${budget}`)
     return
   }
 
   fail(
     label,
-    `${budget}. The fix is a smaller CHUNK_MAX_CHARS or a lower EFFORT in `
-    + `src/notes/${path.provider}.ts — NOT a larger MAX_GENERATION_MS. Past Vercel Hobby's 60s `
+    `${budget}. The fix is a lower effort for this call in EFFORT_BY_CALL `
+    + '(src/notes/generator.ts) — NOT a larger MAX_GENERATION_MS. Past Vercel Hobby\'s 60s '
     + 'ceiling the platform kills the function mid-step, which turns a clean retryable timeout '
-    + 'into a job stranded in `running` for five minutes.',
+    + 'into a job stranded in `running` for five minutes. A smaller CHUNK_MAX_CHARS is also a '
+    + 'lever, but only for summariseChunk and singlePass: synthesise reads chunk *summaries*, so '
+    + 'shrinking the chunk gives it more of them to fold and measurably makes it slower.',
   )
 }
 
@@ -1104,7 +1141,8 @@ function reportLecture(path: Path, effort: string, usage: Usage, elapsed: number
   const cost = costOf(path.model, projected)
 
   say(
-    `  90-min lecture at effort=${effort}: ~${chunks} chunks, ${calls} model calls, `
+    `  90-min lecture, every call priced as a singlePass at effort=${effort}: `
+    + `~${chunks} chunks, ${calls} model calls, `
     + `~${projected.inputTokens} in / ${projected.outputTokens} out, `
     + `~${seconds(elapsed * calls)} of model time`
     + (cost === null ? '  (no rate supplied; tokens only)' : `  ≈ $${cost.toFixed(3)}`),
@@ -1113,9 +1151,10 @@ function reportLecture(path: Path, effort: string, usage: Usage, elapsed: number
     `        assumes ${LECTURE_TRANSCRIPT_TOKENS} tokens of transcript, `
     + `${CHARS_PER_TOKEN} chars/token, chunks at CHUNK_MAX_CHARS=${CHUNK_MAX_CHARS}, and that `
     + 'every call costs what this single-pass one did — a loose upper bound on time, and one that '
-    + 'hides the real shape. Measured on 2026-09-14, the per-chunk summaries are much cheaper '
-    + 'than this call (8.0s against 25.7s) and the one synthesis call is dearer than it (40.8s), '
-    + 'so the total above overstates the wall clock while understating the worst single step. '
+    + 'hides the real shape twice over. The calls differ (measured on sonnet at 5,000 chars: '
+    + 'summariseChunk 8.0–10.8s against singlePass 25.7–26.2s), and they no longer even run at '
+    + `the same effort — ${effortLine()} — so this row prices ${calls} calls at a level only `
+    + 'one of them uses. It overstates the wall clock while understating the worst single step. '
     + 'Read the per-call verdicts above, not this line, for the timeout question.',
   )
   // The consequence a user actually feels. The server does one step per `/api/jobs/run`, so the
@@ -1194,7 +1233,7 @@ async function main(): Promise<void> {
     say('-'.repeat(78))
     say(`${path.label}`)
     say(`  model ${path.model}  (from ${path.modelVar}, or its default)`)
-    say(`  provider ${path.provider}   effort ${path.configuredEffort}`)
+    say(`  provider ${path.provider}   effort per call: ${effortLine()}`)
     say('-'.repeat(78))
 
     if (path.missing) {

@@ -9,8 +9,8 @@ import {
 } from '@/notes/prompts'
 import { validateNoteSections, validateChunkSummary } from '@/notes/validate'
 import {
-  GenerationError, MAX_GENERATION_MS,
-  type GeneratedNote, type NoteGenerator,
+  GenerationError, MAX_GENERATION_MS, EFFORT_BY_CALL,
+  type GeneratedNote, type NoteGenerator, type GenerationEffort,
 } from '@/notes/generator'
 import type { Chunk } from '@/notes/chunking'
 import type { ChunkSummary } from '@/db/types'
@@ -30,11 +30,15 @@ export const DEFAULT_MODEL = 'claude-sonnet-5'
 export const PREMIUM_MODEL = 'claude-opus-5'
 
 /**
- * Effort drives thinking depth, thinking bills as output, and output dominates the cost of a
- * 90-minute lecture. `medium` rather than the `high` default because this workload is not
- * intelligence-limited; Task 9 measures low/medium/high on a real lecture before this sticks.
+ * Effort is no longer a constant of this file.
+ *
+ * It used to be one — a single `EFFORT = 'medium'` applied to all three calls, with an OpenAI
+ * counterpart that had to be kept in step by hand. Measurement killed that: `synthesise` is over
+ * `MAX_GENERATION_MS` at `medium` on both models and the other two calls are comfortably inside
+ * it, so the level belongs to the call rather than to the provider. It now lives on the seam, in
+ * `EFFORT_BY_CALL` (`notes/generator.ts`), which is also where the measurement that set it is
+ * recorded. This file's job is only to spell it the way this API spells it: `output_config.effort`.
  */
-export const EFFORT = 'medium'
 
 /**
  * Generous on purpose. On these models `max_tokens` caps thinking *and* the reply together, so
@@ -74,7 +78,7 @@ const MAX_TOKENS = 16_000
  * nowhere near it; the ceiling is what binds.
  *
  * Measured rather than assumed, and the assumption lost. `pnpm smoke:notes` on 2026-09-14 timed
- * this model at `EFFORT` on a chunk packed to the then-current `CHUNK_MAX_CHARS` of 15,000
+ * this model at `DEFAULT_EFFORT` on a chunk packed to the then-current `CHUNK_MAX_CHARS` of 15,000
  * (14,895 characters in practice): 36.0s, 37.4s, 46.8s and 55.6s across four calls, plus 56.9s
  * at `high` (`in=6602 out=5492`). Every one of them is over the 35s above, and the 1.55× spread
  * between the fastest and the slowest means no timeout could have been sized against them anyway.
@@ -95,10 +99,12 @@ const MAX_TOKENS = 16_000
  * that call *worse* — 38.3s at 6,000 chars/12 summaries, 40.8s at 5,000 chars/14 summaries —
  * because fewer characters per chunk means more chunks and so more summaries to fold together.
  * `synthesise` is therefore over `MAX_GENERATION_MS` at every chunk size tried, and no value of
- * `CHUNK_MAX_CHARS` will bring it under. Fixing it needs a different lever — a lower `EFFORT`, a
- * shorter note schema, a hierarchical synthesis, or a platform with a larger ceiling — and that
- * is an open decision, not something this constant settles. See the retune report in
- * `.superpowers/sdd/2026-09-12-notes-pipeline/retune-report.md`.
+ * `CHUNK_MAX_CHARS` will bring it under. The lever applied instead was the effort level, lowered
+ * for that one call only — see `SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET` in `notes/generator.ts`,
+ * which carries the measurement and the fact that it helped without closing the gap. See also
+ * the reports in
+ * `.superpowers/sdd/2026-09-12-notes-pipeline/`: `retune-report.md` and
+ * `synthesis-effort-report.md`.
  */
 const REQUEST_TIMEOUT_MS = MAX_GENERATION_MS
 
@@ -169,7 +175,9 @@ export class AnthropicNoteGenerator implements NoteGenerator {
   async summariseChunk(
     chunk: Chunk, vocabulary: string[],
   ): Promise<{ summary: string; points: string[] }> {
-    const { value } = await this.ask(buildChunkPrompt(chunk, vocabulary), chunkSummarySchema())
+    const { value } = await this.ask(
+      buildChunkPrompt(chunk, vocabulary), chunkSummarySchema(), EFFORT_BY_CALL.summariseChunk,
+    )
     const validated = validateChunkSummary(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
     return validated.value
@@ -178,24 +186,34 @@ export class AnthropicNoteGenerator implements NoteGenerator {
   async synthesise(
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
   ): Promise<GeneratedNote> {
-    return this.notes(type, buildSynthesisPrompt(type, summaries, vocabulary))
+    return this.notes(
+      type, buildSynthesisPrompt(type, summaries, vocabulary), EFFORT_BY_CALL.synthesise,
+    )
   }
 
   async singlePass(
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
   ): Promise<GeneratedNote> {
-    return this.notes(type, buildSinglePassPrompt(type, chunk, vocabulary))
+    return this.notes(
+      type, buildSinglePassPrompt(type, chunk, vocabulary), EFFORT_BY_CALL.singlePass,
+    )
   }
 
-  private async notes(type: NoteCaptureType, prompt: string): Promise<GeneratedNote> {
-    const { value, model } = await this.ask(prompt, noteSchemaFor(type))
+  /**
+   * `effort` is passed down rather than looked up here, because `notes` serves two different
+   * calls — `synthesise` and `singlePass` — which no longer run at the same level.
+   */
+  private async notes(
+    type: NoteCaptureType, prompt: string, effort: GenerationEffort,
+  ): Promise<GeneratedNote> {
+    const { value, model } = await this.ask(prompt, noteSchemaFor(type), effort)
     const validated = validateNoteSections(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
     return { sections: validated.value, ...(model ? { model } : {}) }
   }
 
   private async ask(
-    prompt: string, schema: Record<string, unknown>,
+    prompt: string, schema: Record<string, unknown>, effort: GenerationEffort,
   ): Promise<{ value: unknown; model?: string }> {
     // Annotated with the SDK's own parameter type rather than built inline. `MessageCreator`
     // below takes `Record<string, unknown>` so a stub client can be four lines, and that
@@ -212,8 +230,9 @@ export class AnthropicNoteGenerator implements NoteGenerator {
       // Both nest inside output_config. `effort` at the top level is silently ignored, which
       // would quietly leave every call at the `high` default and roughly double the bill —
       // and, being ignored rather than rejected, is precisely the class of mistake the
-      // annotation above exists to catch.
-      output_config: { effort: EFFORT, format: { type: 'json_schema', schema } },
+      // annotation above exists to catch. This assignment is also the compile-time check that
+      // every level `GenerationEffort` admits is one this SDK's `BetaOutputConfig.effort` accepts.
+      output_config: { effort, format: { type: 'json_schema', schema } },
       // A safety classifier can decline a request outright. Opting in means the API re-runs
       // it on a fallback model inside the same call, so a false positive on lecture content
       // costs a little latency rather than a lecture's notes.
