@@ -16,9 +16,16 @@ const UUID_PATTERN =
  * inserted when the job finishes, so a regeneration that produces something worse has not
  * destroyed what it replaced.
  *
- * Runs on the premium model. The automatic pass is deliberately the cheaper one, so "these
- * notes are not good enough" is exactly the moment worth spending more on — and because notes
- * are versioned, both results survive for comparison.
+ * Runs on the premium model, and pins the job to the premium *path*. The automatic pass is
+ * deliberately the cheaper model, so "these notes are not good enough" is exactly the moment worth
+ * spending more on — and because notes are versioned, both results survive for comparison.
+ *
+ * The path is what decides how hard the model is asked to think, via `EFFORT_BY_PROFILE`
+ * (`notes/generator.ts`). As of 2026-09-16 that table gives the premium path the same levels as
+ * the automatic one, so today this pin changes the model and nothing else — `max` was measured
+ * over `MAX_GENERATION_MS` and did not ship. Setting it here regardless is not premature: it
+ * records which path the job is on, which is the fact the worker needs and the fact nothing else
+ * on the row carries.
  */
 export async function POST(
   request: Request,
@@ -80,7 +87,16 @@ export async function POST(
   // supplied, an unfinished job is left exactly as it is and reported back instead. A finished or
   // abandoned job still resets, which is the case a regenerate is actually for.
   const enqueued = await db.transaction(async (tx) => {
-    const result = await enqueueNoteJob(tx, id, { model, reason: 'user-requested' })
+    // `profile: 'premium'` is stated here rather than inferred downstream from `model`. The two
+    // are independent on purpose: an operator who points MURMUR_NOTES_MODEL_PREMIUM at the same
+    // model the automatic pass uses is asking for a second opinion at whatever the premium path's
+    // levels are, which a model-derived profile could not express at all; and an operator who
+    // changes that variable does not retroactively reinterpret jobs already queued under the old
+    // value. This is the only place in the codebase that asks for the premium path; the sync path
+    // omits the option and gets `automatic`.
+    const result = await enqueueNoteJob(tx, id, {
+      model, profile: 'premium', reason: 'user-requested',
+    })
     await tx.update(captures)
       .set({ status: 'generating', updatedAt: new Date() })
       .where(eq(captures.id, id))

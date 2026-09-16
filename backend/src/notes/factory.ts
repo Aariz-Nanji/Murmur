@@ -1,6 +1,6 @@
-import { AnthropicNoteGenerator, PREMIUM_MODEL } from '@/notes/anthropic'
-import { OpenAINoteGenerator, DEFAULT_MODEL } from '@/notes/openai'
-import type { NoteGenerator } from '@/notes/generator'
+import { AnthropicNoteGenerator } from '@/notes/anthropic'
+import { OpenAINoteGenerator, DEFAULT_MODEL, PREMIUM_MODEL } from '@/notes/openai'
+import type { NoteGenerator, GenerationProfile } from '@/notes/generator'
 import type { GeneratorFactory } from '@/notes/job'
 
 /**
@@ -33,7 +33,13 @@ interface Provider {
    * matches nothing is rejected rather than handed to a default.
    */
   readonly prefixes: readonly string[]
-  build(model: string): NoteGenerator
+  /**
+   * `profile` is passed through untouched rather than interpreted here. This table decides which
+   * *client* a name needs and nothing else; what a path is worth spending is a question for the
+   * seam's `EFFORT_BY_PROFILE`, and a provider that answered it differently from the other one is
+   * exactly what that table exists to prevent.
+   */
+  build(model: string, profile: GenerationProfile): NoteGenerator
 }
 
 const PROVIDERS: readonly Provider[] = [
@@ -41,7 +47,7 @@ const PROVIDERS: readonly Provider[] = [
     name: 'anthropic',
     apiKeyVar: 'ANTHROPIC_API_KEY',
     prefixes: ['claude-'],
-    build: (model) => new AnthropicNoteGenerator({ model }),
+    build: (model, profile) => new AnthropicNoteGenerator({ model, profile }),
   },
   {
     name: 'openai',
@@ -51,7 +57,7 @@ const PROVIDERS: readonly Provider[] = [
     // `ResponsesModel` unions in `node_modules/openai/resources/shared.d.ts`, which between them
     // are the complete list of identifiers the installed SDK admits.
     prefixes: ['gpt-', 'chatgpt-', 'codex-', 'o1', 'o3', 'o4'],
-    build: (model) => new OpenAINoteGenerator({ model }),
+    build: (model, profile) => new OpenAINoteGenerator({ model, profile }),
   },
 ]
 
@@ -134,12 +140,17 @@ function sourceOf(model: string | null): string {
 }
 
 /**
- * Turn a job's stored model into a generator.
+ * Turn a job's stored model and path into a generator.
  *
  * Fails loudly on a missing key or an unroutable model rather than letting a job burn its three
  * attempts discovering that the deployment was never configured.
+ *
+ * The path is required rather than defaulted, so that every call site has to say which one it is
+ * on. A default would be wrong in whichever direction it was chosen: defaulting to `automatic`
+ * makes a forgotten argument quietly cheap notes for a user who paid attention, and defaulting to
+ * `premium` makes it quietly an expensive bill on every recording. Neither shows up as a failure.
  */
-export const createNoteGenerator: GeneratorFactory = (model) => {
+export const createNoteGenerator: GeneratorFactory = (model, profile) => {
   const resolved = resolveModel(model)
   const provider = providerFor(resolved)
   if (!provider) {
@@ -148,14 +159,25 @@ export const createNoteGenerator: GeneratorFactory = (model) => {
   if (!process.env[provider.apiKeyVar]) {
     throw new Error(`${provider.apiKeyVar} is not set`)
   }
-  return provider.build(resolved)
+  return provider.build(resolved, profile)
 }
 
 /**
- * The model an explicit regeneration pins its job to — still Claude, and deliberately a
- * different provider from the automatic pass rather than merely a bigger model from the same
- * one. "These notes are not good enough" is better answered by a second opinion than by more of
- * the first.
+ * The model an explicit regeneration pins its job to.
+ *
+ * It was `claude-opus-5` until 2026-09-16, chosen so that a regeneration was a second opinion from
+ * a different vendor rather than merely a bigger model from the same one. That argument is still a
+ * good one and is not what changed: the default moved to `gpt-6-astra` because that is the frontier
+ * model in the current catalogue. Pointing this back at a `claude-` model is a one-variable change
+ * and needs no deploy — the routing table below handles it, and `EFFORT_BY_PROFILE` applies to
+ * whichever provider answers.
+ *
+ * Check the deployment's key can call whatever this resolves to. Nothing here asks — see the
+ * warning on `PREMIUM_MODEL` in `notes/openai.ts`, which 404'd on the development key.
+ *
+ * Note what this function does *not* decide: how hard the model thinks. That is the job's
+ * `profile`, which the regenerate route sets independently — so choosing a different premium model
+ * does not disturb the effort level, and vice versa.
  */
 export function premiumModel(): string {
   return process.env.MURMUR_NOTES_MODEL_PREMIUM ?? PREMIUM_MODEL

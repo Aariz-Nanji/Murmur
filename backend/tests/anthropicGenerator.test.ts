@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
-import { AnthropicNoteGenerator, DEFAULT_MODEL, PREMIUM_MODEL } from '@/notes/anthropic'
+import { AnthropicNoteGenerator, DEFAULT_MODEL } from '@/notes/anthropic'
 import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
 import {
-  GenerationError, DEFAULT_EFFORT, EFFORT_BY_CALL,
+  GenerationError, DEFAULT_EFFORT, EFFORT_BY_PROFILE,
 } from '@/notes/generator'
 
 const chunk = { index: 0, startMs: 0, endMs: 1000, text: '[0] Cells make energy.' }
@@ -40,14 +40,20 @@ function textReply(json: unknown) {
 }
 
 describe('AnthropicNoteGenerator', () => {
-  it('defaults to Sonnet for everyday work and reserves Opus for regeneration', () => {
+  it('defaults to Sonnet for everyday Claude work, and to the automatic path', () => {
+    // There is no `PREMIUM_MODEL` in this file any more: which model a regeneration runs on is no
+    // longer a fact one of the two providers gets to state. See the note where it used to be.
     expect(DEFAULT_MODEL).toBe('claude-sonnet-5')
-    expect(PREMIUM_MODEL).toBe('claude-opus-5')
 
     const { client } = stubClient(textReply({}))
     expect(new AnthropicNoteGenerator({ client }).model).toBe('claude-sonnet-5')
-    expect(new AnthropicNoteGenerator({ client, model: PREMIUM_MODEL }).model)
+    expect(new AnthropicNoteGenerator({ client, model: 'claude-opus-5' }).model)
       .toBe('claude-opus-5')
+
+    // The path defaults to the cheap one, in the direction a forgotten argument should fail: an
+    // unasked-for pass that thinks less, rather than an unasked-for bill.
+    expect(new AnthropicNoteGenerator({ client }).profile).toBe('automatic')
+    expect(new AnthropicNoteGenerator({ client, profile: 'premium' }).profile).toBe('premium')
   })
 
   it('sends the schema, the system prompt, the effort level and the fallback opt-in', async () => {
@@ -99,7 +105,7 @@ describe('AnthropicNoteGenerator', () => {
     expect(sentFormat(bodies[1]).schema).toEqual(noteSchemaFor('lecture'))
   })
 
-  it('sends the level `EFFORT_BY_CALL` holds for the call being made', async () => {
+  it('sends the level `EFFORT_BY_PROFILE` holds for the call and the path', async () => {
     const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
     const generator = new AnthropicNoteGenerator({ client })
 
@@ -107,29 +113,64 @@ describe('AnthropicNoteGenerator', () => {
     await generator.synthesise('lecture', [], [])
     await generator.singlePass('lecture', chunk, [])
 
+    const automatic = EFFORT_BY_PROFILE.automatic
     expect(bodies.map(sentEffort)).toEqual([
-      EFFORT_BY_CALL.summariseChunk, EFFORT_BY_CALL.synthesise, EFFORT_BY_CALL.singlePass,
+      automatic.summariseChunk, automatic.synthesise, automatic.singlePass,
     ])
     // Pinned, so that a silent drift of the default — which bills and times as output — fails
     // here rather than on a bill.
     expect(DEFAULT_EFFORT).toBe('medium')
-    expect(new Set(Object.values(EFFORT_BY_CALL))).toEqual(new Set([DEFAULT_EFFORT]))
+    expect(new Set(Object.values(automatic))).toEqual(new Set([DEFAULT_EFFORT]))
   })
 
-  it('reads its own entry per call, not one level for the whole provider', async () => {
-    // All three entries are equal today — the Vercel Pro ceiling put `synthesise` back at
-    // `DEFAULT_EFFORT` on 2026-09-16 — which makes the assertion above blind to exactly the two
-    // failures worth fearing: a call reading another call's entry, or the provider collapsing
-    // back to one provider-wide constant (which is what `EFFORT_BY_CALL` replaced, and which
-    // could not express the per-call finding that created it).
+  it('sends each path the level its own row holds, stated as literals', async () => {
+    // Both rows are at `medium` today: the premium path was built to run at `max`, and `max` was
+    // measured over MAX_GENERATION_MS on a full-size chunk (94.6s against 90.0s, `pnpm
+    // smoke:notes` 2026-09-16 — see EFFORT_BY_PROFILE). So this asserts a state of affairs the
+    // measurement produced, not the one the feature was aiming at.
     //
-    // So the table is replaced with three distinct levels and the wiring re-checked against it.
+    // *Literals*, not `EFFORT_BY_PROFILE.premium.summariseChunk`. An assertion that reads the
+    // table follows it wherever it goes and would pass just as happily with the two rows swapped
+    // or with the premium row raised on a hunch — which is precisely what must not happen without
+    // a measurement. Changing either row has to come here and say so, in a diff a reviewer can
+    // see. While the rows are equal this is the *only* guard against them being conflated; the
+    // structural one is the six-level test below.
+    const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const premiumGenerator = new AnthropicNoteGenerator({ client, profile: 'premium' })
+
+    await premiumGenerator.summariseChunk(chunk, [])
+    await premiumGenerator.synthesise('lecture', [], [])
+    await premiumGenerator.singlePass('lecture', chunk, [])
+    expect(bodies.map(sentEffort)).toEqual(['medium', 'medium', 'medium'])
+
+    const auto = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const automaticGenerator = new AnthropicNoteGenerator({ client: auto.client })
+    await automaticGenerator.summariseChunk(chunk, [])
+    await automaticGenerator.synthesise('lecture', [], [])
+    await automaticGenerator.singlePass('lecture', chunk, [])
+    // The automatic path is what must not have moved. Same three levels as before the premium
+    // path existed.
+    expect(auto.bodies.map(sentEffort)).toEqual(['medium', 'medium', 'medium'])
+
+    expect(DEFAULT_EFFORT).toBe('medium')
+  })
+
+  it('reads its own entry per call and per path, not one level for the whole provider', async () => {
+    // The real table has two uniform rows, which makes the assertions above blind to exactly the
+    // failures worth fearing: a call reading another call's entry, or a path reading another
+    // path's row, or the provider collapsing back to one provider-wide constant (which is what
+    // `EFFORT_BY_PROFILE` replaced, and which could not express either finding that created it).
+    //
+    // So the table is replaced with six distinct levels and the wiring re-checked against it.
     // This stays meaningful whatever the real values are, and it is the test that would have to
     // be rewritten — rather than quietly passing — if the seam were removed.
     vi.resetModules()
     vi.doMock('@/notes/generator', async (importOriginal) => ({
       ...await importOriginal<typeof import('@/notes/generator')>(),
-      EFFORT_BY_CALL: { summariseChunk: 'low', synthesise: 'high', singlePass: 'xhigh' },
+      EFFORT_BY_PROFILE: {
+        automatic: { summariseChunk: 'low', synthesise: 'high', singlePass: 'xhigh' },
+        premium: { summariseChunk: 'medium', synthesise: 'max', singlePass: 'low' },
+      },
     }))
     try {
       const { AnthropicNoteGenerator: Rewired } = await import('@/notes/anthropic')
@@ -141,6 +182,14 @@ describe('AnthropicNoteGenerator', () => {
       await generator.singlePass('lecture', chunk, [])
 
       expect(bodies.map(sentEffort)).toEqual(['low', 'high', 'xhigh'])
+
+      const other = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+      const premium = new Rewired({ client: other.client, profile: 'premium' })
+      await premium.summariseChunk(chunk, [])
+      await premium.synthesise('lecture', [], [])
+      await premium.singlePass('lecture', chunk, [])
+
+      expect(other.bodies.map(sentEffort)).toEqual(['medium', 'max', 'low'])
     } finally {
       vi.doUnmock('@/notes/generator')
       vi.resetModules()

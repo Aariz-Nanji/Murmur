@@ -5,7 +5,7 @@ import { devices, captures, transcripts, notes } from '@/db/schema'
 import { OpenAINoteGenerator, DEFAULT_MODEL } from '@/notes/openai'
 import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
 import {
-  GenerationError, DEFAULT_EFFORT, EFFORT_BY_CALL,
+  GenerationError, DEFAULT_EFFORT, EFFORT_BY_PROFILE,
 } from '@/notes/generator'
 import { enqueueNoteJob, claimNextJob, advanceJob } from '@/notes/job'
 import type { Database } from '@/db/client'
@@ -154,12 +154,12 @@ describe('OpenAINoteGenerator', () => {
     expect(sentFormat(bodies[0]).name).not.toBe(sentFormat(bodies[1]).name)
   })
 
-  it('sends the level `EFFORT_BY_CALL` holds for the call being made', async () => {
+  it('sends the level `EFFORT_BY_PROFILE` holds for the call and the path', async () => {
     // The mirror of the assertion in `anthropicGenerator.test.ts`, and it has to exist twice:
-    // `EFFORT_BY_CALL` (`notes/generator.ts`) is the seam's table, but a table nothing reads is a
-    // suggestion. The measurement that set it was taken on the Anthropic models — this asserts
-    // that the *other* provider honours the same table rather than quietly keeping one level of
-    // its own, which is the state both providers were in before it.
+    // `EFFORT_BY_PROFILE` (`notes/generator.ts`) is the seam's table, but a table nothing reads is
+    // a suggestion. The measurement that set the automatic row was taken on the Anthropic models —
+    // this asserts that the *other* provider honours the same table rather than quietly keeping
+    // one level of its own, which is the state both providers were in before it.
     const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
     const generator = new OpenAINoteGenerator({ client })
 
@@ -167,21 +167,63 @@ describe('OpenAINoteGenerator', () => {
     await generator.synthesise('lecture', [], [])
     await generator.singlePass('lecture', chunk, [])
 
+    const automatic = EFFORT_BY_PROFILE.automatic
     expect(bodies.map(sentEffort)).toEqual([
-      EFFORT_BY_CALL.summariseChunk, EFFORT_BY_CALL.synthesise, EFFORT_BY_CALL.singlePass,
+      automatic.summariseChunk, automatic.synthesise, automatic.singlePass,
     ])
     expect(DEFAULT_EFFORT).toBe('medium')
-    expect(new Set(Object.values(EFFORT_BY_CALL))).toEqual(new Set([DEFAULT_EFFORT]))
+    expect(new Set(Object.values(automatic))).toEqual(new Set([DEFAULT_EFFORT]))
   })
 
-  it('reads its own entry per call, not one level for the whole provider', async () => {
-    // See the twin in `anthropicGenerator.test.ts`. All three entries are equal today, so the
-    // assertion above cannot tell a per-call read from a single provider-wide constant; this
-    // gives the table three distinct levels and checks the wiring against them.
+  it('sends each path the level its own row holds, stated as literals', async () => {
+    // The twin of the assertion in `anthropicGenerator.test.ts`, and it exists twice for the
+    // reason that one does: the premium path is not a property of a provider, and a deployment is
+    // free to point `MURMUR_NOTES_MODEL_PREMIUM` at either vendor, so "both providers read the
+    // same table" is false the moment only one of them is checked.
+    //
+    // *Literals*, not `EFFORT_BY_PROFILE.premium.summariseChunk`. An assertion that reads the
+    // table follows it wherever it goes and would pass just as happily with the two rows swapped
+    // or with the premium row raised on a hunch — which is precisely what must not happen without
+    // a measurement. Changing either row has to come here and say so, in a diff a reviewer can
+    // see. While the rows are equal this is the *only* guard against them being conflated; the
+    // structural one is the six-level test below.
+    const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const premiumGenerator = new OpenAINoteGenerator({ client, profile: 'premium' })
+
+    await premiumGenerator.summariseChunk(chunk, [])
+    await premiumGenerator.synthesise('lecture', [], [])
+    await premiumGenerator.singlePass('lecture', chunk, [])
+    expect(bodies.map(sentEffort)).toEqual(['medium', 'medium', 'medium'])
+
+    const auto = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+    const automaticGenerator = new OpenAINoteGenerator({ client: auto.client })
+    await automaticGenerator.summariseChunk(chunk, [])
+    await automaticGenerator.synthesise('lecture', [], [])
+    await automaticGenerator.singlePass('lecture', chunk, [])
+    // The automatic path is what must not have moved. Same three levels as before the premium
+    // path existed.
+    expect(auto.bodies.map(sentEffort)).toEqual(['medium', 'medium', 'medium'])
+
+    expect(DEFAULT_EFFORT).toBe('medium')
+  })
+
+  it('defaults to the automatic path when nobody says otherwise', () => {
+    const { client } = stubClient(textReply({}))
+    expect(new OpenAINoteGenerator({ client }).profile).toBe('automatic')
+    expect(new OpenAINoteGenerator({ client, profile: 'premium' }).profile).toBe('premium')
+  })
+
+  it('reads its own entry per call and per path, not one level for the whole provider', async () => {
+    // See the twin in `anthropicGenerator.test.ts`. Both rows are uniform today, so the
+    // assertions above cannot tell a per-call, per-path read from a constant; this gives the
+    // table six distinct levels and checks the wiring against them.
     vi.resetModules()
     vi.doMock('@/notes/generator', async (importOriginal) => ({
       ...await importOriginal<typeof import('@/notes/generator')>(),
-      EFFORT_BY_CALL: { summariseChunk: 'low', synthesise: 'high', singlePass: 'xhigh' },
+      EFFORT_BY_PROFILE: {
+        automatic: { summariseChunk: 'low', synthesise: 'high', singlePass: 'xhigh' },
+        premium: { summariseChunk: 'medium', synthesise: 'max', singlePass: 'low' },
+      },
     }))
     try {
       const { OpenAINoteGenerator: Rewired } = await import('@/notes/openai')
@@ -193,6 +235,14 @@ describe('OpenAINoteGenerator', () => {
       await generator.singlePass('lecture', chunk, [])
 
       expect(bodies.map(sentEffort)).toEqual(['low', 'high', 'xhigh'])
+
+      const other = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+      const premium = new Rewired({ client: other.client, profile: 'premium' })
+      await premium.summariseChunk(chunk, [])
+      await premium.synthesise('lecture', [], [])
+      await premium.singlePass('lecture', chunk, [])
+
+      expect(other.bodies.map(sentEffort)).toEqual(['medium', 'max', 'low'])
     } finally {
       vi.doUnmock('@/notes/generator')
       vi.resetModules()

@@ -791,6 +791,47 @@ describe('drainNoteJobs', () => {
     expect(requested.every((m) => m === null)).toBe(true)
   })
 
+  it("asks the factory for the job's path as well as its model", async () => {
+    // Both come off the row and both are passed through, because the request that chose them is
+    // long gone by the time a worker claims the job — the same argument that put `model` on the
+    // row in the first place. They are asserted as a *pair* here: a drain that passed the model
+    // but let the profile default would look correct in every other test in this file, and the
+    // only symptom would be a user's regeneration quietly thinking as hard as the pass they
+    // already rejected.
+    const premium = await seedCapture(shortTranscript)
+    // `transcript-changed` rather than `user-requested` only because `seedCapture` has already
+    // left a pending job on the row, and `user-requested` deliberately declines to disturb one —
+    // that distinction has its own tests. What is under test here is the pair of columns this
+    // writes and the pair of arguments the drain reads them into.
+    await enqueueNoteJob(db, premium, {
+      model: 'premium-model', profile: 'premium', reason: 'transcript-changed',
+    })
+
+    const asked: { model: string | null; profile: string }[] = []
+    await drainNoteJobs(db, (model, profile) => {
+      asked.push({ model, profile })
+      return new FakeNoteGenerator({ model: model ?? 'default-model' })
+    })
+
+    expect(asked).toContainEqual({ model: 'premium-model', profile: 'premium' })
+    expect(asked.every((a) => a.profile === 'premium')).toBe(true)
+  })
+
+  it('asks the factory for the automatic path when nobody asked for anything else', async () => {
+    await seedCapture(shortTranscript)
+
+    const asked: string[] = []
+    await drainNoteJobs(db, (_model, profile) => {
+      asked.push(profile)
+      return new FakeNoteGenerator()
+    })
+
+    // Not "premium unless proven otherwise": an automatic pass runs on every recording forever,
+    // and a default that erred the other way would be an unasked-for bill on all of them.
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.every((p) => p === 'automatic')).toBe(true)
+  })
+
   it('survives a factory that throws, instead of stranding the row it just claimed', async () => {
     // With two providers this is not an unconfigured-deployment edge case. Both keys can be set
     // when a regenerate pins a job to `claude-opus-5`, and one of them gone by the time the job

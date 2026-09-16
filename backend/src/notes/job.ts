@@ -7,7 +7,10 @@ import type { ChunkSummary } from '@/db/types'
 import { chunkTranscript, type Chunk } from '@/notes/chunking'
 import { PROMPT_VERSION, type NoteCaptureType } from '@/notes/prompts'
 import { validateNoteSections } from '@/notes/validate'
-import { GenerationError, MAX_GENERATION_MS, type NoteGenerator } from '@/notes/generator'
+import {
+  GenerationError, MAX_GENERATION_MS,
+  type NoteGenerator, type GenerationProfile,
+} from '@/notes/generator'
 
 /**
  * A budget of three *consecutive* failures at whatever step the job is currently stuck on, not
@@ -162,12 +165,20 @@ export async function queueOutlook(db: Database): Promise<QueueOutlook> {
 export type NoteJobRow = typeof noteJobs.$inferSelect
 
 /**
- * Resolves a job's stored model to a generator. Null means "use the configured default".
+ * Resolves a job's stored model and path to a generator. A null model means "use the configured
+ * default".
  *
- * The drain takes this rather than a ready-made generator because which model to use is a
- * property of the job, not of the worker draining the queue.
+ * The drain takes this rather than a ready-made generator because both arguments are properties
+ * of the job, not of the worker draining the queue: an ordinary sync and a user's regenerate can
+ * sit in the same queue and share neither a model nor an effort level.
+ *
+ * `profile` is a second parameter rather than something the factory infers from `model`, and that
+ * is the whole point — see `GenerationProfile` in `notes/generator.ts`. Passing the row's two
+ * fields through separately is also what keeps a third path from needing this signature changed.
  */
-export type GeneratorFactory = (model: string | null) => NoteGenerator
+export type GeneratorFactory = (
+  model: string | null, profile: GenerationProfile,
+) => NoteGenerator
 
 /**
  * Thrown when a fenced write matches no row: this worker's view of the job (`job.version`,
@@ -233,7 +244,10 @@ const UNFINISHED: readonly ('pending' | 'running')[] = ['pending', 'running']
  * call site has to decide rather than inherit whichever behaviour happened to be the default.
  *
  * `options.model` pins the job to one model; omitting it means "whatever the default is when
- * this runs", and a reset without it deliberately clears a previous pin.
+ * this runs", and a reset without it deliberately clears a previous pin. `options.profile` says
+ * which path queued it and so how hard the model is asked to think; omitting it means the
+ * automatic pass, and a reset without it deliberately clears a previous premium pin for the same
+ * reason.
  *
  * The reset write is deliberately unguarded by the optimistic fence the rest of this module uses
  * (see `fencedUpdate`): a re-sync must always be able to reset the job regardless of what a
@@ -251,7 +265,7 @@ const UNFINISHED: readonly ('pending' | 'running')[] = ['pending', 'running']
 export async function enqueueNoteJob(
   db: DbClient,
   captureId: string,
-  options: { model?: string; reason: EnqueueReason },
+  options: { model?: string; profile?: GenerationProfile; reason: EnqueueReason },
 ): Promise<EnqueueOutcome> {
   if (options.reason === 'user-requested') {
     const [existing] = await db.select({
@@ -271,6 +285,11 @@ export async function enqueueNoteJob(
     chunksTotal: 0,
     chunkSummaries: [] as ChunkSummary[],
     model: options.model ?? null,
+    // Defaulted rather than required, and the default is the cheap path on purpose: a reset must
+    // put the row back to what an *unasked-for* generation is worth. A `transcript-changed` reset
+    // of a job a user had queued as premium is not still premium — the notes that person rejected
+    // no longer exist, and the transcript underneath them has been replaced.
+    profile: options.profile ?? 'automatic',
     lastError: null,
     updatedAt: new Date(),
   }
@@ -549,7 +568,8 @@ export async function drainNoteJobs(
     consecutiveMisses = 0
 
     // Per job, not per drain: an ordinary sync and a user's regenerate can sit in the same
-    // queue and must not end up sharing one model.
+    // queue and must not end up sharing one model — or one effort level. Both come off the row,
+    // written when the job was queued, because the request that made the choice is long gone.
     //
     // The factory can throw, and the row is already `running` by the time it does. With two
     // providers that is no longer a "this deployment was never configured" edge case the
@@ -570,7 +590,7 @@ export async function drainNoteJobs(
     // gets the regenerate button back. Terminal-and-visible beats queued-forever-and-silent.
     let generator: NoteGenerator
     try {
-      generator = generatorFor(job.model)
+      generator = generatorFor(job.model, job.profile)
     } catch (error) {
       // Counted as a step: it consumed a claim and a write, and counting it is what keeps
       // `maxSteps` bounding the loop when every job in the queue is poisoned the same way.

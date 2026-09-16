@@ -7,8 +7,9 @@ import {
 } from '@/notes/prompts'
 import { validateNoteSections, validateChunkSummary } from '@/notes/validate'
 import {
-  GenerationError, MAX_GENERATION_MS, EFFORT_BY_CALL,
+  GenerationError, MAX_GENERATION_MS, EFFORT_BY_PROFILE,
   type GeneratedNote, type NoteGenerator, type GenerationEffort,
+  type GenerationProfile, type GenerationCall,
 } from '@/notes/generator'
 import type { Chunk } from '@/notes/chunking'
 import type { ChunkSummary } from '@/db/types'
@@ -29,13 +30,39 @@ import type { ChunkSummary } from '@/db/types'
 export const DEFAULT_MODEL = 'gpt-5.6-luna'
 
 /**
+ * What a user-requested regeneration runs on, unless `MURMUR_NOTES_MODEL_PREMIUM` says otherwise.
+ *
+ * Chosen from the same `ChatModel` union in `node_modules/openai/resources/shared.d.ts` that
+ * `DEFAULT_MODEL` came from. Astra is the frontier model in the current catalogue, which is what
+ * "regenerate with a better model" is asking for; `DEFAULT_MODEL` stays on Luna because the
+ * automatic pass is high-volume and extraction-shaped.
+ *
+ * **Unverified against a real account, and known to fail against at least one.** The SDK's union
+ * says what the API recognises; it says nothing about entitlement, and the two differ here.
+ * `pnpm smoke:notes` on 2026-09-16 got `404 That model does not exist` for this name on the
+ * development key, whose 125 visible models run `gpt-5.6-luna`, `-sol` and `-terra` but stop
+ * short of the gpt-6 family. The consequence on such a deployment is not a graceful one: nothing
+ * in `missingGeneratorConfig` checks entitlement, so a regenerate enqueues, the job claims, the
+ * call 404s, and a 404 is a non-retryable `GenerationError` — the capture is abandoned on its
+ * first attempt with the operator-facing reason in `last_error`. **Run `pnpm smoke:notes` against
+ * the deployment's own key before trusting this default, and set
+ * `MURMUR_NOTES_MODEL_PREMIUM` to a model that key can actually call if it cannot.** Check 1 of
+ * that script exists for precisely this and costs nothing to run.
+ *
+ * This constant names the premium *model* and nothing else. What the premium path is worth
+ * spending in thinking is the `premium` row of `EFFORT_BY_PROFILE` on the seam, decided
+ * separately and from its own measurements.
+ */
+export const PREMIUM_MODEL = 'gpt-6-astra'
+
+/**
  * Reasoning effort is no longer a constant of this file, and used to be one in two files at once.
  *
  * There was an `EFFORT = 'medium'` here and a matching one in `anthropic.ts`, each applying to all
  * three calls, kept in step by a comment asking the reader to keep them in step. Both are gone:
- * the level is a property of the call, not of the provider, and it lives on the seam in
- * `EFFORT_BY_CALL` (`notes/generator.ts`) with the measurement that set it. What stays here is the
- * spelling — this API nests the dial at `reasoning.effort`, and `Shared.ReasoningEffort`
+ * the level is a property of the call and of the path, not of the provider, and it lives on the
+ * seam in `EFFORT_BY_PROFILE` (`notes/generator.ts`) with the measurements that set it. What stays
+ * here is the spelling — this API nests the dial at `reasoning.effort`, and `Shared.ReasoningEffort`
  * (`resources/shared.d.ts`) admits `none | minimal | low | medium | high | xhigh | max`, two more
  * levels than Anthropic offers and therefore two more than `GenerationEffort` will name.
  */
@@ -137,14 +164,35 @@ export interface ResponseCreator {
  */
 export class OpenAINoteGenerator implements NoteGenerator {
   readonly model: string
+  /**
+   * Which path this generator was built for, and so which row of `EFFORT_BY_PROFILE` its calls
+   * read. Not part of `NoteGenerator`: nothing above the seam consults it, unlike `model`, which
+   * the job machine writes onto the note row as its attribution.
+   *
+   * Defaulted to `automatic` here rather than required, because this constructor is also the one
+   * every test and the smoke script reach for, and the automatic pass is what the pipeline does
+   * unless asked otherwise. The production route through `createNoteGenerator` takes no default —
+   * see the note there.
+   */
+  readonly profile: GenerationProfile
   private readonly client: ResponseCreator
 
-  constructor(options: { client?: ResponseCreator; model?: string } = {}) {
+  constructor(
+    options: {
+      client?: ResponseCreator; model?: string; profile?: GenerationProfile
+    } = {},
+  ) {
     this.model = options.model ?? DEFAULT_MODEL
+    this.profile = options.profile ?? 'automatic'
     this.client = options.client ?? (new OpenAI({
       timeout: REQUEST_TIMEOUT_MS,
       maxRetries: MAX_RETRIES,
     }) as unknown as ResponseCreator)
+  }
+
+  /** See the twin on `AnthropicNoteGenerator`; both read the same table the same way. */
+  private effortFor(call: GenerationCall): GenerationEffort {
+    return EFFORT_BY_PROFILE[this.profile][call]
   }
 
   /**
@@ -157,7 +205,7 @@ export class OpenAINoteGenerator implements NoteGenerator {
   ): Promise<{ summary: string; points: string[] }> {
     const { value } = await this.ask(
       buildChunkPrompt(chunk, vocabulary), CHUNK_SCHEMA_NAME, chunkSummarySchema(),
-      EFFORT_BY_CALL.summariseChunk,
+      this.effortFor('summariseChunk'),
     )
     const validated = validateChunkSummary(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
@@ -168,7 +216,7 @@ export class OpenAINoteGenerator implements NoteGenerator {
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
   ): Promise<GeneratedNote> {
     return this.notes(
-      type, buildSynthesisPrompt(type, summaries, vocabulary), EFFORT_BY_CALL.synthesise,
+      type, buildSynthesisPrompt(type, summaries, vocabulary), this.effortFor('synthesise'),
     )
   }
 
@@ -176,7 +224,7 @@ export class OpenAINoteGenerator implements NoteGenerator {
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
   ): Promise<GeneratedNote> {
     return this.notes(
-      type, buildSinglePassPrompt(type, chunk, vocabulary), EFFORT_BY_CALL.singlePass,
+      type, buildSinglePassPrompt(type, chunk, vocabulary), this.effortFor('singlePass'),
     )
   }
 

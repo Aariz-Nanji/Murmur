@@ -17,21 +17,33 @@
  *      parameter — it is one term of a chain that starts at Vercel Pro's 300s function kill
  *      (written out in full on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`), and it is also
  *      bounded by `claimNextJob`'s stranded-job window and by how many steps one drain should
- *      fit. This is the check that has already earned its keep, twice. The first run with a real
- *      key, on 2026-09-14, timed 36.0s, 37.4s, 46.8s and 55.6s at `claude-sonnet-5` / `medium` on
- *      a 15,000-character chunk — every call over the 35s the Hobby ceiling then allowed — and
- *      `CHUNK_MAX_CHARS` came down to 5,000 as a result. At 5,000 the two calls the chunk size
- *      governs fit and `synthesise` did not, and it got *worse* as the chunk shrank, because it
- *      folds chunk summaries rather than a chunk; that is what split the effort level per call
- *      (`EFFORT_BY_CALL`, `src/notes/generator.ts`). Both of those were treatments for a 35s
- *      budget. The move to Pro on 2026-09-16 raised the budget to 90s, put `CHUNK_MAX_CHARS` back
- *      to 15,000 (worst measured call 55.6s, 38% headroom) and put every call back at
- *      `DEFAULT_EFFORT`. Re-run whenever the model, an effort level, the chunk size or the
- *      function ceiling changes, because all four move these numbers. If a call does not fit, the
- *      fix is a lower effort for *that call*, or a smaller chunk for the two calls a chunk is the
- *      input to — never a bigger timeout on its own, because past the ceiling the platform kills
- *      the function mid-step and the job strands in `running` for five minutes, which is the
- *      exact outcome the whole chain exists to prevent.
+ *      fit. This is the check that has already earned its keep three times over.
+ *
+ *      **2026-09-14, the first run with a real key.** 36.0s, 37.4s, 46.8s and 55.6s at
+ *      `claude-sonnet-5` / `medium` on a 15,000-character chunk — every one over the 35s the
+ *      Hobby ceiling then allowed. `CHUNK_MAX_CHARS` came down to 5,000 as a result. At 5,000 the
+ *      two calls the chunk size governs fit and `synthesise` did not, and it got *worse* as the
+ *      chunk shrank, because it folds chunk summaries rather than a chunk; that is what split the
+ *      effort level per call (`EFFORT_BY_PROFILE`, `src/notes/generator.ts`).
+ *
+ *      **2026-09-16, the move to Vercel Pro.** Both of the above were treatments for a 35s
+ *      budget. The 300s ceiling raised it to 90s, put `CHUNK_MAX_CHARS` back to 15,000 (worst
+ *      measured call 55.6s, 38% headroom) and put every call back at `DEFAULT_EFFORT`.
+ *
+ *      **2026-09-16, the premium path.** Built to run every call at `max`, and `max` did not
+ *      ship: `singlePass` came back at **94.6s on a full-size chunk against the 90s budget**
+ *      (`gpt-5.6-luna`, 8,225 output tokens of which 5,131 were reasoning). So both paths are at
+ *      `DEFAULT_EFFORT` today and the table's second dimension is, for now, unexercised. The same
+ *      run also found that `gpt-6-astra` — the configured premium model — returns 404 on the
+ *      development key, which check 1 caught before a cent was spent on it.
+ *
+ *      Re-run whenever a model, an effort level, the chunk size or the function ceiling changes,
+ *      because all four move these numbers — and note that there are now two paths to move, not
+ *      one. If a call does not fit, the fix is a lower effort for *that call on that path*, or a
+ *      smaller chunk for the two calls a chunk is the input to — never a bigger timeout on its
+ *      own, because past the ceiling the platform kills the function mid-step and the job strands
+ *      in `running` for five minutes, which is the exact outcome the whole chain exists to
+ *      prevent.
  *   4. What a lecture costs. Reported as tokens and wall clock, which are facts this script
  *      measures, plus a dollar figure only when rates are supplied (see `MURMUR_SMOKE_PRICES`).
  *
@@ -65,7 +77,10 @@
  *   MURMUR_NOTES_MODEL_PREMIUM          overrides the regenerate path's model
  *   MURMUR_SMOKE_EFFORTS                effort levels to sweep on `singlePass` only, comma-separated
  *                                       (default low,medium,high). It does not touch the levels the
- *                                       other calls run at; those come from `EFFORT_BY_CALL`.
+ *                                       other calls run at; those come from `EFFORT_BY_PROFILE`,
+ *                                       and the sweep applies to every path's singlePass alike —
+ *                                       a level that is not a path's production one is reported
+ *                                       as a data point rather than a verdict.
  *   MURMUR_SMOKE_PRICES                 JSON {"model":{"input":n,"output":n}} in USD per 1M tokens
  */
 import OpenAI from 'openai'
@@ -82,8 +97,8 @@ import {
 import { AnthropicNoteGenerator, type MessageCreator } from '@/notes/anthropic'
 import { missingGeneratorConfig, premiumModel } from '@/notes/factory'
 import {
-  MAX_GENERATION_MS, EFFORT_BY_CALL,
-  type NoteGenerator, type GenerationCall,
+  MAX_GENERATION_MS, EFFORT_BY_PROFILE,
+  type NoteGenerator, type GenerationCall, type GenerationProfile,
 } from '@/notes/generator'
 import { CHUNK_MAX_CHARS, type Chunk } from '@/notes/chunking'
 import { DRAIN_BUDGET_MS, MAX_STEP_MS, HELD_JOB_POLL_MS } from '@/notes/job'
@@ -153,6 +168,32 @@ const STEPS_PER_INVOCATION = Math.max(1, Math.floor(DRAIN_BUDGET_MS / MAX_STEP_M
  * software. The verdict is identical; the diagnostic is far better.
  */
 const PROBE_TIMEOUT_MS = MAX_GENERATION_MS * 3
+
+/**
+ * How much of `MAX_GENERATION_MS` a call has to leave unspent before this script calls it a fit.
+ *
+ * A measurement that merely lands under the budget has not shown that the call fits, because one
+ * measurement is not the call's latency — it is one sample of it. The spread on *identical* input
+ * is the reason: 36.0s, 37.4s, 46.8s and 55.6s over four `singlePass` calls, same fixture, same
+ * day, same model, same effort (`claude-sonnet-5`, `pnpm smoke:notes` 2026-09-14), i.e. 1.55×
+ * between the fastest and the slowest. `claude-opus-5` `singlePass` drifting 28.8s → 33.8s on the
+ * same input two days apart says the same thing more quietly. A call measured at 89s under a 90s
+ * budget will time out routinely; the sample says nothing about which side of the budget the
+ * *next* call lands on.
+ *
+ * 25% is the bar the last two retunes were judged against by hand (`pro-retune-report.md`,
+ * 2026-09-16: "every timed call passed with ≥52% headroom — the bar was 25%"), written down here
+ * on 2026-09-16 when the premium path made it a thing a script had to check rather than a thing a
+ * reader had to remember. It is not a derivation from that 1.55× — absorbing the full measured
+ * spread would take about 35%, and every call on both paths currently clears even that. It is
+ * deliberately not tighter than the evidence supports: the consequence of
+ * exceeding `MAX_GENERATION_MS` in production is a clean retryable timeout, not a lost lecture, so
+ * the floor is a warning line for a human rather than the safety mechanism. The safety mechanism
+ * is the chain on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
+ *
+ * Raising `MAX_GENERATION_MS` is never how a call gets under this line — see `fail()`'s message.
+ */
+const MIN_HEADROOM = 0.25
 
 /** Effort levels swept by default. Override with `MURMUR_SMOKE_EFFORTS`. */
 const DEFAULT_EFFORTS = ['low', 'medium', 'high'] as const
@@ -388,12 +429,13 @@ function num(value: unknown): number {
  * substitutes `reasoning.effort` before handing the body to the real SDK.
  *
  * `effort` is nullable, and null is the important case: the production level is now a property of
- * *which call is being made* (`EFFORT_BY_CALL` in `notes/generator.ts` — `synthesise` runs lower
- * than the other two), so a probe that forced one level on every call would no longer be measuring
- * what production does. Null leaves the generator's own per-call choice in place; a level is
- * passed only by the sweep, whose whole purpose is to vary it.
+ * *which call is being made, on which path* (`EFFORT_BY_PROFILE` in `notes/generator.ts`), so a
+ * probe that forced one level on every call would no longer be measuring what production does.
+ * Null leaves the generator's own choice in place — which is why the probe is constructed with the
+ * path's `profile`, exactly as `createNoteGenerator` constructs the real one. A level is passed
+ * only by the sweep, whose whole purpose is to vary it.
  */
-function openaiProbe(model: string, effort: string | null): Probe {
+function openaiProbe(model: string, profile: GenerationProfile, effort: string | null): Probe {
   const client = new OpenAI({ timeout: PROBE_TIMEOUT_MS, maxRetries: 0 })
   const usage = emptyUsage()
 
@@ -416,11 +458,13 @@ function openaiProbe(model: string, effort: string | null): Probe {
     },
   }
 
-  return { generator: new OpenAINoteGenerator({ client: creator, model }), usage }
+  return { generator: new OpenAINoteGenerator({ client: creator, model, profile }), usage }
 }
 
 /** The Anthropic counterpart; `output_config.effort` is where this provider keeps the dial. */
-function anthropicProbe(model: string, effort: string | null): Probe {
+function anthropicProbe(
+  model: string, profile: GenerationProfile, effort: string | null,
+): Probe {
   const client = new Anthropic({ timeout: PROBE_TIMEOUT_MS, maxRetries: 0 })
   const usage = emptyUsage()
 
@@ -449,7 +493,10 @@ function anthropicProbe(model: string, effort: string | null): Probe {
     },
   }
 
-  return { generator: new AnthropicNoteGenerator({ client: creator, model }), usage }
+  return {
+    generator: new AnthropicNoteGenerator({ client: creator, model, profile }),
+    usage,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -463,6 +510,11 @@ interface Path {
   label: string
   provider: ProviderName
   model: string
+  /**
+   * Which row of `EFFORT_BY_PROFILE` this path's calls read — the same value the job row carries
+   * and the drain hands the factory, so a probe built from it sends what production sends.
+   */
+  profile: GenerationProfile
   /** The environment variable that would change `model`. */
   modelVar: string
   /** `missingGeneratorConfig`'s verdict, or null when the path is ready. */
@@ -474,13 +526,14 @@ interface Path {
  *
  * It was read off the provider — `EFFORT` from `notes/anthropic.ts` or `notes/openai.ts` — back
  * when each provider had exactly one level for all three calls. Both facts are now false: the
- * level is a property of the call rather than of the provider, and both providers read the same
- * table. So the configured level is looked up per call, at `EFFORT_BY_CALL[call]`, and a path
- * carries no effort at all.
+ * level is a property of the call and of the path rather than of the provider, and both providers
+ * read the same table. So the configured level is looked up at `EFFORT_BY_PROFILE[profile][call]`,
+ * and a path carries the profile rather than a level.
  */
-function effortLine(): string {
-  const calls = Object.keys(EFFORT_BY_CALL) as GenerationCall[]
-  return calls.map((call) => `${call}=${EFFORT_BY_CALL[call]}`).join('  ')
+function effortLine(profile: GenerationProfile): string {
+  const levels = EFFORT_BY_PROFILE[profile]
+  const calls = Object.keys(levels) as GenerationCall[]
+  return calls.map((call) => `${call}=${levels[call]}`).join('  ')
 }
 
 /**
@@ -515,6 +568,7 @@ function resolvePaths(): Path[] {
     {
       label: 'automatic pass (every recording)',
       model: automatic,
+      profile: 'automatic',
       modelVar: 'MURMUR_NOTES_MODEL',
       provider: providerOf(automatic) ?? 'openai',
       missing: missingGeneratorConfig(null),
@@ -522,6 +576,10 @@ function resolvePaths(): Path[] {
     {
       label: 'regenerate with a better model (on request)',
       model: premium,
+      // Not a guess: the regenerate route is the only caller that queues a job with this profile
+      // (`src/app/api/captures/[id]/notes/route.ts`), and it is hard-coded there too. If that
+      // ever becomes conditional, this line has to stop being a constant with it.
+      profile: 'premium',
       modelVar: 'MURMUR_NOTES_MODEL_PREMIUM',
       provider: providerOf(premium) ?? 'anthropic',
       missing: missingGeneratorConfig(premium),
@@ -532,8 +590,8 @@ function resolvePaths(): Path[] {
 /** `effort` defaults to null — the generator's own per-call levels, i.e. what production sends. */
 function probeFor(path: Path, effort: string | null = null): Probe {
   return path.provider === 'anthropic'
-    ? anthropicProbe(path.model, effort)
-    : openaiProbe(path.model, effort)
+    ? anthropicProbe(path.model, path.profile, effort)
+    : openaiProbe(path.model, path.profile, effort)
 }
 
 // ---------------------------------------------------------------------------
@@ -821,6 +879,7 @@ function fillerChunkSummaries(startIndex: number): ChunkSummary[] {
  */
 async function checkChunkChain(path: Path): Promise<void> {
   const { generator, usage } = probeFor(path)
+  const levels = EFFORT_BY_PROFILE[path.profile]
 
   const summaryLabel = 'summariseChunk accepted on a full-size chunk'
   let first: { summary: string; points: string[] }
@@ -854,7 +913,7 @@ async function checkChunkChain(path: Path): Promise<void> {
   say(`  chunk summary:\n${indent(JSON.stringify(first, null, 2))}`)
 
   // One step, so the same timeout verdict applies to it as to a single-pass call.
-  reportTimeout('summariseChunk', EFFORT_BY_CALL.summariseChunk, summariseMs)
+  reportTimeout(path, 'summariseChunk', levels.summariseChunk, summariseMs)
 
   const synthesisLabel = 'synthesise accepted over a lecture\'s worth of chunk summaries'
   const summaries: ChunkSummary[] = [
@@ -892,10 +951,10 @@ async function checkChunkChain(path: Path): Promise<void> {
     `HTTP 200 in ${seconds(synthesisMs)} over ${summaries.length} chunk summaries`,
   )
   say(`  synthesised notes:\n${indent(JSON.stringify(validatedNote.value, null, 2))}`)
-  // The call this whole effort split exists for. It runs at `EFFORT_BY_CALL.synthesise`, which is
-  // deliberately lower than the other two — read the notes printed above as well as the number
-  // below, because a cheaper note that misses the point is not cheaper.
-  reportTimeout('synthesise', EFFORT_BY_CALL.synthesise, synthesisMs)
+  // The call the per-call split exists for. It runs at this path's `synthesise` level — read the
+  // notes printed above as well as the number below, because a cheaper note that misses the point
+  // is not cheaper, and an expensive one that says nothing more is not better.
+  reportTimeout(path, 'synthesise', levels.synthesise, synthesisMs)
 }
 
 /**
@@ -1038,7 +1097,7 @@ function obeyed(sections: Record<string, unknown>): string[] {
  * chunker can hand the model, not a toy.
  *
  * **This sweep varies the effort of `singlePass` and of nothing else.** It is the only call it
- * makes, so `EFFORT_BY_CALL.singlePass` is the level whose row carries the timeout verdict; every
+ * makes, so this path's `singlePass` level is the row that carries the timeout verdict; every
  * other row is a data point about what a different level would buy. The sweep says nothing about
  * `synthesise`, which runs at its own lower level and is timed by `checkChunkChain` — that
  * separation is the whole point of the per-call table, and it is why "the effort level" is no
@@ -1053,7 +1112,7 @@ async function checkEffortSweep(path: Path): Promise<void> {
 
   say(`  sweeping singlePass efforts [${efforts.join(', ')}] on a ${FULL_CHUNK.text.length}-`
     + `character chunk (CHUNK_MAX_CHARS is ${CHUNK_MAX_CHARS}); singlePass runs at `
-    + `${EFFORT_BY_CALL.singlePass} in production`)
+    + `${EFFORT_BY_PROFILE[path.profile].singlePass} in production on this path`)
   say()
 
   for (const effort of efforts) {
@@ -1086,7 +1145,7 @@ async function checkEffortSweep(path: Path): Promise<void> {
       continue
     }
 
-    reportTimeout('singlePass', effort, elapsed)
+    reportTimeout(path, 'singlePass', effort, elapsed)
     reportLecture(path, effort, usage, elapsed)
     say()
   }
@@ -1097,28 +1156,36 @@ async function checkEffortSweep(path: Path): Promise<void> {
  *
  * `MAX_GENERATION_MS` is imported from `notes/generator.ts` rather than written here, so this
  * comparison cannot drift from the number the pipeline actually enforces.
+ *
+ * "Fits" means `MIN_HEADROOM` clear of the budget, not merely under it — see that constant. A
+ * level that is not the one this call runs at on this path is reported rather than failed: it is
+ * a data point about which fix is available, not a verdict on the deployment.
  */
-function reportTimeout(call: GenerationCall, effort: string, elapsed: number): void {
-  const label = `${call} fits MAX_GENERATION_MS at effort=${effort}`
-  const budget = `${seconds(elapsed)} against MAX_GENERATION_MS of ${seconds(MAX_GENERATION_MS)}`
+function reportTimeout(
+  path: Path, call: GenerationCall, effort: string, elapsed: number,
+): void {
+  const configured = EFFORT_BY_PROFILE[path.profile][call]
+  const label = `${call} fits MAX_GENERATION_MS at effort=${effort} (${path.profile})`
+  const headroom = (MAX_GENERATION_MS - elapsed) / MAX_GENERATION_MS
+  const percent = Math.round(headroom * 100)
+  const budget = `${seconds(elapsed)} against MAX_GENERATION_MS of `
+    + `${seconds(MAX_GENERATION_MS)} (${percent}% headroom)`
 
-  if (elapsed <= MAX_GENERATION_MS) {
-    const headroom = Math.round(((MAX_GENERATION_MS - elapsed) / MAX_GENERATION_MS) * 100)
-    say(`  OK    ${label} — ${budget} (${headroom}% headroom)`)
+  if (headroom >= MIN_HEADROOM) {
+    say(`  OK    ${label} — ${budget}`)
     return
   }
 
-  if (effort !== EFFORT_BY_CALL[call]) {
-    // Informational: this level is not what production runs this call at, so it is a data point
-    // about which fix is available rather than a verdict on the deployment.
-    say(`  NOTE  over budget at effort=${effort}, which is not the level ${call} runs at `
-      + `(${EFFORT_BY_CALL[call]}) — ${budget}`)
+  if (effort !== configured) {
+    say(`  NOTE  only ${percent}% headroom at effort=${effort}, which is not the level ${call} `
+      + `runs at on the ${path.profile} path (${configured}) — ${budget}`)
     return
   }
 
   fail(
     label,
-    `${budget}. The fix is a lower effort for this call in EFFORT_BY_CALL `
+    `${budget}, under the ${Math.round(MIN_HEADROOM * 100)}% floor. `
+    + 'The fix is a lower effort for this call and path in EFFORT_BY_PROFILE '
     + '(src/notes/generator.ts) — NOT a larger MAX_GENERATION_MS on its own. That number is '
     + 'bounded three ways: by Vercel Pro\'s 300s function kill (past it the platform kills the '
     + 'function mid-step, turning a clean retryable timeout into a job stranded in `running` for '
@@ -1259,7 +1326,8 @@ async function main(): Promise<void> {
     say('-'.repeat(78))
     say(`${path.label}`)
     say(`  model ${path.model}  (from ${path.modelVar}, or its default)`)
-    say(`  provider ${path.provider}   effort per call: ${effortLine()}`)
+    say(`  provider ${path.provider}   profile ${path.profile}`)
+    say(`  effort per call: ${effortLine(path.profile)}`)
     say('-'.repeat(78))
 
     if (path.missing) {

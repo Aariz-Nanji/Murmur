@@ -101,7 +101,7 @@ describe('the routes see the test doubles', () => {
     const { after } = await import('next/server')
 
     expect(getDb()).toBe(db)                      // not a pg Pool
-    expect(createNoteGenerator(null)).toBe(generator)
+    expect(createNoteGenerator(null, 'automatic')).toBe(generator)
     expect(vi.isMockFunction(missingGeneratorConfig)).toBe(true)
 
     // And `after` is the capturing stub, not the real one — which would have thrown here.
@@ -262,6 +262,11 @@ describe('POST /api/captures/:id/notes', () => {
     const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
     expect(job.status).toBe('pending')
     expect(job.model).toBe('premium-model')
+    // The other half of "with a better model": the path, which is what decides the effort level
+    // the worker will send (`EFFORT_BY_PROFILE`, src/notes/generator.ts). Asserted separately
+    // from `model` because the route sets them separately and on purpose — a deployment whose
+    // premium model equals its automatic one still gets a genuinely different generation here.
+    expect(job.profile).toBe('premium')
   })
 
   it('refuses, and queues nothing, when the premium provider has no key', async () => {
@@ -420,6 +425,38 @@ describe('POST /api/captures', () => {
     expect(job.chunkSummaries).toEqual([])
     expect(job.chunksTotal).toBe(0)
   })
+
+  it('resets a premium regeneration back to the automatic path when the transcript changes',
+    async () => {
+      // A re-sync invalidates the notes the user was dissatisfied with, so it invalidates the
+      // premium regeneration they asked for of them too. Leaving `profile` at `premium` would
+      // silently run every future automatic pass on this capture — including ones triggered by
+      // nothing more than a corrected transcript — on the premium path's terms, which is the
+      // expensive direction for a stale field to fail in whenever that row is above the other.
+      const first = await syncCaptureRoute(request('/api/captures', true, payload))
+      const { id } = await first.json() as { id: string }
+      // The sync left a pending job, and a regenerate deliberately leaves one of those alone; the
+      // case this test is about starts from a *finished* generation the user disliked.
+      await db.update(noteJobs).set({ status: 'done' }).where(eq(noteJobs.captureId, id))
+
+      await regenerate(
+        request(`/api/captures/${id}/notes`),
+        { params: Promise.resolve({ id }) },
+      )
+      const [queued] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, id))
+      expect(queued.profile).toBe('premium')
+      expect(queued.model).toBe('premium-model')
+
+      await syncCaptureRoute(request('/api/captures', true, {
+        ...payload,
+        transcript: { ...payload.transcript, fullText: 'A corrected transcript.' },
+      }))
+
+      const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, id))
+      // Both pins cleared together, by the same reset, for the same reason.
+      expect(job.profile).toBe('automatic')
+      expect(job.model).toBeNull()
+    })
 
   it('lets a failing drain escape the callback, so Next reports it', async () => {
     const response = await syncCaptureRoute(request('/api/captures', true, payload))

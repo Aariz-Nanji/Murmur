@@ -65,13 +65,35 @@ from the schema directly, which is what makes a broken migration fail here inste
 | `DATABASE_URL` | yes | Postgres connection string. Provisioned through the Vercel Marketplace. |
 | `BOOTSTRAP_SECRET` | yes | Gates `POST /api/devices`. See below. |
 | `OPENAI_API_KEY` | for notes | Server-side only. The automatic pass runs on OpenAI, so without this no recording gets notes — `/api/jobs/run` answers `503 not_configured` rather than claiming work it cannot do. |
-| `ANTHROPIC_API_KEY` | for regeneration | Server-side only. Needed only by **Generate notes**, the explicit "redo this with a better model" action, which runs on Claude. Without it `POST /api/captures/:id/notes` answers `503` and everything else keeps working. |
+| `ANTHROPIC_API_KEY` | only if a `claude-*` model is configured | Server-side only. Nothing reaches Anthropic on a stock deployment as of 2026-09-16 — both paths default to OpenAI models. It becomes required the moment `MURMUR_NOTES_MODEL` or `MURMUR_NOTES_MODEL_PREMIUM` names a `claude-*` model, and without it the path that names one answers `503` while the other keeps working. |
 | `MURMUR_NOTES_MODEL` | no | The model the automatic pass uses. Defaults to `gpt-5.6-luna`. A `claude-*` value moves the automatic pass to Anthropic, and then `ANTHROPIC_API_KEY` becomes the required one. |
-| `MURMUR_NOTES_MODEL_PREMIUM` | no | The model a user-requested regeneration is pinned to. Defaults to `claude-opus-5`. |
+| `MURMUR_NOTES_MODEL_PREMIUM` | no | The model a user-requested regeneration is pinned to. Defaults to `gpt-6-astra` (it was `claude-opus-5` until 2026-09-16). **Check your key can call it** — `pnpm smoke:notes` answers that for free, and the development key could not on 2026-09-16 (`404 That model does not exist`). Nothing checks entitlement at request time, so a regenerate pinned to a model the key lacks is abandoned on its first attempt. A `claude-*` value moves regeneration to Anthropic, and then `ANTHROPIC_API_KEY` becomes required for that path alone. This names the *model* only: how hard a regeneration thinks is the job's path, resolved through `EFFORT_BY_PROFILE` in `src/notes/generator.ts`, and the two are set independently. |
 
 Neither key is universally required. Which one a given job needs is decided by its model name —
 the routing table is in `src/notes/factory.ts` — so **`OPENAI_API_KEY` alone is a supported
-deployment**: every recording still gets notes, and only regeneration is refused.
+deployment**, and since 2026-09-16 it is the *default* one: both paths resolve to OpenAI models
+unless a variable says otherwise, and `ANTHROPIC_API_KEY` is then unused. Point either variable at
+a `claude-*` model and that path needs the Anthropic key; the other path is unaffected.
+
+### The two paths
+
+| | automatic | premium |
+|---|---|---|
+| when | every recording, on sync | only when the user taps **Generate notes** |
+| model | `MURMUR_NOTES_MODEL`, default `gpt-5.6-luna` | `MURMUR_NOTES_MODEL_PREMIUM`, default `gpt-6-astra` |
+| reasoning effort | `medium` | `medium` — see below |
+
+Effort is a separate decision from the model, and both are recorded on the job row — `model` and
+`profile` in `note_jobs` — because the job outlives the request that queued it. The table that
+turns a path and a call into a level is `EFFORT_BY_PROFILE` in `src/notes/generator.ts`, which is
+also where the latency measurements behind each level are written down.
+
+**The premium path's effort is the same as the automatic path's today.** It was built to run at
+`max`; `pnpm smoke:notes` on 2026-09-16 measured `max` at **94.6 s on a full-size chunk against a
+90 s `MAX_GENERATION_MS`**, so it did not ship. `MAX_GENERATION_MS` was deliberately not raised to
+accommodate it — it is derived from the platform's function ceiling. The numbers, and what `xhigh`
+would have to cost to be worth measuring, are on `EFFORT_BY_PROFILE` and in
+`.superpowers/sdd/2026-09-12-notes-pipeline/premium-effort-report.md`.
 
 `src/notes/factory.ts` names the missing variable in the `503` body and never quotes any part of
 a key's value. Set both in the Vercel dashboard, the same way as `BOOTSTRAP_SECRET` below; never

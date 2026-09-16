@@ -23,7 +23,7 @@ describe('createNoteGenerator', () => {
   it('resolves null to the OpenAI default, which is what every recording runs on', async () => {
     const { createNoteGenerator } = await import('@/notes/factory')
 
-    const generator = createNoteGenerator(null)
+    const generator = createNoteGenerator(null, 'automatic')
     expect(generator).toBeInstanceOf(OpenAINoteGenerator)
     expect(generator.model).toBe('gpt-5.6-luna')
   })
@@ -33,14 +33,14 @@ describe('createNoteGenerator', () => {
 
     // The whole point of the exercise: the same factory, the same call site in `drainNoteJobs`,
     // two different clients — chosen by the string the job row already stores.
-    expect(createNoteGenerator('claude-opus-5')).toBeInstanceOf(AnthropicNoteGenerator)
-    expect(createNoteGenerator('gpt-5.6-sol')).toBeInstanceOf(OpenAINoteGenerator)
-    expect(createNoteGenerator('o4-mini')).toBeInstanceOf(OpenAINoteGenerator)
-    expect(createNoteGenerator('chatgpt-4o-latest')).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator('claude-opus-5', 'automatic')).toBeInstanceOf(AnthropicNoteGenerator)
+    expect(createNoteGenerator('gpt-5.6-sol', 'automatic')).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator('o4-mini', 'automatic')).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator('chatgpt-4o-latest', 'automatic')).toBeInstanceOf(OpenAINoteGenerator)
 
     // …and carries the requested model through, rather than resetting it to the provider default.
-    expect(createNoteGenerator('claude-opus-5').model).toBe('claude-opus-5')
-    expect(createNoteGenerator('gpt-5.6-sol').model).toBe('gpt-5.6-sol')
+    expect(createNoteGenerator('claude-opus-5', 'automatic').model).toBe('claude-opus-5')
+    expect(createNoteGenerator('gpt-5.6-sol', 'automatic').model).toBe('gpt-5.6-sol')
   })
 
   it('routes a model that did not exist when the table was written', async () => {
@@ -48,29 +48,29 @@ describe('createNoteGenerator', () => {
     // union; the point is that the next one after it will route too, so adopting a new model is
     // an environment change rather than a deploy.
     const { createNoteGenerator } = await import('@/notes/factory')
-    expect(createNoteGenerator('gpt-9-some-future-name')).toBeInstanceOf(OpenAINoteGenerator)
-    expect(createNoteGenerator('claude-some-future-name')).toBeInstanceOf(AnthropicNoteGenerator)
+    expect(createNoteGenerator('gpt-9-some-future-name', 'automatic')).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator('claude-some-future-name', 'automatic')).toBeInstanceOf(AnthropicNoteGenerator)
   })
 
   it('refuses a model no provider claims instead of silently picking one', async () => {
     // Silently defaulting would bill the wrong account and attribute the note to a model nobody
     // asked for — invisible in exactly the string (`GeneratedNote.model`) meant to reveal it.
     const { createNoteGenerator } = await import('@/notes/factory')
-    expect(() => createNoteGenerator('llama-3-70b')).toThrow(/no provider handles/)
+    expect(() => createNoteGenerator('llama-3-70b', 'automatic')).toThrow(/no provider handles/)
   })
 
   it('refuses to run without the key for the provider it just routed to', async () => {
     const { createNoteGenerator } = await import('@/notes/factory')
 
     delete process.env.OPENAI_API_KEY
-    expect(() => createNoteGenerator(null)).toThrow(/OPENAI_API_KEY/)
+    expect(() => createNoteGenerator(null, 'automatic')).toThrow(/OPENAI_API_KEY/)
     // …and the other provider is unaffected: this is per-model, not a global readiness flag.
-    expect(() => createNoteGenerator('claude-opus-5')).not.toThrow()
+    expect(() => createNoteGenerator('claude-opus-5', 'automatic')).not.toThrow()
 
     process.env.OPENAI_API_KEY = FAKE_KEY
     delete process.env.ANTHROPIC_API_KEY
-    expect(() => createNoteGenerator('claude-opus-5')).toThrow(/ANTHROPIC_API_KEY/)
-    expect(() => createNoteGenerator(null)).not.toThrow()
+    expect(() => createNoteGenerator('claude-opus-5', 'automatic')).toThrow(/ANTHROPIC_API_KEY/)
+    expect(() => createNoteGenerator(null, 'automatic')).not.toThrow()
   })
 
   it('reads both model names from the environment', async () => {
@@ -78,15 +78,40 @@ describe('createNoteGenerator', () => {
     process.env.MURMUR_NOTES_MODEL_PREMIUM = 'claude-opus-5'
     const { createNoteGenerator, premiumModel } = await import('@/notes/factory')
 
-    expect(createNoteGenerator(null).model).toBe('gpt-5.6-terra')
+    expect(createNoteGenerator(null, 'automatic').model).toBe('gpt-5.6-terra')
     expect(premiumModel()).toBe('claude-opus-5')
   })
 
-  it('keeps the premium model on Claude so a regeneration is a second opinion', async () => {
+  it('defaults the premium model to the frontier OpenAI model', async () => {
+    // It was `claude-opus-5` until 2026-09-16. The second-opinion-from-another-vendor argument
+    // that put it there is still available — see the override test below — but the default is now
+    // the model the premium path was actually measured on.
     const { createNoteGenerator, premiumModel } = await import('@/notes/factory')
 
-    expect(premiumModel()).toBe('claude-opus-5')
-    expect(createNoteGenerator(premiumModel())).toBeInstanceOf(AnthropicNoteGenerator)
+    expect(premiumModel()).toBe('gpt-6-astra')
+    expect(createNoteGenerator(premiumModel(), 'premium')).toBeInstanceOf(OpenAINoteGenerator)
+  })
+
+  it('carries the path through to the generator, alongside but apart from the model', async () => {
+    // The factory's job is to turn two independent facts off the job row into one client. It must
+    // not derive either from the other — which is exactly what the two cases below would hide if
+    // it did, since each pairs a path with a model the other path could equally be using.
+    const { createNoteGenerator } = await import('@/notes/factory')
+
+    const premium = createNoteGenerator('gpt-6-astra', 'premium')
+    expect(premium).toBeInstanceOf(OpenAINoteGenerator)
+    if (premium instanceof OpenAINoteGenerator) expect(premium.profile).toBe('premium')
+
+    // The same model on the automatic path — legitimate, if an operator points
+    // MURMUR_NOTES_MODEL at it — is still the automatic path.
+    const automatic = createNoteGenerator('gpt-6-astra', 'automatic')
+    if (automatic instanceof OpenAINoteGenerator) expect(automatic.profile).toBe('automatic')
+
+    // …and a premium job that routed to the other provider is premium there too. Nothing about
+    // the path is a property of the vendor.
+    const claude = createNoteGenerator('claude-opus-5', 'premium')
+    expect(claude).toBeInstanceOf(AnthropicNoteGenerator)
+    if (claude instanceof AnthropicNoteGenerator) expect(claude.profile).toBe('premium')
   })
 
   it('lets an environment override move a path to the other provider entirely', async () => {
@@ -95,8 +120,8 @@ describe('createNoteGenerator', () => {
     process.env.MURMUR_NOTES_MODEL_PREMIUM = 'gpt-6-astra'
     const { createNoteGenerator, premiumModel } = await import('@/notes/factory')
 
-    expect(createNoteGenerator(null)).toBeInstanceOf(AnthropicNoteGenerator)
-    expect(createNoteGenerator(premiumModel())).toBeInstanceOf(OpenAINoteGenerator)
+    expect(createNoteGenerator(null, 'automatic')).toBeInstanceOf(AnthropicNoteGenerator)
+    expect(createNoteGenerator(premiumModel(), 'premium')).toBeInstanceOf(OpenAINoteGenerator)
   })
 })
 

@@ -2,6 +2,7 @@ import {
   pgTable, pgEnum, uuid, text, integer, timestamp, jsonb, boolean, index, uniqueIndex,
 } from 'drizzle-orm/pg-core'
 import type { TranscriptSegment, NoteSections, ChunkSummary } from './types'
+import { GENERATION_PROFILES } from '@/notes/generator'
 
 export const captureTypeEnum = pgEnum('capture_type', ['lecture', 'meeting', 'dictation'])
 export const captureSourceEnum = pgEnum('capture_source', ['ios', 'macos', 'web'])
@@ -100,6 +101,16 @@ export const noteJobStatusEnum = pgEnum('note_job_status', [
 ])
 
 /**
+ * The paths a job can be queued on, taken from the seam rather than restated.
+ *
+ * `GENERATION_PROFILES` lives in `notes/generator.ts` because that is where the effort table keyed
+ * by it lives. Importing it here is what makes the column and the type one fact: a path added to
+ * the union with no migration fails to generate one, and a value in the database that the seam has
+ * never heard of cannot be written in the first place.
+ */
+export const noteJobProfileEnum = pgEnum('note_job_profile', GENERATION_PROFILES)
+
+/**
  * One note-generation job per capture, as a resumable step machine.
  *
  * The partial results live here rather than in memory because a generation run spans several
@@ -131,6 +142,23 @@ export const noteJobs = pgTable('note_jobs', {
    * for the expensive model.
    */
   model: text('model'),
+  /**
+   * Which path queued this job, and therefore how hard the model is asked to think — see
+   * `EFFORT_BY_PROFILE` in `notes/generator.ts`.
+   *
+   * Here for exactly the reason `model` above is here: the job outlives the request that queued
+   * it, and the invocation that eventually runs it has no other way to know a person asked for
+   * this one. It is a *separate* column rather than something read off `model`, because "which
+   * model" and "how hard to think" are two decisions the caller makes independently. Deriving the
+   * second from the first would mean that pointing `MURMUR_NOTES_MODEL_PREMIUM` at the model the
+   * automatic pass already uses silently downgrades every regeneration, and that changing either
+   * variable retroactively reinterprets jobs already queued under the old value.
+   *
+   * An enum rather than free text, and its members come from `GENERATION_PROFILES` on the seam, so
+   * the column and the type cannot drift. Adding a third path is then an `ALTER TYPE` — a
+   * deliberate migration rather than a string that happens to appear in an insert.
+   */
+  profile: noteJobProfileEnum('profile').notNull().default('automatic'),
   /** Operator-facing only. Never contains credential material or raw model output. */
   lastError: text('last_error'),
   /**

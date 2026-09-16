@@ -9,8 +9,9 @@ import {
 } from '@/notes/prompts'
 import { validateNoteSections, validateChunkSummary } from '@/notes/validate'
 import {
-  GenerationError, MAX_GENERATION_MS, EFFORT_BY_CALL,
+  GenerationError, MAX_GENERATION_MS, EFFORT_BY_PROFILE,
   type GeneratedNote, type NoteGenerator, type GenerationEffort,
+  type GenerationProfile, type GenerationCall,
 } from '@/notes/generator'
 import type { Chunk } from '@/notes/chunking'
 import type { ChunkSummary } from '@/db/types'
@@ -26,8 +27,22 @@ import type { ChunkSummary } from '@/db/types'
  */
 export const DEFAULT_MODEL = 'claude-sonnet-5'
 
-/** What a user-requested regeneration runs on. */
-export const PREMIUM_MODEL = 'claude-opus-5'
+/**
+ * There is no `PREMIUM_MODEL` here any more, and there was one — `claude-opus-5`, exported for
+ * `notes/factory.ts` to use as the default for `MURMUR_NOTES_MODEL_PREMIUM`.
+ *
+ * It moved to `notes/openai.ts` on 2026-09-16 along with the default itself (`gpt-6-astra`). Two
+ * things follow, and only one of them is about Anthropic. The premium path did not stop being
+ * available on this provider: pointing `MURMUR_NOTES_MODEL_PREMIUM` at any `claude-` model routes
+ * here, on the premium path, with nothing else to change. What it stopped being is *this file's*
+ * fact — a constant naming "what regeneration runs on" that lives in one of the two providers is
+ * a claim the other provider cannot see, and it was wrong the moment the answer was a model this
+ * file does not serve.
+ *
+ * `DEFAULT_MODEL` above is a different kind of constant and stays: it answers "which Claude model
+ * does a `claude-` job with no more specific pin get", which is a question only this file can
+ * answer.
+ */
 
 /**
  * Effort is no longer a constant of this file.
@@ -38,9 +53,11 @@ export const PREMIUM_MODEL = 'claude-opus-5'
  * calls were comfortably inside, so the level had to belong to the call rather than to the
  * provider. The 300s ceiling has since put all three back at `DEFAULT_EFFORT`, but the shape
  * stays: a per-provider constant could not express a per-call finding, and the next such finding
- * would have to invent it again. It lives on the seam, in `EFFORT_BY_CALL`
- * (`notes/generator.ts`), which is also where the measurements are recorded. This file's job is
- * only to spell it the way this API spells it: `output_config.effort`.
+ * would have to invent it again. The table has since gained a second dimension — the *path*, so a
+ * user's regeneration can be worth a different level from the automatic pass — which a
+ * per-provider constant could not have expressed either. It lives on the seam, in
+ * `EFFORT_BY_PROFILE` (`notes/generator.ts`), which is also where the measurements are recorded.
+ * This file's job is only to spell it the way this API spells it: `output_config.effort`.
  */
 
 /**
@@ -200,14 +217,33 @@ export interface MessageCreator {
  */
 export class AnthropicNoteGenerator implements NoteGenerator {
   readonly model: string
+  /** See the twin field on `OpenAINoteGenerator`; the reasoning is identical and not repeated. */
+  readonly profile: GenerationProfile
   private readonly client: MessageCreator
 
-  constructor(options: { client?: MessageCreator; model?: string } = {}) {
+  constructor(
+    options: {
+      client?: MessageCreator; model?: string; profile?: GenerationProfile
+    } = {},
+  ) {
     this.model = options.model ?? DEFAULT_MODEL
+    this.profile = options.profile ?? 'automatic'
     this.client = options.client ?? (new Anthropic({
       timeout: REQUEST_TIMEOUT_MS,
       maxRetries: MAX_RETRIES,
     }) as unknown as MessageCreator)
+  }
+
+  /**
+   * The level this generator's path runs one call at.
+   *
+   * A lookup rather than a stored value, because it is two facts — the path and the call — and
+   * only one of them is a property of this object. `GenerationCall` keeps the argument honest: it
+   * is derived from `NoteGenerator`'s own methods, so a name that is not a call this seam makes
+   * does not compile, and a fourth method makes the table incomplete before it makes this wrong.
+   */
+  private effortFor(call: GenerationCall): GenerationEffort {
+    return EFFORT_BY_PROFILE[this.profile][call]
   }
 
   /**
@@ -219,7 +255,8 @@ export class AnthropicNoteGenerator implements NoteGenerator {
     chunk: Chunk, vocabulary: string[],
   ): Promise<{ summary: string; points: string[] }> {
     const { value } = await this.ask(
-      buildChunkPrompt(chunk, vocabulary), chunkSummarySchema(), EFFORT_BY_CALL.summariseChunk,
+      buildChunkPrompt(chunk, vocabulary), chunkSummarySchema(),
+      this.effortFor('summariseChunk'),
     )
     const validated = validateChunkSummary(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
@@ -230,7 +267,7 @@ export class AnthropicNoteGenerator implements NoteGenerator {
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
   ): Promise<GeneratedNote> {
     return this.notes(
-      type, buildSynthesisPrompt(type, summaries, vocabulary), EFFORT_BY_CALL.synthesise,
+      type, buildSynthesisPrompt(type, summaries, vocabulary), this.effortFor('synthesise'),
     )
   }
 
@@ -238,7 +275,7 @@ export class AnthropicNoteGenerator implements NoteGenerator {
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
   ): Promise<GeneratedNote> {
     return this.notes(
-      type, buildSinglePassPrompt(type, chunk, vocabulary), EFFORT_BY_CALL.singlePass,
+      type, buildSinglePassPrompt(type, chunk, vocabulary), this.effortFor('singlePass'),
     )
   }
 
