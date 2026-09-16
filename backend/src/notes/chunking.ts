@@ -1,14 +1,58 @@
 import type { TranscriptSegment } from '@/db/types'
 
 /**
- * Roughly 15k characters ≈ 4k tokens of transcript per chunk.
+ * 5,000 characters ≈ 1.25k tokens of transcript per chunk — about six minutes of speech.
  *
- * Chosen so a chunk plus its prompt and reply fits comfortably in one bounded model call, which
- * is what keeps a single job step well inside a serverless function's time limit. This bounds
- * what the *model* sees per call; it does not bound what the process holds, which is the whole
- * transcript either way.
+ * This number is a measurement, not a preference. It was 15,000 until `pnpm smoke:notes` timed
+ * real calls against it for the first time. Every figure below is wall clock from that script
+ * against `claude-sonnet-5` at `effort: 'medium'` — the model and effort level the automatic pass
+ * actually runs on — on a chunk packed to the budget the chunker would produce. Runs on
+ * 2026-09-14 (15,000 and 6,000, one run each) and 2026-09-14 plus 2026-09-16 (5,000, two runs):
+ *
+ *   budget   actual   summariseChunk   singlePass     synthesise (over N chunk summaries)
+ *   15,000   14,895   36.0s, 37.4s, 46.8s and 55.6s across four calls — all over budget
+ *    6,000    5,998   8.7s             27.4s          38.3s  (12)
+ *    5,000    4,989   8.0s, 10.8s      25.7s, 26.2s   40.8s, 42.8s  (14)
+ *
+ * Three things that table says and a median would not:
+ *
+ *   - The comment that used to live here claimed 15,000 "fits comfortably in one bounded model
+ *     call". It did not fit at all: every call was over `MAX_GENERATION_MS` (35s,
+ *     `notes/generator.ts`).
+ *   - The spread matters more than the middle. 36.0s to 55.6s on identical input is a 1.55×
+ *     range, so the budget has to be sized against the *worst* call rather than the typical one.
+ *     That is why this sits well under the naive "whatever divides the median into 35s" answer.
+ *   - Latency here is essentially output-bound: every call measured came in near 100 output
+ *     tokens per second. So this constant governs a call's latency only to the extent it governs
+ *     that call's *output*. Which is the caveat below.
+ *
+ * `MAX_GENERATION_MS` was deliberately *not* raised to meet the latency. It is the last term of a
+ * chain that starts at Vercel Hobby's 60s function kill (written out on `REQUEST_TIMEOUT_MS` in
+ * `notes/anthropic.ts`); past that ceiling the platform kills the function mid-step, which turns
+ * a clean retryable timeout into a job stranded in `running` for five minutes.
+ *
+ * At 5,000 the two calls this constant controls are comfortably inside the budget: `summariseChunk`
+ * worst 10.8s (69% headroom) and `singlePass` worst 26.2s (25% headroom). `synthesise` is not, and
+ * shrinking the chunk cannot make it so — its input is the chunk summaries, so fewer characters
+ * per chunk means *more* summaries to fold together, and it got worse as the chunk got smaller
+ * (38.3s at 6,000, 42.8s at 5,000). It is over `MAX_GENERATION_MS` at every size tried. That is a
+ * live problem with a different fix — a lower `EFFORT`, a shorter note schema, a hierarchical
+ * synthesis, or a larger platform ceiling — and it is recorded, not solved, here. See
+ * `.superpowers/sdd/2026-09-12-notes-pipeline/retune-report.md`.
+ *
+ * Smaller chunks are not free on the phone either. A 90-minute lecture (~17,000 tokens) is 14
+ * chunks, so 14 `summariseChunk` calls plus one `synthesise` — 15 model calls, and since the
+ * server runs at most one step per request, 15 separate `/api/jobs/run` invocations. With a
+ * couple of iterations lost to post-sync contention that is ~17 against the phone's
+ * `maxIterations` of 12 (`NoteQueueBounds` in `Sources/MurmurKit/Sync/NoteJobDriver.swift`), so a
+ * long lecture needs **two** nudges rather than one. Deliberate, and the cheaper side of the
+ * trade: a deferred step resumes on the next refresh, whereas a killed function strands the job
+ * in `running` for five minutes.
+ *
+ * This bounds what the *model* sees per call; it does not bound what the process holds, which is
+ * the whole transcript either way.
  */
-export const CHUNK_MAX_CHARS = 15_000
+export const CHUNK_MAX_CHARS = 5_000
 
 export interface Chunk {
   index: number

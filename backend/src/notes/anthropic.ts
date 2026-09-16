@@ -73,9 +73,32 @@ const MAX_TOKENS = 16_000
  * a worker that is merely slow is never declared dead while it is still working. At 35s it is
  * nowhere near it; the ceiling is what binds.
  *
- * Task 9 measures real latency on a real lecture. If a 15,000-character chunk cannot be
- * summarised inside 35s, the fix is a platform with a larger ceiling — not a larger number here,
- * because on Hobby anything larger simply means the kill happens mid-call instead of the timeout.
+ * Measured rather than assumed, and the assumption lost. `pnpm smoke:notes` on 2026-09-14 timed
+ * this model at `EFFORT` on a chunk packed to the then-current `CHUNK_MAX_CHARS` of 15,000
+ * (14,895 characters in practice): 36.0s, 37.4s, 46.8s and 55.6s across four calls, plus 56.9s
+ * at `high` (`in=6602 out=5492`). Every one of them is over the 35s above, and the 1.55× spread
+ * between the fastest and the slowest means no timeout could have been sized against them anyway.
+ *
+ * The number above did not move, because it cannot: on Hobby a larger value here does not buy
+ * time, it only moves the deadline past the platform's, so the kill happens mid-call instead of
+ * the timeout firing — which is a job stranded in `running` for five minutes instead of a clean
+ * retry. What moved was `CHUNK_MAX_CHARS` (`notes/chunking.ts`), from 15,000 to 5,000, since
+ * latency tracks output length and output length tracks input length. The re-measurement at
+ * 5,000 is recorded on that constant.
+ *
+ * One caveat, because this comment used to imply the chunk size was a general-purpose fix and
+ * the re-measurement proved it is not. Latency here is essentially output-bound — every call
+ * measured on 2026-09-14 came in around 100 output tokens per second, on both models — so the
+ * chunk size only governs the calls whose output the chunk governs. It does: `summariseChunk`
+ * fell from over budget to 8.0s, and `singlePass` to 25.7s. It does not govern `synthesise`,
+ * whose input is the chunk summaries and whose output is a whole note. Shrinking the chunk made
+ * that call *worse* — 38.3s at 6,000 chars/12 summaries, 40.8s at 5,000 chars/14 summaries —
+ * because fewer characters per chunk means more chunks and so more summaries to fold together.
+ * `synthesise` is therefore over `MAX_GENERATION_MS` at every chunk size tried, and no value of
+ * `CHUNK_MAX_CHARS` will bring it under. Fixing it needs a different lever — a lower `EFFORT`, a
+ * shorter note schema, a hierarchical synthesis, or a platform with a larger ceiling — and that
+ * is an open decision, not something this constant settles. See the retune report in
+ * `.superpowers/sdd/2026-09-12-notes-pipeline/retune-report.md`.
  */
 const REQUEST_TIMEOUT_MS = MAX_GENERATION_MS
 

@@ -56,10 +56,12 @@ function fenceCounts(prompt: string): { open: number; close: number } {
  * Every builder that puts untrusted text in front of the model, with an adapter that routes a
  * hostile string through whatever that builder's untrusted input happens to be.
  *
- * All three are covered deliberately. `job.ts` picks `singlePass` whenever there is one chunk,
- * and `CHUNK_MAX_CHARS` is 15,000 — so for any recording shorter than about an hour,
- * `buildSinglePassPrompt` is the *only* builder that ever sees a raw transcript. Testing the
- * fence through `buildChunkPrompt` alone tests the path that almost never runs.
+ * All three are covered deliberately. `job.ts` picks `singlePass` whenever there is one chunk, and
+ * `CHUNK_MAX_CHARS` is 5,000 — roughly six minutes of speech — so `buildSinglePassPrompt` is
+ * the only builder a short recording ever reaches, while every lecture-length one goes through
+ * `buildChunkPrompt` and then `buildSynthesisPrompt`. Covering one and not the other would test
+ * whichever half today's chunk size happens to make rare, which is exactly the assumption that
+ * moved on 2026-09-14 when `CHUNK_MAX_CHARS` came down from 15,000.
  */
 const builders = [
   {

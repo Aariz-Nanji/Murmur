@@ -15,8 +15,12 @@
  *      fetched first and the configured name checked against it, before a cent is spent.
  *   3. Whether a real chunk fits `MAX_GENERATION_MS`. That constant is 35s, and it is not a free
  *      parameter — it is the last term of a chain that starts at Vercel Hobby's 60s function kill
- *      (written out in full on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`). Nobody has ever
- *      timed a `CHUNK_MAX_CHARS`-sized call against it. If it does not fit, the fix is smaller
+ *      (written out in full on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`). This is the check
+ *      that has already earned its keep: the first run with a real key, on 2026-09-14, timed
+ *      36.0s, 37.4s, 46.8s and 55.6s at `claude-sonnet-5` / `medium` on the then-current
+ *      15,000-character chunk — every call over budget — and `CHUNK_MAX_CHARS` came down to
+ *      5,000 as a result. Re-run it whenever the model, the effort level or the chunk size
+ *      changes, because all three move this number. If it does not fit, the fix is smaller
  *      chunks or a lower effort level — never a bigger timeout, because past the ceiling the
  *      platform kills the function mid-step and the job strands in `running` for five minutes,
  *      which is the exact outcome the whole chain exists to prevent.
@@ -30,8 +34,9 @@
  * make a run pass.
  *
  * **Both code paths, not just the short one.** `advanceJob` takes the single-pass branch only
- * when the whole transcript fits one chunk; anything past roughly an hour — the stated target
- * workload — takes the chunk-then-synthesise branch *exclusively*. That branch has its own
+ * when the whole transcript fits one chunk; anything past roughly six or seven minutes of speech
+ * — far short of the stated target workload — takes the chunk-then-synthesise branch
+ * *exclusively*. That branch has its own
  * schema (`chunkSummarySchema`), its own schema name, and its own two prompts, none of which the
  * type checker can validate against a live API. A schema a provider rejects is a 400, a 400 is
  * non-retryable, and a non-retryable failure abandons the capture on its **first** attempt — so
@@ -87,6 +92,37 @@ const LECTURE_TRANSCRIPT_TOKENS = 17_000
 
 /** The usual English rule of thumb, used only to turn `CHUNK_MAX_CHARS` into a token count. */
 const CHARS_PER_TOKEN = 4
+
+/**
+ * How a 90-minute lecture decomposes at the current `CHUNK_MAX_CHARS`. Derived once, used twice.
+ *
+ * Derived rather than written down because the two places that needed it drifted apart the
+ * instant `CHUNK_MAX_CHARS` moved. `FILLER_COUNT` below used to be a literal `5`, justified by
+ * "the chunk count a 90-minute transcript produces at `CHUNK_MAX_CHARS`" — true at 15,000, false
+ * at 5,000, and wrong in the direction that flatters the result: the synthesis call would have
+ * been measured on a third of the input production hands it, and synthesis turned out to be the
+ * one call in the pipeline that does not fit the budget.
+ */
+const LECTURE_CHUNKS = Math.max(
+  1,
+  Math.ceil(LECTURE_TRANSCRIPT_TOKENS / (CHUNK_MAX_CHARS / CHARS_PER_TOKEN)),
+)
+
+/** One `summariseChunk` per chunk plus one `synthesise`, unless the whole thing fits one chunk. */
+const LECTURE_CALLS = LECTURE_CHUNKS === 1 ? 1 : LECTURE_CHUNKS + 1
+
+/**
+ * The phone's per-nudge ceilings, from `NoteQueueBounds` in
+ * `Sources/MurmurKit/Sync/NoteJobDriver.swift`, read on 2026-09-14.
+ *
+ * A hand copy, and one nothing in CI can check — a Swift file is not importable from here. Kept
+ * anyway, because a projection of "13 model calls" means nothing on its own and everything once
+ * it is put next to "one nudge allows 12 invocations". Each model call is one step, and the
+ * server does at most one step per `/api/jobs/run`, so calls and invocations are the same count.
+ * If you change either bound, change it there first and re-read it here.
+ */
+const PHONE_MAX_ITERATIONS = 12
+const PHONE_MAX_DURATION_MS = 300_000
 
 /**
  * The measurement client's timeout, deliberately well above `MAX_GENERATION_MS`.
@@ -698,12 +734,13 @@ async function checkRequestShape(path: Path): Promise<boolean> {
  * across sections) only appear at the real width. The text is taken from the same lecture so the
  * synthesis has something coherent to work with; `points` are real sentences for the same reason.
  */
-const FILLER_COUNT = 5
+const FILLER_COUNT = Math.max(1, LECTURE_CHUNKS - 1)
 
 function fillerChunkSummaries(startIndex: number): ChunkSummary[] {
-  // Cut from the back half of the lecture, so with a real first summary in front of them the
-  // total is six — the chunk count a 90-minute transcript produces at `CHUNK_MAX_CHARS` (see
-  // `reportLecture`).
+  // Cut from the back half of the lecture, so that with a real first summary in front of them the
+  // total is `LECTURE_CHUNKS` — the chunk count a 90-minute transcript produces at the current
+  // `CHUNK_MAX_CHARS` (see `reportLecture`). Derived, so that lowering `CHUNK_MAX_CHARS` widens
+  // this call the way it widens the real one instead of leaving it measuring the old shape.
   const tail = LECTURE.slice(Math.floor(LECTURE.length / 2))
   const per = Math.max(3, Math.floor(tail.length / FILLER_COUNT))
 
@@ -726,8 +763,14 @@ function fillerChunkSummaries(startIndex: number): ChunkSummary[] {
 /**
  * Check 3 — the chunked path, which is the only path a real lecture takes.
  *
- * `CHUNK_MAX_CHARS` is 15k characters, so anything over roughly an hour never reaches
- * `singlePass` at all. Everything that is unique to the long path — `chunkSummarySchema()`, the
+ * `CHUNK_MAX_CHARS` is 5,000 characters, and the script's own assumptions put a 90-minute lecture
+ * at 17,000 tokens — about 756 characters of transcript per minute — so anything past roughly
+ * six or seven minutes of speech never reaches `singlePass` at all. (The figure here used to read
+ * "15k characters, so anything over roughly an hour", which was wrong on both halves even before
+ * the chunk shrank: 15,000 characters is around twenty minutes at that rate, not sixty. The long
+ * path has always been the common one, not the exceptional one.)
+ *
+ * Everything that is unique to it — `chunkSummarySchema()`, the
  * chunk schema name, `buildChunkPrompt`, `buildSynthesisPrompt`, `validateChunkSummary` — had
  * never been near a provider before this check existed, and the way that fails is maximally
  * unhelpful: a schema the API rejects is a 400, a 400 is classified non-retryable, and
@@ -753,7 +796,8 @@ async function checkChunkChain(path: Path): Promise<void> {
       `${describeError(error)}\n        A 4xx here means chunkSummarySchema() in `
       + 'src/notes/prompts.ts, or the chunk schema name in '
       + `src/notes/${path.provider}.ts, is not something this API accepts. This is the path `
-      + 'every recording over about an hour takes, and a 400 is non-retryable — so the capture '
+      + 'every recording over about six minutes takes, and a 400 is non-retryable — so the '
+      + 'capture '
       + 'is abandoned on its first attempt.',
     )
     return
@@ -1047,9 +1091,8 @@ function reportTimeout(path: Path, effort: string, elapsed: number): void {
  * lecture through the deployed pipeline once and reading the bill.
  */
 function reportLecture(path: Path, effort: string, usage: Usage, elapsed: number): void {
-  const tokensPerChunk = CHUNK_MAX_CHARS / CHARS_PER_TOKEN
-  const chunks = Math.max(1, Math.ceil(LECTURE_TRANSCRIPT_TOKENS / tokensPerChunk))
-  const calls = chunks === 1 ? 1 : chunks + 1
+  const chunks = LECTURE_CHUNKS
+  const calls = LECTURE_CALLS
 
   const projected: Usage = {
     calls,
@@ -1069,12 +1112,31 @@ function reportLecture(path: Path, effort: string, usage: Usage, elapsed: number
   say(
     `        assumes ${LECTURE_TRANSCRIPT_TOKENS} tokens of transcript, `
     + `${CHARS_PER_TOKEN} chars/token, chunks at CHUNK_MAX_CHARS=${CHUNK_MAX_CHARS}, and that `
-    + 'every call costs what this full-size one did — an upper bound, since synthesis reads '
-    + 'summaries rather than a chunk.',
+    + 'every call costs what this single-pass one did — a loose upper bound on time, and one that '
+    + 'hides the real shape. Measured on 2026-09-14, the per-chunk summaries are much cheaper '
+    + 'than this call (8.0s against 25.7s) and the one synthesis call is dearer than it (40.8s), '
+    + 'so the total above overstates the wall clock while understating the worst single step. '
+    + 'Read the per-call verdicts above, not this line, for the timeout question.',
   )
+  // The consequence a user actually feels. The server does one step per `/api/jobs/run`, so the
+  // call count above *is* the invocation count, and the phone's loop caps invocations per nudge.
+  // Polling contention costs a few more on top: an invocation that arrives while another worker
+  // holds the claimed row is answered immediately with nothing done, and still spends an
+  // iteration.
+  const contention = 2
+  const nudges = Math.ceil((calls + contention) / PHONE_MAX_ITERATIONS)
+  const wallMs = elapsed * calls
   say(
-    `        those ${calls} calls are ${calls} separate drain invocations, one step each, so `
-    + 'wall-clock to finished notes is dominated by the phone\'s polling interval, not by this.',
+    `        those ${calls} calls are ${calls} separate /api/jobs/run invocations, one step each, `
+    + `against the phone's maxIterations of ${PHONE_MAX_ITERATIONS} and maxDuration of `
+    + `${seconds(PHONE_MAX_DURATION_MS)} per nudge (NoteQueueBounds). With ~${contention} `
+    + `iterations lost to post-sync contention that is ${calls + contention} of `
+    + `${PHONE_MAX_ITERATIONS}, ~${seconds(wallMs)} of model time against `
+    + `${seconds(PHONE_MAX_DURATION_MS)}: `
+    + (nudges <= 1 && wallMs <= PHONE_MAX_DURATION_MS
+      ? 'one nudge finishes a 90-minute lecture.'
+      : `${Math.max(nudges, Math.ceil(wallMs / PHONE_MAX_DURATION_MS))} nudges. The rest resumes `
+        + 'on the next refresh, which is a delay rather than a loss — the job is durable.'),
   )
 }
 
