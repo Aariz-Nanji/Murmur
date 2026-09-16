@@ -32,28 +32,31 @@ export const DEFAULT_MODEL = 'gpt-5.6-luna'
 /**
  * What a user-requested regeneration runs on, unless `MURMUR_NOTES_MODEL_PREMIUM` says otherwise.
  *
- * Chosen from the same `ChatModel` union in `node_modules/openai/resources/shared.d.ts` that
- * `DEFAULT_MODEL` came from. Astra is the frontier model in the current catalogue, which is what
- * "regenerate with a better model" is asking for; `DEFAULT_MODEL` stays on Luna because the
- * automatic pass is high-volume and extraction-shaped.
+ * A pro-tier model rather than the frontier one, because the frontier one is not callable here —
+ * see below. `DEFAULT_MODEL` stays on Luna because the automatic pass is high-volume and
+ * extraction-shaped; this path runs only when a user looks at a set of notes and asks for better.
  *
- * **Unverified against a real account, and known to fail against at least one.** The SDK's union
- * says what the API recognises; it says nothing about entitlement, and the two differ here.
- * `pnpm smoke:notes` on 2026-09-16 got `404 That model does not exist` for this name on the
- * development key, whose 125 visible models run `gpt-5.6-luna`, `-sol` and `-terra` but stop
- * short of the gpt-6 family. The consequence on such a deployment is not a graceful one: nothing
- * in `missingGeneratorConfig` checks entitlement, so a regenerate enqueues, the job claims, the
- * call 404s, and a 404 is a non-retryable `GenerationError` — the capture is abandoned on its
- * first attempt with the operator-facing reason in `last_error`. **Run `pnpm smoke:notes` against
- * the deployment's own key before trusting this default, and set
- * `MURMUR_NOTES_MODEL_PREMIUM` to a model that key can actually call if it cannot.** Check 1 of
- * that script exists for precisely this and costs nothing to run.
+ * **Entitlement is the constraint, not the SDK's union.** That union says what the API
+ * recognises; it says nothing about what a given key may call, and the two differ. This was
+ * `gpt-6-astra` until 2026-09-16, when the account's models endpoint returned 125 models running
+ * up to `gpt-5.6-luna`/`-sol`/`-terra` and no gpt-6 family at all — so every regenerate would
+ * have 404'd. That failure is not graceful: nothing in `missingGeneratorConfig` checks
+ * entitlement, so the job enqueues, claims, 404s, and a 404 is a non-retryable `GenerationError`,
+ * abandoning the capture on its first attempt. `gpt-5.5-pro` was confirmed present on that same
+ * endpoint.
+ *
+ * **Its latency is unmeasured.** `max` effort was already rejected for the premium path because
+ * `singlePass` ran 94.6s against a 90s `MAX_GENERATION_MS`, and a pro-tier model is unlikely to
+ * be quicker. If this one overruns, a regenerate fails cleanly after three attempts rather than
+ * breaking anything — but **run `pnpm smoke:notes` against the deployment's own key before
+ * trusting it**, both for entitlement and for the clock. Check 1 of that script exists for
+ * precisely this and costs nothing to run.
  *
  * This constant names the premium *model* and nothing else. What the premium path is worth
  * spending in thinking is the `premium` row of `EFFORT_BY_PROFILE` on the seam, decided
  * separately and from its own measurements.
  */
-export const PREMIUM_MODEL = 'gpt-6-astra'
+export const PREMIUM_MODEL = 'gpt-5.5-pro'
 
 /**
  * Reasoning effort is no longer a constant of this file, and used to be one in two files at once.

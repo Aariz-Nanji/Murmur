@@ -82,13 +82,13 @@ describe('createNoteGenerator', () => {
     expect(premiumModel()).toBe('claude-opus-5')
   })
 
-  it('defaults the premium model to the frontier OpenAI model', async () => {
+  it('defaults the premium model to a pro-tier OpenAI model', async () => {
     // It was `claude-opus-5` until 2026-09-16. The second-opinion-from-another-vendor argument
     // that put it there is still available — see the override test below — but the default is now
     // the model the premium path was actually measured on.
     const { createNoteGenerator, premiumModel } = await import('@/notes/factory')
 
-    expect(premiumModel()).toBe('gpt-6-astra')
+    expect(premiumModel()).toBe('gpt-5.5-pro')
     expect(createNoteGenerator(premiumModel(), 'premium')).toBeInstanceOf(OpenAINoteGenerator)
   })
 

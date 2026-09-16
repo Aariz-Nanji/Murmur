@@ -67,7 +67,7 @@ from the schema directly, which is what makes a broken migration fail here inste
 | `OPENAI_API_KEY` | for notes | Server-side only. The automatic pass runs on OpenAI, so without this no recording gets notes — `/api/jobs/run` answers `503 not_configured` rather than claiming work it cannot do. |
 | `ANTHROPIC_API_KEY` | only if a `claude-*` model is configured | Server-side only. Nothing reaches Anthropic on a stock deployment as of 2026-09-16 — both paths default to OpenAI models. It becomes required the moment `MURMUR_NOTES_MODEL` or `MURMUR_NOTES_MODEL_PREMIUM` names a `claude-*` model, and without it the path that names one answers `503` while the other keeps working. |
 | `MURMUR_NOTES_MODEL` | no | The model the automatic pass uses. Defaults to `gpt-5.6-luna`. A `claude-*` value moves the automatic pass to Anthropic, and then `ANTHROPIC_API_KEY` becomes the required one. |
-| `MURMUR_NOTES_MODEL_PREMIUM` | no | The model a user-requested regeneration is pinned to. Defaults to `gpt-6-astra` (it was `claude-opus-5` until 2026-09-16). **Check your key can call it** — `pnpm smoke:notes` answers that for free, and the development key could not on 2026-09-16 (`404 That model does not exist`). Nothing checks entitlement at request time, so a regenerate pinned to a model the key lacks is abandoned on its first attempt. A `claude-*` value moves regeneration to Anthropic, and then `ANTHROPIC_API_KEY` becomes required for that path alone. This names the *model* only: how hard a regeneration thinks is the job's path, resolved through `EFFORT_BY_PROFILE` in `src/notes/generator.ts`, and the two are set independently. |
+| `MURMUR_NOTES_MODEL_PREMIUM` | no | The model a user-requested regeneration is pinned to. Defaults to `gpt-5.5-pro` (it was `claude-opus-5`, then briefly `gpt-6-astra`, on 2026-09-16). **Check your key can call it** — `pnpm smoke:notes` answers that for free, and it is why the default moved: the development key got `404 That model does not exist` for `gpt-6-astra`. Nothing checks entitlement at request time, so a regenerate pinned to a model the key lacks is abandoned on its first attempt. A `claude-*` value moves regeneration to Anthropic, and then `ANTHROPIC_API_KEY` becomes required for that path alone. This names the *model* only: how hard a regeneration thinks is the job's path, resolved through `EFFORT_BY_PROFILE` in `src/notes/generator.ts`, and the two are set independently. |
 
 Neither key is universally required. Which one a given job needs is decided by its model name —
 the routing table is in `src/notes/factory.ts` — so **`OPENAI_API_KEY` alone is a supported
@@ -80,7 +80,7 @@ a `claude-*` model and that path needs the Anthropic key; the other path is unaf
 | | automatic | premium |
 |---|---|---|
 | when | every recording, on sync | only when the user taps **Generate notes** |
-| model | `MURMUR_NOTES_MODEL`, default `gpt-5.6-luna` | `MURMUR_NOTES_MODEL_PREMIUM`, default `gpt-6-astra` |
+| model | `MURMUR_NOTES_MODEL`, default `gpt-5.6-luna` | `MURMUR_NOTES_MODEL_PREMIUM`, default `gpt-5.5-pro` |
 | reasoning effort | `medium` | `medium` — see below |
 
 Effort is a separate decision from the model, and both are recorded on the job row — `model` and
