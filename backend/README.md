@@ -103,8 +103,10 @@ nothing was checked for. It reads `.env.local` through `dotenv`, runs whichever 
    `EFFORT_BY_CALL` (`src/notes/generator.ts`); a smaller `CHUNK_MAX_CHARS` is a lever only for the
    two calls a chunk is the input to, and measurably makes `synthesise` *worse*, since that call
    folds chunk summaries and a smaller chunk yields more of them. It is **never** a larger
-   `MAX_GENERATION_MS`, because past Vercel Hobby's 60s ceiling the platform kills the function
-   mid-step and strands the job in `running` for five minutes.
+   `MAX_GENERATION_MS` on its own: that number is bounded by Vercel Pro's 300s function ceiling
+   (past it the platform kills the function mid-step and strands the job in `running` for five
+   minutes), by `claimNextJob`'s 300s stranded-job window, and by how many steps one drain has to
+   fit. The whole chain is written out on `REQUEST_TIMEOUT_MS` in `src/notes/anthropic.ts`.
 4. **What does a lecture cost?** Tokens and wall clock per call, extrapolated to a 90-minute
    lecture with the assumptions printed alongside. Dollar figures appear only if you supply rates
    — see `MURMUR_SMOKE_PRICES` below — because a price written from memory is worse than no price
@@ -306,14 +308,15 @@ So the entry was inert and its only observable effect was one `405` a day in the
 worse than nothing, because a recurring expected error in a log is how people learn to stop
 reading logs.
 
-**If you move to a paid plan and want it back**, the change is: add a `GET` to
-`src/app/api/jobs/run/route.ts` that accepts `Authorization: Bearer $CRON_SECRET` alongside the
-device key — Vercel's documented pattern — set `CRON_SECRET` in the project environment, and put
-the `crons` block back. That is a change to the endpoint's auth model, and a second credential on
-a money-spending endpoint should be a decision rather than a side effect, which is why it has not
-been made speculatively.
+**If you want it back**, the change is: add a `GET` to `src/app/api/jobs/run/route.ts` that
+accepts `Authorization: Bearer $CRON_SECRET` alongside the device key — Vercel's documented
+pattern — set `CRON_SECRET` in the project environment, and put the `crons` block back. That is a
+change to the endpoint's auth model, and a second credential on a money-spending endpoint should
+be a decision rather than a side effect, which is why it has not been made speculatively. The
+project is on **Pro** as of 2026-09-16, so the once-a-day cron limit that made this pointless on
+Hobby no longer applies — but the argument above has never rested on the schedule.
 
-Note also that a *daily* sweep could not keep the queue moving even if it ran: each invocation
-drains for at most `DRAIN_BUDGET_MS` (50s) and does one step per job, and **Hobby-plan projects
-only get one cron run per day**. If you ever find yourself relying on a cron here, the queue has
-already been stuck for hours and the phone is the thing to look at.
+One thing the plan move *did* change: an invocation drains for up to `DRAIN_BUDGET_MS` (290s) and
+now fits at least three whole steps rather than exactly one, so a sweep that does run gets
+meaningfully further. If you ever find yourself relying on a cron here, though, the queue has
+already been stuck and the phone is the thing to look at.

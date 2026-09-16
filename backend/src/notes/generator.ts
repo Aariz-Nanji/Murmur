@@ -44,11 +44,19 @@ export interface GeneratedNote {
  * required to enforce it — `anthropic.ts` passes it to the SDK as the per-request timeout — and
  * one that does not (`FakeNoteGenerator`) trivially satisfies it.
  *
- * The value is derived from the deployment's function ceiling; the whole chain of arithmetic is
- * written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. Raising it in isolation is a bug:
- * it is one of four numbers that only make sense together.
+ * The value is derived from the deployment's function ceiling and from the slowest call ever
+ * measured against it; the whole chain of arithmetic is written out on `REQUEST_TIMEOUT_MS` in
+ * `notes/anthropic.ts`. Raising it in isolation is a bug: it is one of four numbers that only
+ * make sense together, and raising it also *shrinks* how many steps one invocation can fit,
+ * because `MAX_STEP_MS` is what the drain reserves per step.
+ *
+ * 90,000ms = the slowest single call this pipeline has recorded (56.9s — `singlePass` on a
+ * 14,895-character chunk, `claude-sonnet-5`, effort `high`, `pnpm smoke:notes` 2026-09-14) times
+ * the widest spread measured on identical input (1.55×: 36.0s → 55.6s over four calls that same
+ * day), rounded up. It was 35,000 while the deployment was on Vercel Hobby's 60s ceiling; the
+ * move to Pro on 2026-09-16 is what raised it, and nothing else can.
  */
-export const MAX_GENERATION_MS = 35_000
+export const MAX_GENERATION_MS = 90_000
 
 /**
  * The seam the notes pipeline depends on.
@@ -120,75 +128,56 @@ export type GenerationCall = {
 export const DEFAULT_EFFORT: GenerationEffort = 'medium'
 
 /**
- * Synthesis, and synthesis alone, runs lower — because it was measured over budget, not because
- * anyone preferred it cheaper.
- *
- * The measurement, from `pnpm smoke:notes` against `claude-sonnet-5` and `claude-opus-5` on
- * 2026-09-14 and 2026-09-16, at `DEFAULT_EFFORT`, over the 14 chunk summaries a 90-minute lecture
- * produces at the current `CHUNK_MAX_CHARS` (`notes/chunking.ts`):
- *
- *   model             synthesise at 'medium'      against MAX_GENERATION_MS of 35,000 ms
- *   claude-sonnet-5   38.3s (12 summaries), 40.8s and 42.8s (14)      over budget every run
- *   claude-opus-5     46.9s (12), 48.6s (14)                          over budget every run
- *
- * Over budget means the SDK aborts the call at `MAX_GENERATION_MS`, the job machine classifies the
- * abort as retryable, and all three attempts fail identically — so **every lecture-length
- * recording failed at its final step**, after paying for all of its chunk summaries.
- *
- * Three things are already known not to fix it, which is why this dial is the one that moved:
- *
- *   - `MAX_GENERATION_MS` cannot be raised. It is the last term of the Vercel Hobby 60s chain
- *     written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`; past the ceiling the platform
- *     kills the function mid-step and strands the job in `running` for five minutes.
- *   - `CHUNK_MAX_CHARS` cannot reach it, and moves it the wrong way. This call reads chunk
- *     *summaries*, so a smaller chunk means more summaries to fold: 38.3s at 6,000 chars/12
- *     summaries became 42.8s at 5,000/14. It is over budget at every size tried.
- *   - Latency here is output-bound — every call measured on both models came in near 100 output
- *     tokens per second — and effort is what governs how much the model writes before it answers.
- *     That is the mechanism that makes this lever the one with any leverage.
- *
- * The other two calls stayed at `DEFAULT_EFFORT` because they do not need help: at
- * `CHUNK_MAX_CHARS = 5,000`, `summariseChunk` measured 10.8s worst (69% headroom) and `singlePass`
- * 26.2s worst (25%). Lowering those would spend note quality to buy headroom already in hand.
- *
- * **And here is what `low` actually bought, which is the part not to skim.** Re-measured on
- * 2026-09-16 on the same fixture, same 14 summaries, with only this constant changed:
- *
- *   model             'medium'          'low'     change    headroom at 'low'
- *   claude-sonnet-5   42.8s             39.2s     −8%       −12%   still over budget
- *   claude-opus-5     48.6s             42.8s     −12%      −22%   still over budget
- *
- * It helped, it did not fix it, and the small size of the improvement is itself the finding: at
- * `medium` this call reported 0 thinking tokens on sonnet and 58 on opus, so there was never much
- * thinking here to take away. What synthesis spends its time on is *writing the note* — a summary,
- * key points, an outline, definitions and exam questions, all mandatory under the schema — and
- * that floor is set by `noteSchemaFor` in `notes/prompts.ts`, not by the effort dial.
- *
- * So this constant stays at `low` because it is strictly better and costs nothing measurable in
- * quality (the notes were read, not just timed; see the report), and the remaining gap is left
- * open and honest rather than chased. The levers that have not been tried are a shorter note
- * schema, a hierarchical synthesis that folds summaries in batches so no single call sees all 14,
- * and a platform with a function ceiling larger than Vercel Hobby's 60s — which is what the
- * `REQUEST_TIMEOUT_MS` chain has always said the real answer is. **Until one of those lands,
- * every lecture-length recording still fails at its final step.**
- *
- * Re-measure with `pnpm smoke:notes` if the model, the chunk size or the note schema changes; all
- * three move this number. The full history is in
- * `.superpowers/sdd/2026-09-12-notes-pipeline/retune-report.md` and
- * `.superpowers/sdd/2026-09-12-notes-pipeline/synthesis-effort-report.md`.
- */
-export const SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET: GenerationEffort = 'low'
-
-/**
  * The effort each call runs at, in one table so no provider can answer the question differently.
  *
- * A single per-provider constant is what this replaced, and it could not express the finding
- * above: the three calls have genuinely different latency profiles against one shared budget, so
- * the level has to belong to the call. Both providers read this same table, which is what stops
- * "what synthesis runs at" from being a thing that is true on Anthropic and false on OpenAI.
+ * A single per-provider constant is what this replaced, and it could not express the finding that
+ * created it: the three calls have genuinely different latency profiles against one shared
+ * budget, so the level has to be able to belong to the call. Both providers read this same table,
+ * which is what stops "what synthesis runs at" from being a thing that is true on Anthropic and
+ * false on OpenAI.
+ *
+ * **All three are at `DEFAULT_EFFORT` today, and the table is not therefore pointless.** It was
+ * not always: between 2026-09-16 and the move to Vercel Pro, `synthesise` ran at `low` behind a
+ * constant named `SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET`. That name described a fact — the call
+ * had been measured over `MAX_GENERATION_MS` — and the fact has expired, so the constant is gone
+ * rather than kept as a lie with a value of `'medium'`.
+ *
+ * The measurement that put it there, and what undid it:
+ *
+ *   `synthesise` at `medium`, over the chunk summaries a 90-minute lecture produced at the
+ *   then-current `CHUNK_MAX_CHARS = 5,000` (`pnpm smoke:notes`, 2026-09-14 and 2026-09-16):
+ *
+ *     model             at 'medium'                        at 'low'    budget was 35,000 ms
+ *     claude-sonnet-5   38.3s (12 summaries), 40.8s/42.8s (14)   39.2s   over budget at both
+ *     claude-opus-5     46.9s (12), 48.6s (14)                   42.8s   over budget at both
+ *
+ *   `low` bought 8% on sonnet and 12% on opus and closed nothing. The small size of that gain is
+ *   the finding worth keeping: at `medium` the call reported **0 thinking tokens on sonnet and 58
+ *   on opus**, so there was almost no thinking to remove. What synthesis spends its ~3,900 output
+ *   tokens on is *writing the note* — summary, key points, outline, definitions, exam questions,
+ *   every one mandatory under `noteSchemaFor` (`notes/prompts.ts`). The schema sets that floor,
+ *   not this dial. **Do not expect the effort level to move a latency problem on this call.**
+ *
+ *   What did move it was the thing the chain comment had named as the real answer from the
+ *   beginning: a larger function ceiling. Vercel Pro's 300s took `MAX_GENERATION_MS` from 35,000
+ *   to 90,000 on 2026-09-16, and `CHUNK_MAX_CHARS` back to 15,000 with it — which cuts a
+ *   90-minute lecture from 14 chunk summaries to 5 and so makes this call *smaller*, not just
+ *   better funded. Both effects are measured, same day, same fixture: `synthesise` at `medium`
+ *   came back at **42.9s on `claude-opus-5` (52% headroom)** over 5 summaries, against 48.6s over
+ *   14, and at **17.4s on `gpt-5.6-luna` (81%)**, which is the model the automatic pass runs on
+ *   and had never been timed at full size before.
+ *
+ * The other two calls never left `DEFAULT_EFFORT`: at 5,000 chars `summariseChunk` measured 10.8s
+ * worst (69% headroom) and `singlePass` 26.2s worst (25%), so lowering them would have spent note
+ * quality to buy headroom already in hand.
+ *
+ * Re-measure with `pnpm smoke:notes` if the model, the chunk size, the ceiling or the note schema
+ * changes; all four move these numbers. History in
+ * `.superpowers/sdd/2026-09-12-notes-pipeline/`: `retune-report.md`,
+ * `synthesis-effort-report.md`, `pro-retune-report.md`.
  */
 export const EFFORT_BY_CALL: Record<GenerationCall, GenerationEffort> = {
   summariseChunk: DEFAULT_EFFORT,
-  synthesise: SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET,
+  synthesise: DEFAULT_EFFORT,
   singlePass: DEFAULT_EFFORT,
 }

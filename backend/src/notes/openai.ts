@@ -53,11 +53,15 @@ const MAX_OUTPUT_TOKENS = 16_000
  *
  * The SDK's own default is ten minutes (`ClientOptions.timeout`, `client.d.ts`), which is wrong
  * here by an order of magnitude. `MAX_GENERATION_MS` is the ceiling and is not a free parameter:
- * it is the last term of a chain that starts at Vercel Hobby's sixty-second function kill and is
- * written out in full on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. It is taken here rather
- * than restated, because the two providers must not be able to drift apart on it — the job
- * machine reserves one number (`MAX_STEP_MS`) before starting a step, whichever provider is
- * about to run.
+ * it is one term of a chain that starts at Vercel Pro's three-hundred-second function kill (sixty
+ * on Hobby until 2026-09-16) and is written out in full on `REQUEST_TIMEOUT_MS` in
+ * `notes/anthropic.ts`. It is taken here rather than restated, because the two providers must not
+ * be able to drift apart on it — the job machine reserves one number (`MAX_STEP_MS`) before
+ * starting a step, whichever provider is about to run.
+ *
+ * Note that the chain's measured term comes from Anthropic runs: this provider had never been
+ * timed at full chunk size when the ceiling moved. `pnpm smoke:notes` on 2026-09-16 was its first
+ * full-size measurement; see `pro-retune-report.md`.
  */
 const REQUEST_TIMEOUT_MS = MAX_GENERATION_MS
 

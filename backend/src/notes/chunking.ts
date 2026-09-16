@@ -1,65 +1,84 @@
 import type { TranscriptSegment } from '@/db/types'
 
 /**
- * 5,000 characters ≈ 1.25k tokens of transcript per chunk — about six minutes of speech.
+ * 15,000 characters ≈ 3.75k tokens of transcript per chunk — about twenty minutes of speech.
  *
- * This number is a measurement, not a preference. It was 15,000 until `pnpm smoke:notes` timed
- * real calls against it for the first time. Every figure below is wall clock from that script
- * against `claude-sonnet-5` at `effort: 'medium'` — the model the automatic pass runs on, at what
- * is now `DEFAULT_EFFORT` (`notes/generator.ts`) — on a chunk packed to the budget the chunker
- * would produce. The `synthesise` column is the exception and is labelled where it appears: that
- * call has since been dropped to `SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET`, precisely because of what this
- * table measured. Runs on
- * 2026-09-14 (15,000 and 6,000, one run each) and 2026-09-14 plus 2026-09-16 (5,000, two runs):
+ * **This number was 5,000 for two days, and putting it back up is deliberate. Read the history
+ * before lowering it again.** The short version: 5,000 was a treatment for a 35,000ms model-call
+ * budget that no longer exists. Vercel Pro's 300s function ceiling took `MAX_GENERATION_MS` to
+ * 90,000ms on 2026-09-16, and 15,000 fits that with margin measured rather than assumed.
  *
- *   budget   actual   summariseChunk   singlePass     synthesise at 'medium' (over N summaries)
- *   15,000   14,895   36.0s, 37.4s, 46.8s and 55.6s across four calls — all over budget
- *    6,000    5,998   8.7s             27.4s          38.3s  (12)
- *    5,000    4,989   8.0s, 10.8s      25.7s, 26.2s   40.8s, 42.8s  (14)
+ * **The measurement that justifies 15,000.** Wall clock from `pnpm smoke:notes` on 2026-09-14
+ * against `claude-sonnet-5` at `effort: 'medium'`, on a chunk the chunker packed to 14,895
+ * characters — the real worst case, not a sample:
  *
- * Three things that table says and a median would not:
+ *   singlePass   36.0s, 37.4s, 46.8s, 55.6s   across four calls on identical input
+ *   singlePass   56.9s at effort 'high'       (in=6602 out=5492) — the slowest call on record
  *
- *   - The comment that used to live here claimed 15,000 "fits comfortably in one bounded model
- *     call". It did not fit at all: every call was over `MAX_GENERATION_MS` (35s,
- *     `notes/generator.ts`).
- *   - The spread matters more than the middle. 36.0s to 55.6s on identical input is a 1.55×
- *     range, so the budget has to be sized against the *worst* call rather than the typical one.
- *     That is why this sits well under the naive "whatever divides the median into 35s" answer.
- *   - Latency here is essentially output-bound: every call measured came in near 100 output
- *     tokens per second. So this constant governs a call's latency only to the extent it governs
- *     that call's *output*. Which is the caveat below.
+ * Against `MAX_GENERATION_MS = 90,000`: the worst production-effort call leaves **38% headroom**
+ * and the slowest call ever recorded leaves **37%**, both clear of the 25% bar the smoke check
+ * applies. Sized against the worst observation and not the median on purpose — see below.
  *
- * `MAX_GENERATION_MS` was deliberately *not* raised to meet the latency. It is the last term of a
- * chain that starts at Vercel Hobby's 60s function kill (written out on `REQUEST_TIMEOUT_MS` in
- * `notes/anthropic.ts`); past that ceiling the platform kills the function mid-step, which turns
- * a clean retryable timeout into a job stranded in `running` for five minutes.
+ * **Re-measured at 15,000 on 2026-09-16**, at `DEFAULT_EFFORT`, on the models actually deployed:
  *
- * At 5,000 the two calls this constant controls are comfortably inside the budget: `summariseChunk`
- * worst 10.8s (69% headroom) and `singlePass` worst 26.2s (25% headroom). `synthesise` is not, and
- * shrinking the chunk cannot make it so — its input is the chunk summaries, so fewer characters
- * per chunk means *more* summaries to fold together, and it got worse as the chunk got smaller
- * (38.3s at 6,000, 42.8s at 5,000). It is over `MAX_GENERATION_MS` at every size tried, and a
- * different lever was applied rather than this one: the effort level is now per call, and
- * `synthesise` alone runs at `low`. That helped — 42.8s to 39.2s on sonnet, 48.6s to 42.8s on opus
- * — **without closing the gap**, so the call is still over budget and this constant is still not
- * the reason. See `SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET` in `notes/generator.ts`, which carries
- * that measurement and what is left to try, and the reports in
- * `.superpowers/sdd/2026-09-12-notes-pipeline/` (`retune-report.md`,
- * `synthesis-effort-report.md`).
+ *   model            summariseChunk   synthesise (5 summaries)   singlePass
+ *   gpt-5.6-luna      4.5s  (95%)     17.4s  (81%)               22.4s  (75%)
+ *   claude-opus-5    19.2s  (79%)     42.9s  (52%)               not measured — see the report
  *
- * Smaller chunks are not free on the phone either. A 90-minute lecture (~17,000 tokens) is 14
- * chunks, so 14 `summariseChunk` calls plus one `synthesise` — 15 model calls, and since the
- * server runs at most one step per request, 15 separate `/api/jobs/run` invocations. With a
- * couple of iterations lost to post-sync contention that is ~17 against the phone's
- * `maxIterations` of 12 (`NoteQueueBounds` in `Sources/MurmurKit/Sync/NoteJobDriver.swift`), so a
- * long lecture needs **two** nudges rather than one. Deliberate, and the cheaper side of the
- * trade: a deferred step resumes on the next refresh, whereas a killed function strands the job
- * in `running` for five minutes.
+ * Headroom under 90,000ms in brackets; the worst of them is 52%. `gpt-5.6-luna` is the model the
+ * automatic pass runs on and had never been measured at full chunk size before that run. It is
+ * not *faster* than the Anthropic models so much as more concise — 519 output tokens for the
+ * chunk summary against opus's 1,646 — which is the output-bound rule below doing exactly what it
+ * says.
+ *
+ * The opus figure also confirms the mechanism in the direction that matters here: `synthesise`
+ * measured 48.6s over 14 summaries at 5,000 chars and **42.9s over 5 summaries at 15,000**, at the
+ * same effort. Raising this constant made the synthesis call faster.
+ *
+ * **Why it was briefly 5,000, and why that is not a reason to go back.** Those same four numbers
+ * were all *over* the 35,000ms budget the Hobby ceiling allowed, so the chunk came down. At 5,000
+ * (4,989 actual) the two calls this constant controls did fit — `summariseChunk` 8.0s and 10.8s,
+ * `singlePass` 25.7s and 26.2s — at a cost of 14 chunks per 90-minute lecture instead of 5. The
+ * cut was correct under that ceiling and is obsolete under this one. The thing that changed is the
+ * platform, not the model; the latencies above have not been contradicted.
+ *
+ * **Three findings from that era that survive and constrain this number:**
+ *
+ *   - **Size against the worst observation, never the median.** 36.0s to 55.6s on *identical*
+ *     input is a 1.55× spread, and `claude-opus-5` `singlePass` drifted 28.8s → 33.8s on the same
+ *     input two days apart (2026-09-14, 2026-09-16). Provider latency is not stable enough for a
+ *     median to be safe, which is why 90,000ms is the worst call times that spread rather than
+ *     anything tighter, and why 15,000 is not pushed higher just because 55.6s < 90,000.
+ *   - **Latency is output-bound** — every call measured came in near 100 output tokens per second
+ *     on both models. So this constant governs a call's latency only to the extent it governs
+ *     that call's *output*.
+ *   - **It therefore does not govern `synthesise` at all, and moves it the wrong way.** That call
+ *     folds chunk *summaries*: fewer characters per chunk means more summaries. Measured at
+ *     `medium`, sonnet: 38.3s over 12 summaries at 6,000 chars, 42.8s over 14 at 5,000. Raising
+ *     this constant makes synthesis *better* — a 90-minute lecture is 5 chunks at 15,000, so
+ *     `synthesise` now folds five summaries rather than fourteen. Anyone who reaches for this
+ *     knob to fix a synthesis timeout will make it worse; see `EFFORT_BY_CALL` in
+ *     `notes/generator.ts`.
+ *
+ * `MAX_GENERATION_MS` is not a free parameter and must never be raised to meet a latency: it is
+ * bounded by the function ceiling and by `claimNextJob`'s stranded-job window, and past either
+ * the platform kills the function mid-step and the job strands in `running` for five minutes. The
+ * whole chain is written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
+ *
+ * **What it costs the phone, which is the other half of the trade.** A 90-minute lecture (~17,000
+ * tokens) is 5 chunks, so 5 `summariseChunk` calls plus one `synthesise` — 6 model calls, 7 job
+ * steps counting the free chunk-count step. One `/api/jobs/run` invocation now fits at least three
+ * steps and six to eight at measured cost, so that is one or two invocations inside a single nudge
+ * (`NoteQueueBounds` in `Sources/MurmurKit/Sync/NoteJobDriver.swift`). At 5,000 the same lecture
+ * was 15 model calls across 15 one-step invocations and needed **two** nudges; it is **one** now.
+ *
+ * Reports: `.superpowers/sdd/2026-09-12-notes-pipeline/` — `retune-report.md` (the cut to 5,000),
+ * `synthesis-effort-report.md`, `pro-retune-report.md` (this restoration).
  *
  * This bounds what the *model* sees per call; it does not bound what the process holds, which is
  * the whole transcript either way.
  */
-export const CHUNK_MAX_CHARS = 5_000
+export const CHUNK_MAX_CHARS = 15_000
 
 export interface Chunk {
   index: number

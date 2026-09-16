@@ -497,25 +497,110 @@ describe('vercel.json', () => {
 })
 
 describe('the timing constants hang together', () => {
-  it('keeps one step, one caller and one cold start inside the function ceiling', async () => {
-    const { maxDuration } = await import('@/app/api/jobs/run/route')
-    const { MAX_STEP_MS, DRAIN_BUDGET_MS } = await import('@/notes/job')
-    const { MAX_GENERATION_MS } = await import('@/notes/generator')
+  // The chain written out on `REQUEST_TIMEOUT_MS` in notes/anthropic.ts, asserted rather than
+  // described, because six constants in five files drift silently otherwise. Each `it` below is
+  // one link, so a failure names which link broke rather than "the timing test".
 
-    // The chain written out on `REQUEST_TIMEOUT_MS` in notes/anthropic.ts, asserted rather than
-    // described, because four constants in three files drift silently otherwise.
-    expect(MAX_STEP_MS).toBe(MAX_GENERATION_MS + 5_000)
+  const COLD_START_MS = 5_000
+  const FLUSH_MARGIN_MS = 5_000
+
+  it('spends the whole function ceiling and no more than the whole function ceiling', async () => {
+    const { maxDuration } = await import('@/app/api/jobs/run/route')
+    const { DRAIN_BUDGET_MS } = await import('@/notes/job')
+
+    // Equality, not an inequality. A `<=` passes with `maxDuration` raised to 300 and the drain
+    // budget left at Hobby's 50,000 — the exact half-migration this whole retune exists to
+    // prevent — and it passes just as happily with the budget left too large for a lowered
+    // ceiling. The reserve is 5s of cold start (module init and pool construction, before the
+    // handler's clock starts) and 5s of margin (response flush, platform overhead, clock skew).
+    expect(DRAIN_BUDGET_MS).toBe(maxDuration * 1_000 - COLD_START_MS - FLUSH_MARGIN_MS)
+  })
+
+  it('puts both routes that drain the queue under the same ceiling', async () => {
+    // `/api/captures` runs its drain in `after()`, inside the same invocation and so under its
+    // own `maxDuration`. If the two disagree, `DRAIN_BUDGET_MS` is derived from one of them and
+    // lethal on the other — and the failure is invisible until a sync is killed mid-step.
+    const { maxDuration: jobs } = await import('@/app/api/jobs/run/route')
+    const { maxDuration: captures } = await import('@/app/api/captures/route')
+    expect(captures).toBe(jobs)
+  })
+
+  it('costs a step exactly one model call plus one step of database round trips', async () => {
+    const { MAX_STEP_MS, STEP_DB_OVERHEAD_MS } = await import('@/notes/job')
+    const { MAX_GENERATION_MS } = await import('@/notes/generator')
+    expect(MAX_STEP_MS).toBe(MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS)
+  })
+
+  it('leaves a caller room to spend before the drain can no longer fit a step', async () => {
+    const { MAX_STEP_MS, DRAIN_BUDGET_MS } = await import('@/notes/job')
 
     // Strictly greater, or "is there room for a step?" is a coin flip on the millisecond the
-    // deadline was computed and the drain does nothing about half the time.
+    // deadline was computed and the drain does nothing about half the time. The gap is a budget
+    // of its own: how long a caller — a sync, before its `after` drain — may spend and still fit
+    // a step. It was exactly 10,000 under Vercel Hobby, which a 90-minute lecture's transcript
+    // transaction could genuinely eat; 10,000 remains the floor.
     expect(DRAIN_BUDGET_MS).toBeGreaterThan(MAX_STEP_MS)
-
-    // And the gap is a budget of its own: how long a caller — a sync, before its `after` drain —
-    // may spend and still fit a step.
     expect(DRAIN_BUDGET_MS - MAX_STEP_MS).toBeGreaterThanOrEqual(10_000)
+  })
 
-    // Worst case is a cold start plus the whole budget. Five seconds of the ceiling is left for
-    // the cold start and five more for flushing the response and platform overhead.
-    expect(DRAIN_BUDGET_MS + 5_000).toBeLessThanOrEqual(maxDuration * 1_000 - 5_000)
+  it('fits several whole steps in one invocation, not one', async () => {
+    const { MAX_STEP_MS, DRAIN_BUDGET_MS } = await import('@/notes/job')
+
+    // The relationship the move from Hobby to Pro is *for*, and the one a naive re-derivation
+    // loses. `drainNoteJobs` reserves `MAX_STEP_MS` before each step, so the step reserve is the
+    // drain's granularity: sized as "whatever is left of the budget" it would fit exactly one
+    // step per invocation — Hobby's throughput out of five times Hobby's ceiling — and the phone
+    // would still need one round trip per model call. Three is the guaranteed floor; measured
+    // step cost puts it at six to eight.
+    expect(Math.floor(DRAIN_BUDGET_MS / MAX_STEP_MS)).toBeGreaterThanOrEqual(3)
+  })
+
+  it('finishes a full-length step long before its own row looks stranded', async () => {
+    const { MAX_STEP_MS, STRANDED_AFTER_MS } = await import('@/notes/job')
+
+    // The second constraint on `MAX_STEP_MS`, and the one that binds *before* the ceiling now
+    // that the ceiling (300,000ms) and the stranded window (300,000ms) are the same size. A step
+    // reserve that approached the window would let `claimNextJob` reclaim a row from a worker
+    // that is merely slow, and two workers would generate the same note. A third of the window
+    // is the discipline; at 95,000 against 300,000 it holds with 205 seconds to spare.
+    expect(MAX_STEP_MS * 3).toBeLessThanOrEqual(STRANDED_AFTER_MS)
+  })
+
+  it('tells a caller to come back several times inside one held step, not dozens', async () => {
+    const { MAX_STEP_MS, HELD_JOB_POLL_MS } = await import('@/notes/job')
+
+    // `queueOutlook` answers `retryInMs = HELD_JOB_POLL_MS` when the only work left is in another
+    // worker's hands, and the phone spends one of `NoteQueueBounds.maxIterations` on each poll.
+    // So this is not free-floating: it has to scale with the step it is waiting out. Holding it
+    // at Hobby's 5,000 while `MAX_STEP_MS` went from 40,000 to 95,000 would have turned "eight
+    // polls to wait out a step" into nineteen, and the phone's iteration cap would have been
+    // spent on polling rather than on work.
+    expect(HELD_JOB_POLL_MS * 4).toBeLessThanOrEqual(MAX_STEP_MS)
+    expect(HELD_JOB_POLL_MS * 12).toBeGreaterThanOrEqual(MAX_STEP_MS)
+  })
+
+  it('leaves the worst measured model call at least 25% of the budget spare', async () => {
+    const { MAX_GENERATION_MS } = await import('@/notes/generator')
+    const { CHUNK_MAX_CHARS } = await import('@/notes/chunking')
+
+    // The link between the budget and the chunk size, which nothing else in the suite can see —
+    // `CHUNK_MAX_CHARS` governs how much a call has to write, and latency here is output-bound at
+    // ~100 output tokens/second on both providers. These are the slowest calls ever recorded on a
+    // chunk packed to this budget, from `pnpm smoke:notes`; the bar is the one the smoke check
+    // itself applies. Raising `CHUNK_MAX_CHARS` without re-measuring, or lowering
+    // `MAX_GENERATION_MS` without shrinking the chunk, fails here.
+    const WORST_MEASURED_MS: Record<number, number> = {
+      // 14,895-char chunk, claude-sonnet-5: 55.6s at effort medium (2026-09-14), 56.9s at high.
+      15_000: 56_900,
+      // 4,989-char chunk, claude-sonnet-5 singlePass: 25.7s, 26.2s (2026-09-14, 2026-09-16).
+      5_000: 26_200,
+    }
+    const worst = WORST_MEASURED_MS[CHUNK_MAX_CHARS]
+    expect(
+      worst,
+      `no measured latency on record for CHUNK_MAX_CHARS=${CHUNK_MAX_CHARS}. Run `
+      + '`pnpm smoke:notes` and add the worst call to this table rather than deleting the check.',
+    ).toBeDefined()
+    expect(worst / MAX_GENERATION_MS).toBeLessThanOrEqual(0.75)
   })
 })

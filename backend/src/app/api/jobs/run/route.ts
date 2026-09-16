@@ -4,15 +4,20 @@ import { drainNoteJobs, DRAIN_BUDGET_MS } from '@/notes/job'
 import { createNoteGenerator, missingGeneratorConfig } from '@/notes/factory'
 
 /**
- * Vercel Hobby kills a function at sixty seconds, and that ceiling is the root of every other
- * timing number in the pipeline: `DRAIN_BUDGET_MS` (notes/job.ts) is what is left of it after
- * startup and margin, `MAX_STEP_MS` is what is left of *that* after one step's database round
- * trips, and `MAX_GENERATION_MS` (notes/generator.ts) is what is left for the model call. The
- * arithmetic is written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. Raising this alone
- * buys nothing and raising one of the others alone makes the function die mid-step, so they move
- * together or not at all.
+ * Vercel Pro kills a function at three hundred seconds, and that ceiling is the root of every
+ * other timing number in the pipeline: `DRAIN_BUDGET_MS` (notes/job.ts) is what is left of it
+ * after startup and margin, and `MAX_STEP_MS` / `MAX_GENERATION_MS` are what one step and one
+ * model call may take inside that budget. The arithmetic is written out on `REQUEST_TIMEOUT_MS`
+ * in `notes/anthropic.ts`. Raising this alone buys nothing and raising one of the others alone
+ * makes the function die mid-step, so they move together or not at all — which is what
+ * `tests/jobRoutes.test.ts` ("the timing constants hang together") asserts.
+ *
+ * This was 60 until 2026-09-16, when the project moved from Hobby to Pro. The move is not a free
+ * five-times speedup: past `DRAIN_BUDGET_MS / MAX_STEP_MS` steps an invocation stops claiming,
+ * and `MAX_STEP_MS` is separately bounded by `claimNextJob`'s stranded-job window rather than by
+ * this number. Both are spelled out in the chain comment.
  */
-export const maxDuration = 60
+export const maxDuration = 300
 
 /**
  * Work the note queue.

@@ -33,11 +33,14 @@ export const PREMIUM_MODEL = 'claude-opus-5'
  * Effort is no longer a constant of this file.
  *
  * It used to be one — a single `EFFORT = 'medium'` applied to all three calls, with an OpenAI
- * counterpart that had to be kept in step by hand. Measurement killed that: `synthesise` is over
- * `MAX_GENERATION_MS` at `medium` on both models and the other two calls are comfortably inside
- * it, so the level belongs to the call rather than to the provider. It now lives on the seam, in
- * `EFFORT_BY_CALL` (`notes/generator.ts`), which is also where the measurement that set it is
- * recorded. This file's job is only to spell it the way this API spells it: `output_config.effort`.
+ * counterpart that had to be kept in step by hand. Measurement killed that: under the Hobby
+ * chain's 35s budget `synthesise` was over it at `medium` on both models while the other two
+ * calls were comfortably inside, so the level had to belong to the call rather than to the
+ * provider. The 300s ceiling has since put all three back at `DEFAULT_EFFORT`, but the shape
+ * stays: a per-provider constant could not express a per-call finding, and the next such finding
+ * would have to invent it again. It lives on the seam, in `EFFORT_BY_CALL`
+ * (`notes/generator.ts`), which is also where the measurements are recorded. This file's job is
+ * only to spell it the way this API spells it: `output_config.effort`.
  */
 
 /**
@@ -50,61 +53,101 @@ const MAX_TOKENS = 16_000
  * How long one model call may take before the SDK gives up.
  *
  * The SDK's own default is ten minutes, which is wrong here in every direction it can be wrong.
- * This number is not chosen for what a model needs; it is what is left over after the platform
- * has taken its share, and it is the last term in a chain that starts at the function ceiling:
+ * This number is not chosen for what a model needs on its own; it is one term of a chain that
+ * starts at the function ceiling, and the chain is what makes it safe.
  *
- *    60_000  Vercel Hobby's hard kill for a function invocation (`maxDuration = 60`)
+ * **The ceiling.** Subtraction, exactly as before:
+ *
+ *   300_000  Vercel Pro's hard kill for a function invocation (`maxDuration = 300`). It was
+ *            60_000 on Hobby until 2026-09-16; every number below moved with it.
  *    −5_000  cold start: module init and pool construction, before the handler's clock starts
  *    −5_000  margin: flushing the response, platform overhead, clock skew, a GC pause
- *   =50_000  DRAIN_BUDGET_MS — the wall clock a request may spend, measured from the top of the
+ *  =290_000  DRAIN_BUDGET_MS — the wall clock a request may spend, measured from the top of the
  *            handler. Everything the handler itself does — the auth query, a sync's transaction
  *            — comes out of this rather than out of the reserve above, because each caller
  *            subtracts its own elapsed time from the budget it passes       (notes/job.ts)
- *   −10_000  headroom: how long a caller may spend before there is no longer room for a step
- *   =40_000  MAX_STEP_MS — the worst case for one whole step               (notes/job.ts)
- *    −5_000  STEP_DB_OVERHEAD_MS: the round trips a step makes around its model call
- *   =35_000  MAX_GENERATION_MS — what is left for the model call itself    (notes/generator.ts)
  *
- * Worst case end to end: a 5s cold start plus the full 50s budget is 55s, five seconds under the
- * kill. Nothing is counted twice — the reserve covers only what happens outside the handler's
- * own clock.
+ * **Where the chain stops subtracting, and why.** Under Hobby it did not stop: `MAX_STEP_MS` was
+ * `DRAIN_BUDGET_MS − 10_000` and `MAX_GENERATION_MS` was that minus the step's database round
+ * trips, because at 50,000ms of budget one step was all that could ever fit and "what is left
+ * over" and "what a step needs" were the same question. At 290,000ms they are not, and carrying
+ * the subtraction forward would be wrong twice over — quietly, in both cases:
+ *
+ *   - **`MAX_STEP_MS` is the drain's granularity, not its slack.** `drainNoteJobs` starts a step
+ *     only while `stepMs` still fits before its deadline, so a step reserve of 280,000 would fit
+ *     exactly one step per invocation: Hobby's throughput out of five times Hobby's ceiling, with
+ *     the drain loop and its `maxSteps` reduced to decoration. The leftover ceiling is worth far
+ *     more as *steps per invocation* than as slack inside one step.
+ *   - **A step must stay well inside `claimNextJob`'s stranded window** (`STRANDED_AFTER_MS`,
+ *     300_000), or a worker that is merely slow is declared dead and its row reclaimed while it
+ *     is still working. At 280,000 the margin would be twenty seconds. On Hobby this constraint
+ *     was never close to binding and the comment here said so; at a 300s ceiling it binds *before*
+ *     the ceiling does, which is the single most surprising consequence of the plan change.
+ *
+ * **So the step is sized from the measurement upward**, and the ceiling's leftover is spent on
+ * steps per invocation instead:
+ *
+ *    56_900  the slowest single model call this pipeline has ever recorded — `singlePass` on a
+ *            14,895-character chunk, `claude-sonnet-5`, effort `high`, `pnpm smoke:notes`
+ *            2026-09-14 (`in=6602 out=5492`). The slowest at a production effort was 55.6s.
+ *     ×1.55  the widest spread measured on *identical* input: 36.0s, 37.4s, 46.8s and 55.6s over
+ *            four calls, same fixture, same day, same model, same effort. Corroborated by
+ *            `claude-opus-5` `singlePass` drifting 28.8s → 33.8s on the same input two days apart
+ *            (2026-09-14, 2026-09-16). Provider latency is not stable, so the margin is sized on
+ *            the spread rather than on the median.
+ *   =88_195  → 90_000  MAX_GENERATION_MS — what one model call gets        (notes/generator.ts)
+ *    +5_000  STEP_DB_OVERHEAD_MS: the round trips a step makes around its model call
+ *   =95_000  MAX_STEP_MS — the worst case for one whole step               (notes/job.ts)
+ *
+ * **What the four numbers then have to satisfy, and do:**
+ *
+ *   290_000 − 95_000 = 195_000  how long a caller may spend before there is no longer room for a
+ *                               step. The discipline is unchanged (it must be positive and
+ *                               comfortably so); the number was exactly 10_000 on Hobby, which a
+ *                               90-minute lecture's sync transaction against a cold pool could
+ *                               genuinely eat. It is no longer marginal.
+ *   ⌊290_000 / 95_000⌋ = 3      whole steps one invocation is *guaranteed* to fit, and six to
+ *                               eight at measured step cost. That is what the plan bought: the
+ *                               phone stopped needing one nudge per handful of model calls.
+ *   95_000 × 3 ≤ 300_000        a full-length step spends under a third of the stranded window.
+ *   5_000 + 290_000 = 295_000   worst case end to end, five seconds under the kill. Nothing is
+ *                               counted twice — the reserve covers only what happens outside the
+ *                               handler's own clock.
  *
  * The drain reserves MAX_STEP_MS *before* starting a step, so a step that runs its full length
  * still lands inside the budget instead of being killed halfway through and leaving the job
  * stranded in `running` for five minutes — the exact outcome these numbers exist to prevent.
  *
- * The same number also has to stay well inside `claimNextJob`'s five-minute stranded window, so
- * a worker that is merely slow is never declared dead while it is still working. At 35s it is
- * nowhere near it; the ceiling is what binds.
+ * ---
  *
- * Measured rather than assumed, and the assumption lost. `pnpm smoke:notes` on 2026-09-14 timed
- * this model at `DEFAULT_EFFORT` on a chunk packed to the then-current `CHUNK_MAX_CHARS` of 15,000
- * (14,895 characters in practice): 36.0s, 37.4s, 46.8s and 55.6s across four calls, plus 56.9s
- * at `high` (`in=6602 out=5492`). Every one of them is over the 35s above, and the 1.55× spread
- * between the fastest and the slowest means no timeout could have been sized against them anyway.
+ * **The history, because a future reader will otherwise re-derive the wrong lesson.**
  *
- * The number above did not move, because it cannot: on Hobby a larger value here does not buy
- * time, it only moves the deadline past the platform's, so the kill happens mid-call instead of
- * the timeout firing — which is a job stranded in `running` for five minutes instead of a clean
- * retry. What moved was `CHUNK_MAX_CHARS` (`notes/chunking.ts`), from 15,000 to 5,000, since
- * latency tracks output length and output length tracks input length. The re-measurement at
- * 5,000 is recorded on that constant.
+ * `pnpm smoke:notes` on 2026-09-14 timed this model at `DEFAULT_EFFORT` on a chunk packed to
+ * `CHUNK_MAX_CHARS = 15,000` (14,895 characters in practice): 36.0s, 37.4s, 46.8s and 55.6s. All
+ * four were over the Hobby chain's 35,000ms, so `CHUNK_MAX_CHARS` was cut to 5,000 and the
+ * synthesis call's effort dropped to `low`. **Both of those were treatments for a 35s budget that
+ * no longer exists**, and both have been undone: the chunk is back at 15,000 (36–38% headroom
+ * under 90,000ms) and every call is back at `DEFAULT_EFFORT`. The measurements that forced them
+ * are still true; only the budget they were measured against changed.
  *
- * One caveat, because this comment used to imply the chunk size was a general-purpose fix and
- * the re-measurement proved it is not. Latency here is essentially output-bound — every call
- * measured on 2026-09-14 came in around 100 output tokens per second, on both models — so the
- * chunk size only governs the calls whose output the chunk governs. It does: `summariseChunk`
- * fell from over budget to 8.0s, and `singlePass` to 25.7s. It does not govern `synthesise`,
- * whose input is the chunk summaries and whose output is a whole note. Shrinking the chunk made
- * that call *worse* — 38.3s at 6,000 chars/12 summaries, 40.8s at 5,000 chars/14 summaries —
- * because fewer characters per chunk means more chunks and so more summaries to fold together.
- * `synthesise` is therefore over `MAX_GENERATION_MS` at every chunk size tried, and no value of
- * `CHUNK_MAX_CHARS` will bring it under. The lever applied instead was the effort level, lowered
- * for that one call only — see `SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET` in `notes/generator.ts`,
- * which carries the measurement and the fact that it helped without closing the gap. See also
- * the reports in
- * `.superpowers/sdd/2026-09-12-notes-pipeline/`: `retune-report.md` and
- * `synthesis-effort-report.md`.
+ * Two findings from that era outlive the retune and must not be re-learned the expensive way:
+ *
+ *   - **Latency is output-bound.** Every call measured on 2026-09-14 and 2026-09-16 came in near
+ *     100 output tokens per second, on both models. Input matters only because it drives output.
+ *   - **Shrinking the chunk makes `synthesise` slower, not faster.** That call folds chunk
+ *     *summaries*, so fewer characters per chunk means more summaries: 38.3s at 6,000 chars/12
+ *     summaries, 42.8s at 5,000/14. Anyone reaching for `CHUNK_MAX_CHARS` to fix a synthesis
+ *     timeout is turning the knob the wrong way. Going back *up* to 15,000 cuts a 90-minute
+ *     lecture to 5 chunks and so gives `synthesise` five summaries instead of fourteen.
+ *
+ * And the rule that produced this whole thread of work: a larger value here never buys time on
+ * its own. It only moves the SDK's deadline past the platform's, so the kill lands mid-call
+ * instead of the timeout firing — a job stranded in `running` for five minutes instead of a clean
+ * retry. This number may only rise when the ceiling above it does.
+ *
+ * Re-measure with `pnpm smoke:notes` whenever the model, the chunk size, an effort level or the
+ * note schema changes. Reports in `.superpowers/sdd/2026-09-12-notes-pipeline/`:
+ * `retune-report.md`, `synthesis-effort-report.md`, `pro-retune-report.md`.
  */
 const REQUEST_TIMEOUT_MS = MAX_GENERATION_MS
 

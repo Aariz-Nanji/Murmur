@@ -8,10 +8,12 @@ import { createNoteGenerator, missingGeneratorConfig } from '@/notes/factory'
 /**
  * A sync now carries generation on its back — the `after` callback below keeps working once the
  * response has gone — so this route lives under the same ceiling as `/api/jobs/run`, and under
- * the same rule: sixty seconds is Vercel Hobby's limit, and the drain's budget and step reserve
- * are derived from it. See `app/api/jobs/run/route.ts` and `notes/anthropic.ts`.
+ * the same rule: three hundred seconds is Vercel Pro's limit (sixty on Hobby until 2026-09-16),
+ * and the drain's budget and step reserve are derived from it. The two routes must carry the
+ * *same* number or the drain's budget is safe on one and lethal on the other; a test asserts it.
+ * See `app/api/jobs/run/route.ts` and `notes/anthropic.ts`.
  */
-export const maxDuration = 60
+export const maxDuration = 300
 
 export async function POST(request: Request): Promise<Response> {
   const startedAt = Date.now()
@@ -39,12 +41,15 @@ export async function POST(request: Request): Promise<Response> {
   // so under the same `maxDuration`. Whatever the sync itself spent is therefore gone from the
   // drain's budget.
   //
-  // This is a fast path, not the mechanism. The budget left over has to cover a whole step or
-  // the drain claims nothing — `DRAIN_BUDGET_MS − MAX_STEP_MS`, ten seconds at today's numbers —
-  // and a 90-minute lecture's transcript insert against a cold pool can plausibly spend that on
-  // its own. So the common case is that this runs, and the large-capture case is that it quietly
-  // does not and `/api/jobs/run` (the phone polls it after a sync) does the work instead. Either
-  // way the job is already durably queued by `syncCapture`'s transaction.
+  // The budget left over has to cover a whole step or the drain claims nothing —
+  // `DRAIN_BUDGET_MS − MAX_STEP_MS`, 195 seconds at today's numbers. On Hobby that gap was ten
+  // seconds, which a 90-minute lecture's transcript insert against a cold pool could plausibly
+  // spend on its own, so this was documented as a fast path that a large capture would quietly
+  // skip. At 300s it is no longer marginal: the sync would have to spend over three minutes
+  // before this drain stops being able to start a step, and the drain that does run now fits
+  // several steps rather than one. It is still best-effort — if it does nothing,
+  // `/api/jobs/run` (the phone polls it after a sync) does the work instead, and either way the
+  // job is already durably queued by `syncCapture`'s transaction.
   //
   // No try/catch around the drain itself: Next wraps an `after` callback and reports what it
   // throws (`reportTaskError` → `console.error` plus the `onTaskError` hook), so catching here

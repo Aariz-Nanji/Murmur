@@ -22,15 +22,29 @@ import { GenerationError, MAX_GENERATION_MS, type NoteGenerator } from '@/notes/
  */
 export const MAX_ATTEMPTS = 3
 
-/** A worker that dies mid-step leaves a `running` row; after this it is fair game again. */
-const STRANDED_AFTER_MS = 5 * 60_000
+/**
+ * A worker that dies mid-step leaves a `running` row; after this it is fair game again.
+ *
+ * Exported because it is no longer slack. Under Vercel Hobby a whole step was `MAX_STEP_MS` =
+ * 40,000ms against this 300,000ms window and the relationship never needed stating. Under Pro the
+ * function ceiling is itself 300,000ms, so "what is left of the ceiling" and "what stays safely
+ * inside this window" are different answers and this one binds first — see the chain comment on
+ * `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. A step reserve that approached this number would
+ * let a worker that is merely slow be declared dead and its row reclaimed while it is still
+ * working, producing two workers generating the same note. `tests/jobRoutes.test.ts` asserts the
+ * margin.
+ */
+export const STRANDED_AFTER_MS = 5 * 60_000
 
 /**
  * What one step costs in database round trips, on top of its model call: the claim, loading the
  * capture, transcript and vocabulary, and the fenced write (or, on the last step, the transaction
  * that inserts the note, flips the capture and checks the fence together).
+ *
+ * Unchanged by the move to Vercel Pro, and deliberately so: it measures Postgres, not the
+ * platform's patience. A bigger function ceiling does not make a round trip slower.
  */
-const STEP_DB_OVERHEAD_MS = 5_000
+export const STEP_DB_OVERHEAD_MS = 5_000
 
 /**
  * The worst case for one whole step, model call included.
@@ -41,9 +55,15 @@ const STEP_DB_OVERHEAD_MS = 5_000
  * budget exists to prevent. Checking only that the deadline has not *already* passed is not
  * enough, because the budget is checked between steps and never during one.
  *
+ * Because the drain reserves it *per step*, this number is also the drain's granularity: an
+ * invocation fits `⌊DRAIN_BUDGET_MS / MAX_STEP_MS⌋` steps in the worst case, three at today's
+ * numbers and six to eight at measured step cost. That is the second reason it is not simply
+ * "whatever is left of the budget" — sized that way it would fit exactly one step per invocation,
+ * which is what Hobby's 60s ceiling forced and what Pro's 300s exists to stop forcing.
+ *
  * Derived, not chosen: see the arithmetic on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`, which
- * runs from the function ceiling down through `DRAIN_BUDGET_MS` to this and then to
- * `MAX_GENERATION_MS`. The four numbers only make sense together.
+ * runs from the function ceiling to `DRAIN_BUDGET_MS`, and separately from the slowest measured
+ * model call up through `MAX_GENERATION_MS` to this. The numbers only make sense together.
  */
 export const MAX_STEP_MS = MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS
 
@@ -55,20 +75,24 @@ export const MAX_STEP_MS = MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS
  * the drain begins. The gap between this and `MAX_STEP_MS` is therefore not slack — it is a
  * budget in its own right:
  *
- *   DRAIN_BUDGET_MS − MAX_STEP_MS = 10_000ms
+ *   DRAIN_BUDGET_MS − MAX_STEP_MS = 195_000ms
  *
  * is exactly how long a caller may take before the drain can no longer fit a step and claims
  * nothing at all. `/api/jobs/run` spends only an auth query and is never near it. The `after()`
  * drain on `/api/captures` spends a whole sync first — for a 90-minute lecture, a transaction
- * carrying a multi-hundred-KB transcript against a pool that may have to cold-connect — so ten
- * seconds is a real limit that a large capture can genuinely exceed. When it does, the eager
- * drain does nothing and the next `/api/jobs/run` picks the job up; see the note on `after()` in
- * `app/api/captures/route.ts`. It is a fast path, not the mechanism.
+ * carrying a multi-hundred-KB transcript against a pool that may have to cold-connect. On Vercel
+ * Hobby this gap was ten seconds and that sync could genuinely exceed it, which made the eager
+ * drain a fast path rather than the mechanism. At 195 seconds it is no longer a plausible limit;
+ * the eager drain now runs, and runs several steps. When it still cannot, claiming nothing is the
+ * *correct* answer rather than a missed opportunity — the alternative is starting a step the
+ * platform will kill halfway through, which strands the row — and the next `/api/jobs/run` picks
+ * the job up. See the note on `after()` in `app/api/captures/route.ts`.
  *
- * Claiming nothing is the *correct* answer in that case rather than a missed opportunity: the
- * alternative is starting a step the platform will kill halfway through, which strands the row.
+ * Derived from the function ceiling: 300_000 (Vercel Pro's kill; 60_000 on Hobby until
+ * 2026-09-16) less 5_000 of cold start and 5_000 of response-flush margin. The full chain is on
+ * `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
  */
-export const DRAIN_BUDGET_MS = 50_000
+export const DRAIN_BUDGET_MS = 290_000
 
 /**
  * How many times in a row `drainNoteJobs` will retry after `claimNextJob` returns null before
@@ -83,11 +107,17 @@ const MAX_CONSECUTIVE_MISSES = 3
  * There is no way to know when that worker will release the row: its step is bounded by
  * `MAX_STEP_MS`, but a typical model call finishes in a fraction of that and the row goes back to
  * `pending` immediately. So the honest answer is "soon, ask again" rather than a derived number,
- * and the cost of asking is an auth query and this count — no model call, no money. Five seconds
- * is short enough to pick the job up promptly when the holder finishes early and long enough that
- * waiting out a full-length step costs single-digit requests.
+ * and the cost of asking is an auth query and this count — no model call, no money.
+ *
+ * Sized at about `MAX_STEP_MS / 8`, which is the ratio it has always had (5,000 against a 40,000ms
+ * step under Vercel Hobby): short enough to pick the job up promptly when the holder finishes
+ * early, long enough that waiting out a full-length step costs single-digit requests. Holding the
+ * *number* at 5,000 while `MAX_STEP_MS` went to 95,000 on 2026-09-16 would have quietly turned
+ * that into nineteen, and the phone spends an iteration of `NoteQueueBounds.maxIterations` on
+ * each one — so this constant is part of the chain even though it never touches the function
+ * ceiling directly.
  */
-const HELD_JOB_POLL_MS = 5_000
+export const HELD_JOB_POLL_MS = 12_000
 
 /** What is left in the queue once a drain has done what it can. */
 export type QueueOutlook = {

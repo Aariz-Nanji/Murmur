@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices, captures, transcripts, notes } from '@/db/schema'
 import { OpenAINoteGenerator, DEFAULT_MODEL } from '@/notes/openai'
 import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
 import {
-  GenerationError, DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET,
+  GenerationError, DEFAULT_EFFORT, EFFORT_BY_CALL,
 } from '@/notes/generator'
 import { enqueueNoteJob, claimNextJob, advanceJob } from '@/notes/job'
 import type { Database } from '@/db/client'
@@ -154,12 +154,12 @@ describe('OpenAINoteGenerator', () => {
     expect(sentFormat(bodies[0]).name).not.toBe(sentFormat(bodies[1]).name)
   })
 
-  it('gives each call the effort level that call was measured to need', async () => {
+  it('sends the level `EFFORT_BY_CALL` holds for the call being made', async () => {
     // The mirror of the assertion in `anthropicGenerator.test.ts`, and it has to exist twice:
     // `EFFORT_BY_CALL` (`notes/generator.ts`) is the seam's table, but a table nothing reads is a
     // suggestion. The measurement that set it was taken on the Anthropic models — this asserts
-    // that the *other* provider honours the same per-call split rather than quietly keeping one
-    // level for everything, which is the state both providers were in before it.
+    // that the *other* provider honours the same table rather than quietly keeping one level of
+    // its own, which is the state both providers were in before it.
     const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
     const generator = new OpenAINoteGenerator({ client })
 
@@ -168,14 +168,35 @@ describe('OpenAINoteGenerator', () => {
     await generator.singlePass('lecture', chunk, [])
 
     expect(bodies.map(sentEffort)).toEqual([
-      DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET, DEFAULT_EFFORT,
+      EFFORT_BY_CALL.summariseChunk, EFFORT_BY_CALL.synthesise, EFFORT_BY_CALL.singlePass,
     ])
-
-    // Pinned to literals on purpose. The assertion above is satisfied by *any* two values,
-    // including two equal ones — so on its own it would stay green if the levels were swapped, or
-    // collapsed back to a single level everywhere. These two lines are what make that fail.
     expect(DEFAULT_EFFORT).toBe('medium')
-    expect(SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET).toBe('low')
+    expect(new Set(Object.values(EFFORT_BY_CALL))).toEqual(new Set([DEFAULT_EFFORT]))
+  })
+
+  it('reads its own entry per call, not one level for the whole provider', async () => {
+    // See the twin in `anthropicGenerator.test.ts`. All three entries are equal today, so the
+    // assertion above cannot tell a per-call read from a single provider-wide constant; this
+    // gives the table three distinct levels and checks the wiring against them.
+    vi.resetModules()
+    vi.doMock('@/notes/generator', async (importOriginal) => ({
+      ...await importOriginal<typeof import('@/notes/generator')>(),
+      EFFORT_BY_CALL: { summariseChunk: 'low', synthesise: 'high', singlePass: 'xhigh' },
+    }))
+    try {
+      const { OpenAINoteGenerator: Rewired } = await import('@/notes/openai')
+      const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+      const generator = new Rewired({ client })
+
+      await generator.summariseChunk(chunk, [])
+      await generator.synthesise('lecture', [], [])
+      await generator.singlePass('lecture', chunk, [])
+
+      expect(bodies.map(sentEffort)).toEqual(['low', 'high', 'xhigh'])
+    } finally {
+      vi.doUnmock('@/notes/generator')
+      vi.resetModules()
+    }
   })
 
   it('never sends parameters that would fight the job machine or the schema', async () => {

@@ -817,19 +817,65 @@ final class NotesAPITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(elapsed, 0.4)
     }
 
+    // MARK: - The defaults against the server's own timing chain
+    //
+    // Every assertion below is a *relationship* to a server constant, not a restatement of a
+    // number. A Swift file cannot import `backend/src/notes/job.ts`, so the server's side is
+    // copied into the three constants here — a known drift risk, called out where they are
+    // declared — but the relationships are what these tests protect, and they are exactly the
+    // ones that broke when the deployment moved from Vercel Hobby to Pro on 2026-09-16 and the
+    // whole chain was re-derived. Raising one of these bounds without the others fails here.
+
+    /// `DRAIN_BUDGET_MS` — the longest one `POST /api/jobs/run` can take, server-side.
+    private static let serverDrainBudget: TimeInterval = 290
+
+    /// `MAX_STEP_MS` — the longest one job step can take, and what a drain reserves per step.
+    private static let serverMaxStep: TimeInterval = 95
+
+    /// `HELD_JOB_POLL_MS` — what the server says to wait when another worker holds the only row.
+    private static let serverHeldJobPoll: TimeInterval = 12
+
     func testTheDefaultLegacyDelayOutlastsAWholeServerSideStep() async throws {
-        // A worker holds a claimed row for up to MAX_STEP_MS (40s), during which every caller is
-        // told {0,0,0} within milliseconds. A confirmation shorter than that confirms nothing.
-        XCTAssertGreaterThan(NoteQueueBounds.default.legacyConfirmDelay, 40)
+        // A worker holds a claimed row for up to MAX_STEP_MS, during which every caller is told
+        // {0,0,0} within milliseconds. A confirmation shorter than that confirms nothing — it
+        // asks the same contended question twice and believes the second answer.
+        XCTAssertGreaterThan(NoteQueueBounds.default.legacyConfirmDelay, Self.serverMaxStep)
     }
 
-    func testTheDefaultBoundsLeaveRoomForALongLecture() async throws {
-        // ~8 steps for a 90-minute lecture, one per invocation in the worst case.
-        XCTAssertGreaterThanOrEqual(NoteQueueBounds.default.maxIterations, 8)
-        // …and enough wall clock that those steps are not cut off at typical model latency.
+    func testTheDefaultTimeBoundOutlastsOneWholeServerSideDrain() async throws {
+        // New with Vercel Pro, and the sharpest of these. One invocation can now occupy a whole
+        // DRAIN_BUDGET_MS, so a time bound below it would let the loop give up *while a call it
+        // made was still working* — the phone abandoning work it had already paid for. Under
+        // Hobby a whole drain was 50s against this bound's 300s and could not come close.
+        XCTAssertGreaterThan(NoteQueueBounds.default.maxDuration, Self.serverDrainBudget)
+    }
+
+    func testTheDefaultBoundsFinishALongLectureInOneNudge() async throws {
+        // A 90-minute lecture at CHUNK_MAX_CHARS = 15,000: ~17,000 tokens of transcript over
+        // 3,750 tokens per chunk is 5 chunks, so 5 summariseChunk + 1 synthesise = 6 model calls,
+        // plus the free chunk-count step = 7 job steps.
+        let steps = 7
+
+        // Shape one — the phone does the work. A drain fits at least ⌊290 / 95⌋ = 3 whole steps.
+        let stepsPerInvocation = Int(Self.serverDrainBudget / Self.serverMaxStep)
+        let workingIterations = (steps + stepsPerInvocation - 1) / stepsPerInvocation
+        XCTAssertGreaterThanOrEqual(NoteQueueBounds.default.maxIterations, workingIterations)
+
+        // Shape two, and the one that costs more iterations — the post-sync `after()` drain on
+        // /api/captures claims the row first and the phone only polls it out at HELD_JOB_POLL_MS.
+        // Priced against the smoke script's deliberately pessimistic 134s upper bound for a
+        // lecture rather than the ~40s measured on 2026-09-16, because the point of a bound is
+        // the bad case. Shrinking HELD_JOB_POLL_MS server-side without raising maxIterations here
+        // fails this line.
+        let pessimisticLectureSeconds: TimeInterval = 134
+        let pollingIterations = Int((pessimisticLectureSeconds / Self.serverHeldJobPoll).rounded(.up))
+        XCTAssertGreaterThanOrEqual(NoteQueueBounds.default.maxIterations, pollingIterations)
+
+        // …and the wall clock has to cover that same pessimistic lecture, with margin for the
+        // 1.55× provider spread measured on identical input.
         XCTAssertGreaterThanOrEqual(
-            NoteQueueBounds.default.maxDuration / Double(NoteQueueBounds.default.maxIterations),
-            20
+            NoteQueueBounds.default.maxDuration,
+            pessimisticLectureSeconds * 1.55
         )
     }
 }

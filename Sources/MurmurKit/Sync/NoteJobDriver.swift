@@ -3,38 +3,83 @@ import Foundation
 /// How far one nudge is allowed to push the server's note queue.
 ///
 /// Both bounds exist because neither one bounds the other, and they cross over at
-/// `maxDuration / maxIterations` — 25 seconds per invocation on the defaults. Faster than that
+/// `maxDuration / maxIterations` — 17.5 seconds per invocation on the defaults. Faster than that
 /// and the iteration count binds first; slower and the wall clock does. Which one trips is not
 /// something to tune for: neither bound is a promise that the job will finish. The job is durable
 /// and resumable server-side, so a bound that trips defers work to the next refresh rather than
 /// losing any of it. They are there to cap what one nudge can spend and how long it can hold the
 /// radio, not to guarantee completion.
+///
+/// **Every number here is derived from a server constant or a measurement, and both moved on
+/// 2026-09-16** when the deployment went from Vercel Hobby (60 s functions) to Pro (300 s). The
+/// server-side chain is written out on `REQUEST_TIMEOUT_MS` in `backend/src/notes/anthropic.ts`;
+/// the measurements are in `.superpowers/sdd/2026-09-12-notes-pipeline/pro-retune-report.md`.
+/// The three that matter below:
+///
+///   * `DRAIN_BUDGET_MS` = 290 s — the longest one `/api/jobs/run` call can take.
+///   * `MAX_STEP_MS` = 95 s — the longest one job step can take; a drain reserves it per step, so
+///     one invocation fits at least `⌊290 / 95⌋` = 3 whole steps, and six to eight at measured
+///     cost. Under Hobby it fitted exactly one, which is what made the old numbers here what
+///     they were.
+///   * `HELD_JOB_POLL_MS` = 12 s — what the server tells a caller to wait when another worker is
+///     holding the only remaining row.
 public struct NoteQueueBounds: Equatable, Sendable {
 
     /// Hard ceiling on invocations of `POST /api/jobs/run` — the money bound, since each
-    /// invocation can cost one model call.
+    /// invocation can cost one or more model calls.
     ///
-    /// A 90-minute lecture chunks into roughly six or seven pieces, so its job needs about eight
-    /// steps, and in the worst case the server fits exactly one step into each invocation. Twelve
-    /// covers that with room for a retry or two.
+    /// **A 90-minute lecture finishes in one nudge. The arithmetic:**
+    ///
+    ///     ~17,000 tokens of transcript / (CHUNK_MAX_CHARS 15,000 / 4 chars per token)
+    ///                                              = 5 chunks
+    ///     5 × summariseChunk + 1 × synthesise      = 6 model calls
+    ///     + the free chunk-count step at the front = 7 job steps
+    ///     ⌈7 / 3 steps guaranteed per invocation⌉  = 3 invocations, worst case
+    ///
+    /// Three, not the fifteen the same lecture needed at the old chunk size and the old ceiling.
+    /// Measured, the whole lecture is one invocation: `pnpm smoke:notes` on 2026-09-16 timed
+    /// `gpt-5.6-luna` — the model every recording actually runs on — at **4.5 s** per
+    /// `summariseChunk` on a full 15,000-character chunk and **17.4 s** for `synthesise` over a
+    /// lecture's five summaries, so all seven steps are ~40 s of work inside a 290 s drain.
+    ///
+    /// The count here is not sized on that three, though, because the expensive shape is the
+    /// other one: the post-sync `after()` drain on `/api/captures` usually claims the row first,
+    /// and every call the phone makes while it holds one is answered "held, ask again in 12 s"
+    /// — no model call, no money, but one iteration each. That is `⌈work / 12 s⌉` iterations,
+    /// twelve against the smoke script's deliberately pessimistic 134 s upper bound for a lecture
+    /// and four against the 40 s actually measured. Twenty-four leaves room for that, for the
+    /// three transient retries below, and for a couple of lost claims.
+    ///
+    /// It was twelve, against a server that did one step per invocation.
     public var maxIterations: Int
 
     /// Hard ceiling on how long the whole loop may run — the battery bound.
     ///
-    /// Iterations do not bound this, because each invocation can occupy most of the server's
-    /// sixty-second ceiling and the loop may additionally be told to wait out a backoff. Five
-    /// minutes is enough for the eight steps a long lecture needs at a typical ten to twenty
-    /// seconds per invocation; at the thirty-five-second worst case it trips around the seventh
-    /// and the rest waits for the next refresh, which is the correct outcome rather than a failure.
+    /// Iterations do not bound this, because a single invocation can now occupy a whole
+    /// `DRAIN_BUDGET_MS`, and that is what sets the floor: **a bound shorter than 290 s would let
+    /// the loop give up while one server call was still working**, which is a new hazard — under
+    /// Hobby a whole drain was 50 s against this bound's 300 s and could not come close. Seven
+    /// minutes is one full-length invocation plus room for a second call and a poll.
+    ///
+    /// Against measured latency it is generous on purpose: a 90-minute lecture is ~40 s of model
+    /// time (2026-09-16, `gpt-5.6-luna`), and the pessimistic upper bound the smoke script prints
+    /// is 134 s. The margin is there because provider latency is not stable — the same fixture,
+    /// same model, same day has measured a 1.55× spread, and `claude-opus-5` drifted 28.8 s →
+    /// 33.8 s on identical input two days apart. A bound sized to the median would turn that
+    /// spread into a deferred lecture.
+    ///
+    /// It was five minutes, which was one server-side step short of covering a lecture at the old
+    /// chunk size and would now be one server call short of covering a slow single invocation.
     public var maxDuration: TimeInterval
 
     /// Only used against a server too old to report `outstanding`. See `NoteJobDriver`.
     ///
     /// Calibrated to the server's own numbers rather than picked: a worker holds a claimed row
-    /// for up to `MAX_STEP_MS` (40 s), during which every other caller is told `{0,0,0}` within
+    /// for up to `MAX_STEP_MS` (95 s), during which every other caller is told `{0,0,0}` within
     /// milliseconds. A confirmation delay shorter than that does not confirm anything — it just
     /// asks the same contended question twice in quick succession and believes the second answer.
-    /// Forty-five seconds outlasts a full-length step.
+    /// A hundred and five seconds outlasts a full-length step. It was forty-five, against a
+    /// forty-second step.
     public var legacyConfirmDelay: TimeInterval
 
     /// How many times in a row the loop will ride out a *retryable* failure before giving up.
@@ -61,9 +106,9 @@ public struct NoteQueueBounds: Equatable, Sendable {
     public var retryDelay: TimeInterval
 
     public init(
-        maxIterations: Int = 12,
-        maxDuration: TimeInterval = 300,
-        legacyConfirmDelay: TimeInterval = 45,
+        maxIterations: Int = 24,
+        maxDuration: TimeInterval = 420,
+        legacyConfirmDelay: TimeInterval = 105,
         maxTransientRetries: Int = 3,
         retryDelay: TimeInterval = 2
     ) {
@@ -123,11 +168,15 @@ public struct NoteQueueNudge: Equatable, Sendable {
 /// Drives the server's note queue from the phone.
 ///
 /// The phone is the *primary* driver here, not a backstop, and that is forced by the deployment
-/// rather than chosen: `POST /api/jobs/run` runs inside a Vercel Hobby function with a sixty
-/// second ceiling, so in the worst case one invocation buys one model call. The server's own
-/// eager drain after a sync legitimately does nothing when the sync itself ate the budget, and
-/// Hobby caps cron at once per day. If the phone only ever called once, a long lecture would sit
-/// part-generated until the user happened to refresh eight separate times.
+/// rather than chosen. It used to be forced harder: `POST /api/jobs/run` ran inside a Vercel
+/// Hobby function with a sixty-second ceiling, so one invocation bought one model call and a
+/// 90-minute lecture needed fifteen of them. The project moved to Pro on 2026-09-16 and one
+/// invocation now drains for up to 290 seconds and fits at least three whole job steps — enough
+/// that a single call usually finishes a lecture outright. The loop stays, because what it is
+/// really for has not changed: the server's own eager drain after a sync can legitimately claim
+/// nothing, there is no cron doing this work (see `backend/README.md`), and nothing but this
+/// loop would notice a job that failed and backed off. If the phone only ever called once, a
+/// lecture that lost a race would sit part-generated until the user happened to refresh.
 ///
 /// **The stopping condition comes from the server, not from a timer.** Each response carries
 /// `outstanding`: how many jobs the queue still owes, counting the ones another worker is holding.

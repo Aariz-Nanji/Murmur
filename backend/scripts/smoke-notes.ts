@@ -13,24 +13,25 @@
  *      from a union of identifiers in the SDK's `.d.ts`, which says what the API recognises and
  *      nothing at all about what this key is entitled to. So the account's own model list is
  *      fetched first and the configured name checked against it, before a cent is spent.
- *   3. Whether a real chunk fits `MAX_GENERATION_MS`. That constant is 35s, and it is not a free
- *      parameter — it is the last term of a chain that starts at Vercel Hobby's 60s function kill
- *      (written out in full on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`). This is the check
- *      that has already earned its keep: the first run with a real key, on 2026-09-14, timed
- *      36.0s, 37.4s, 46.8s and 55.6s at `claude-sonnet-5` / `medium` on the then-current
- *      15,000-character chunk — every call over budget — and `CHUNK_MAX_CHARS` came down to
- *      5,000 as a result. It then earned its keep a second time: at 5,000 the two calls the chunk
- *      size governs fit, and `synthesise` did not — 42.8s on sonnet, 48.6s on opus, and *worse*
- *      as the chunk shrank, because it folds chunk summaries rather than a chunk. That is what
- *      split the effort level per call (`EFFORT_BY_CALL`, `src/notes/generator.ts`) and dropped
- *      synthesis to `low` — which bought 3.6s on sonnet and 5.8s on opus and **did not close the
- *      gap**; that call is still over budget and this script still fails on it, correctly.
- *      Re-run whenever the model, an effort level or the chunk size changes,
- *      because all three move these numbers. If a call does not fit, the fix is a lower effort
- *      for *that call* — or a smaller chunk, but only for the two calls a chunk is the input to —
- *      never a bigger timeout, because past the ceiling the platform kills the function mid-step
- *      and the job strands in `running` for five minutes, which is the exact outcome the whole
- *      chain exists to prevent.
+ *   3. Whether a real chunk fits `MAX_GENERATION_MS`. That constant is 90s, and it is not a free
+ *      parameter — it is one term of a chain that starts at Vercel Pro's 300s function kill
+ *      (written out in full on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`), and it is also
+ *      bounded by `claimNextJob`'s stranded-job window and by how many steps one drain should
+ *      fit. This is the check that has already earned its keep, twice. The first run with a real
+ *      key, on 2026-09-14, timed 36.0s, 37.4s, 46.8s and 55.6s at `claude-sonnet-5` / `medium` on
+ *      a 15,000-character chunk — every call over the 35s the Hobby ceiling then allowed — and
+ *      `CHUNK_MAX_CHARS` came down to 5,000 as a result. At 5,000 the two calls the chunk size
+ *      governs fit and `synthesise` did not, and it got *worse* as the chunk shrank, because it
+ *      folds chunk summaries rather than a chunk; that is what split the effort level per call
+ *      (`EFFORT_BY_CALL`, `src/notes/generator.ts`). Both of those were treatments for a 35s
+ *      budget. The move to Pro on 2026-09-16 raised the budget to 90s, put `CHUNK_MAX_CHARS` back
+ *      to 15,000 (worst measured call 55.6s, 38% headroom) and put every call back at
+ *      `DEFAULT_EFFORT`. Re-run whenever the model, an effort level, the chunk size or the
+ *      function ceiling changes, because all four move these numbers. If a call does not fit, the
+ *      fix is a lower effort for *that call*, or a smaller chunk for the two calls a chunk is the
+ *      input to — never a bigger timeout on its own, because past the ceiling the platform kills
+ *      the function mid-step and the job strands in `running` for five minutes, which is the
+ *      exact outcome the whole chain exists to prevent.
  *   4. What a lecture costs. Reported as tokens and wall clock, which are facts this script
  *      measures, plus a dollar figure only when rates are supplied (see `MURMUR_SMOKE_PRICES`).
  *
@@ -41,8 +42,9 @@
  * make a run pass.
  *
  * **Both code paths, not just the short one.** `advanceJob` takes the single-pass branch only
- * when the whole transcript fits one chunk; anything past roughly six or seven minutes of speech
- * — far short of the stated target workload — takes the chunk-then-synthesise branch
+ * when the whole transcript fits one chunk; at `CHUNK_MAX_CHARS = 15,000` and this script's own
+ * ~756 characters of transcript per minute, anything past roughly twenty minutes of speech — far
+ * short of the stated target workload — takes the chunk-then-synthesise branch
  * *exclusively*. That branch has its own
  * schema (`chunkSummarySchema`), its own schema name, and its own two prompts, none of which the
  * type checker can validate against a live API. A schema a provider rejects is a 400, a 400 is
@@ -84,6 +86,7 @@ import {
   type NoteGenerator, type GenerationCall,
 } from '@/notes/generator'
 import { CHUNK_MAX_CHARS, type Chunk } from '@/notes/chunking'
+import { DRAIN_BUDGET_MS, MAX_STEP_MS, HELD_JOB_POLL_MS } from '@/notes/job'
 import { validateChunkSummary, validateNoteSections } from '@/notes/validate'
 import type { ChunkSummary } from '@/db/types'
 
@@ -120,16 +123,25 @@ const LECTURE_CALLS = LECTURE_CHUNKS === 1 ? 1 : LECTURE_CHUNKS + 1
 
 /**
  * The phone's per-nudge ceilings, from `NoteQueueBounds` in
- * `Sources/MurmurKit/Sync/NoteJobDriver.swift`, read on 2026-09-14.
+ * `Sources/MurmurKit/Sync/NoteJobDriver.swift`, re-read on 2026-09-16.
  *
  * A hand copy, and one nothing in CI can check — a Swift file is not importable from here. Kept
- * anyway, because a projection of "13 model calls" means nothing on its own and everything once
- * it is put next to "one nudge allows 12 invocations". Each model call is one step, and the
- * server does at most one step per `/api/jobs/run`, so calls and invocations are the same count.
- * If you change either bound, change it there first and re-read it here.
+ * anyway, because a projection of "6 model calls" means nothing on its own and everything once
+ * it is put next to what one nudge allows. If you change either bound, change it there first and
+ * re-read it here.
  */
-const PHONE_MAX_ITERATIONS = 12
-const PHONE_MAX_DURATION_MS = 300_000
+const PHONE_MAX_ITERATIONS = 24
+const PHONE_MAX_DURATION_MS = 420_000
+
+/**
+ * How many whole steps one `/api/jobs/run` invocation is guaranteed to fit.
+ *
+ * Derived rather than stated, because it stopped being 1 the day the deployment moved to Vercel
+ * Pro and the projection below would otherwise still be counting one invocation per model call.
+ * `drainNoteJobs` starts a step only while `MAX_STEP_MS` still fits before its deadline, so this
+ * is the floor; at measured step cost an invocation fits roughly twice this many.
+ */
+const STEPS_PER_INVOCATION = Math.max(1, Math.floor(DRAIN_BUDGET_MS / MAX_STEP_MS))
 
 /**
  * The measurement client's timeout, deliberately well above `MAX_GENERATION_MS`.
@@ -788,12 +800,12 @@ function fillerChunkSummaries(startIndex: number): ChunkSummary[] {
 /**
  * Check 3 — the chunked path, which is the only path a real lecture takes.
  *
- * `CHUNK_MAX_CHARS` is 5,000 characters, and the script's own assumptions put a 90-minute lecture
+ * `CHUNK_MAX_CHARS` is 15,000 characters, and the script's own assumptions put a 90-minute lecture
  * at 17,000 tokens — about 756 characters of transcript per minute — so anything past roughly
- * six or seven minutes of speech never reaches `singlePass` at all. (The figure here used to read
- * "15k characters, so anything over roughly an hour", which was wrong on both halves even before
- * the chunk shrank: 15,000 characters is around twenty minutes at that rate, not sixty. The long
- * path has always been the common one, not the exceptional one.)
+ * twenty minutes of speech never reaches `singlePass` at all. (This line once read "15k
+ * characters, so anything over roughly an hour", which was wrong at the same chunk size: 15,000
+ * characters is around twenty minutes at that rate, not sixty. The long path has always been the
+ * common one, not the exceptional one, at every chunk size this constant has ever had.)
  *
  * Everything that is unique to it — `chunkSummarySchema()`, the
  * chunk schema name, `buildChunkPrompt`, `buildSynthesisPrompt`, `validateChunkSummary` — had
@@ -1107,11 +1119,13 @@ function reportTimeout(call: GenerationCall, effort: string, elapsed: number): v
   fail(
     label,
     `${budget}. The fix is a lower effort for this call in EFFORT_BY_CALL `
-    + '(src/notes/generator.ts) — NOT a larger MAX_GENERATION_MS. Past Vercel Hobby\'s 60s '
-    + 'ceiling the platform kills the function mid-step, which turns a clean retryable timeout '
-    + 'into a job stranded in `running` for five minutes. A smaller CHUNK_MAX_CHARS is also a '
-    + 'lever, but only for summariseChunk and singlePass: synthesise reads chunk *summaries*, so '
-    + 'shrinking the chunk gives it more of them to fold and measurably makes it slower.',
+    + '(src/notes/generator.ts) — NOT a larger MAX_GENERATION_MS on its own. That number is '
+    + 'bounded three ways: by Vercel Pro\'s 300s function kill (past it the platform kills the '
+    + 'function mid-step, turning a clean retryable timeout into a job stranded in `running` for '
+    + 'five minutes), by claimNextJob\'s 300s stranded-job window, and by how many steps one '
+    + 'drain has to fit. A smaller CHUNK_MAX_CHARS is also a lever, but only for summariseChunk '
+    + 'and singlePass: synthesise reads chunk *summaries*, so shrinking the chunk gives it more '
+    + 'of them to fold and measurably makes it slower.',
   )
 }
 
@@ -1150,32 +1164,44 @@ function reportLecture(path: Path, effort: string, usage: Usage, elapsed: number
   say(
     `        assumes ${LECTURE_TRANSCRIPT_TOKENS} tokens of transcript, `
     + `${CHARS_PER_TOKEN} chars/token, chunks at CHUNK_MAX_CHARS=${CHUNK_MAX_CHARS}, and that `
-    + 'every call costs what this single-pass one did — a loose upper bound on time, and one that '
-    + 'hides the real shape twice over. The calls differ (measured on sonnet at 5,000 chars: '
-    + 'summariseChunk 8.0–10.8s against singlePass 25.7–26.2s), and they no longer even run at '
-    + `the same effort — ${effortLine()} — so this row prices ${calls} calls at a level only `
-    + 'one of them uses. It overstates the wall clock while understating the worst single step. '
-    + 'Read the per-call verdicts above, not this line, for the timeout question.',
+    + 'every call costs what this single-pass one did — a loose upper bound on time, because the '
+    + 'calls differ by a lot. Measured at 15,000 chars on 2026-09-16: gpt-5.6-luna summariseChunk '
+    + '4.5s and synthesise 17.4s against singlePass 22.4s, so its real lecture is ~40s rather '
+    + `than the ${seconds(elapsed * calls)} above; claude-opus-5 19.2s and 42.9s. This row `
+    + 'overstates the wall clock while understating the worst single step. Read the per-call '
+    + 'verdicts above, not this line, for the timeout question.',
   )
-  // The consequence a user actually feels. The server does one step per `/api/jobs/run`, so the
-  // call count above *is* the invocation count, and the phone's loop caps invocations per nudge.
-  // Polling contention costs a few more on top: an invocation that arrives while another worker
-  // holds the claimed row is answered immediately with nothing done, and still spends an
-  // iteration.
-  const contention = 2
-  const nudges = Math.ceil((calls + contention) / PHONE_MAX_ITERATIONS)
+  // The consequence a user actually feels. A job step is one model call plus the free
+  // chunk-count step at the front, and one `/api/jobs/run` invocation now fits
+  // `STEPS_PER_INVOCATION` of them in the worst case — it fitted exactly one under Vercel Hobby,
+  // which is why this used to read "one step each".
+  const steps = calls + 1
+  const workingIterations = Math.ceil(steps / STEPS_PER_INVOCATION)
   const wallMs = elapsed * calls
+
+  // The other shape the same lecture can take, and the one that now costs more iterations: the
+  // post-sync `after()` drain on /api/captures claims the row first and works it for up to a
+  // whole `DRAIN_BUDGET_MS`. Every phone call that lands meanwhile is answered "held, ask again
+  // in HELD_JOB_POLL_MS" within milliseconds — no model call, no money, but one iteration each.
+  const pollingIterations = Math.ceil(wallMs / HELD_JOB_POLL_MS)
+  const iterations = Math.max(workingIterations, pollingIterations)
+  const nudges = Math.max(
+    Math.ceil(iterations / PHONE_MAX_ITERATIONS),
+    Math.ceil(wallMs / PHONE_MAX_DURATION_MS),
+  )
+
   say(
-    `        those ${calls} calls are ${calls} separate /api/jobs/run invocations, one step each, `
-    + `against the phone's maxIterations of ${PHONE_MAX_ITERATIONS} and maxDuration of `
-    + `${seconds(PHONE_MAX_DURATION_MS)} per nudge (NoteQueueBounds). With ~${contention} `
-    + `iterations lost to post-sync contention that is ${calls + contention} of `
-    + `${PHONE_MAX_ITERATIONS}, ~${seconds(wallMs)} of model time against `
-    + `${seconds(PHONE_MAX_DURATION_MS)}: `
-    + (nudges <= 1 && wallMs <= PHONE_MAX_DURATION_MS
+    `        those ${calls} calls are ${steps} job steps and ~${workingIterations} `
+    + `/api/jobs/run invocations (a drain fits ${STEPS_PER_INVOCATION} whole steps at worst, `
+    + `${seconds(MAX_STEP_MS)} reserved each out of ${seconds(DRAIN_BUDGET_MS)}), or up to `
+    + `${pollingIterations} cheap ones if the post-sync drain holds the row and the phone only `
+    + `polls at ${seconds(HELD_JOB_POLL_MS)}. Against the phone's maxIterations of `
+    + `${PHONE_MAX_ITERATIONS} and maxDuration of ${seconds(PHONE_MAX_DURATION_MS)} per nudge `
+    + `(NoteQueueBounds): ~${iterations} iterations, ~${seconds(wallMs)} of model time: `
+    + (nudges <= 1
       ? 'one nudge finishes a 90-minute lecture.'
-      : `${Math.max(nudges, Math.ceil(wallMs / PHONE_MAX_DURATION_MS))} nudges. The rest resumes `
-        + 'on the next refresh, which is a delay rather than a loss — the job is durable.'),
+      : `${nudges} nudges. The rest resumes on the next refresh, which is a delay rather than a `
+        + 'loss — the job is durable.'),
   )
 }
 

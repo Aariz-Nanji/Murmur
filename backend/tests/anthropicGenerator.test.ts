@@ -1,8 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { AnthropicNoteGenerator, DEFAULT_MODEL, PREMIUM_MODEL } from '@/notes/anthropic'
 import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
 import {
-  GenerationError, DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET,
+  GenerationError, DEFAULT_EFFORT, EFFORT_BY_CALL,
 } from '@/notes/generator'
 
 const chunk = { index: 0, startMs: 0, endMs: 1000, text: '[0] Cells make energy.' }
@@ -99,13 +99,7 @@ describe('AnthropicNoteGenerator', () => {
     expect(sentFormat(bodies[1]).schema).toEqual(noteSchemaFor('lecture'))
   })
 
-  it('gives each call the effort level that call was measured to need', async () => {
-    // The finding this encodes: at `medium`, `synthesise` measured 40.8s and 42.8s on
-    // `claude-sonnet-5` and 48.6s on `claude-opus-5` against a 35s `MAX_GENERATION_MS`, while
-    // `summariseChunk` (10.8s) and `singlePass` (26.2s) were comfortably inside it. So the level
-    // belongs to the call, and a single provider-wide constant — which is what this replaced —
-    // cannot express it. `EFFORT_BY_CALL` in `notes/generator.ts` holds the table and the
-    // provenance; this asserts that this provider actually honours it, per call.
+  it('sends the level `EFFORT_BY_CALL` holds for the call being made', async () => {
     const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
     const generator = new AnthropicNoteGenerator({ client })
 
@@ -114,14 +108,43 @@ describe('AnthropicNoteGenerator', () => {
     await generator.singlePass('lecture', chunk, [])
 
     expect(bodies.map(sentEffort)).toEqual([
-      DEFAULT_EFFORT, SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET, DEFAULT_EFFORT,
+      EFFORT_BY_CALL.summariseChunk, EFFORT_BY_CALL.synthesise, EFFORT_BY_CALL.singlePass,
     ])
-
-    // Pinned to literals on purpose. The assertion above is satisfied by *any* two values,
-    // including two equal ones — so on its own it would stay green if the levels were swapped, or
-    // collapsed back to a single level everywhere. These two lines are what make that fail.
+    // Pinned, so that a silent drift of the default — which bills and times as output — fails
+    // here rather than on a bill.
     expect(DEFAULT_EFFORT).toBe('medium')
-    expect(SYNTHESIS_EFFORT_MEASURED_OVER_BUDGET).toBe('low')
+    expect(new Set(Object.values(EFFORT_BY_CALL))).toEqual(new Set([DEFAULT_EFFORT]))
+  })
+
+  it('reads its own entry per call, not one level for the whole provider', async () => {
+    // All three entries are equal today — the Vercel Pro ceiling put `synthesise` back at
+    // `DEFAULT_EFFORT` on 2026-09-16 — which makes the assertion above blind to exactly the two
+    // failures worth fearing: a call reading another call's entry, or the provider collapsing
+    // back to one provider-wide constant (which is what `EFFORT_BY_CALL` replaced, and which
+    // could not express the per-call finding that created it).
+    //
+    // So the table is replaced with three distinct levels and the wiring re-checked against it.
+    // This stays meaningful whatever the real values are, and it is the test that would have to
+    // be rewritten — rather than quietly passing — if the seam were removed.
+    vi.resetModules()
+    vi.doMock('@/notes/generator', async (importOriginal) => ({
+      ...await importOriginal<typeof import('@/notes/generator')>(),
+      EFFORT_BY_CALL: { summariseChunk: 'low', synthesise: 'high', singlePass: 'xhigh' },
+    }))
+    try {
+      const { AnthropicNoteGenerator: Rewired } = await import('@/notes/anthropic')
+      const { client, bodies } = stubClient(textReply({ summary: 'A passage.', points: ['x'] }))
+      const generator = new Rewired({ client })
+
+      await generator.summariseChunk(chunk, [])
+      await generator.synthesise('lecture', [], [])
+      await generator.singlePass('lecture', chunk, [])
+
+      expect(bodies.map(sentEffort)).toEqual(['low', 'high', 'xhigh'])
+    } finally {
+      vi.doUnmock('@/notes/generator')
+      vi.resetModules()
+    }
   })
 
   it('never sends parameters these models reject', async () => {
