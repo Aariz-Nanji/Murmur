@@ -5,7 +5,13 @@ import UIKit
 /// Registers this iPhone with the backend once, and remembers the key.
 enum DeviceEnrolment {
 
-    static let baseURL = URL(string: "https://murmur-o3nawvgfs-aariz-2230s-projects.vercel.app")!
+    /// The project's stable production alias, not a deployment-specific URL.
+    ///
+    /// A `murmur-<hash>-<scope>.vercel.app` host is pinned to one build for ever, so an app
+    /// carrying one keeps talking to whatever was deployed the day it was written — syncing
+    /// happily against a backend that predates half the API. This alias always resolves to the
+    /// current production deployment, and survived the project moving between Vercel teams.
+    static let baseURL = URL(string: "https://murmur-api-six.vercel.app")!
     private static let account = "device-key"
 
     static var deviceKey: String? { KeychainStore.read(account) }
