@@ -102,7 +102,16 @@ struct CaptureDetailView: View {
         }
         // Once `detail` is non-nil the body never shows the inline error view again, so a failure
         // from a refresh or a regeneration needs somewhere else to go.
-        .alert("Something went wrong", isPresented: .constant(error != nil && detail != nil)) {
+        // A real binding, not `.constant`: a constant one discards the `false` SwiftUI writes
+        // when the alert goes away, so an alert dismissed by anything other than its own OK
+        // button left `error` set and came straight back. See the matching note in
+        // `LibraryView`, where the same line was found.
+        .alert(
+            "Something went wrong",
+            isPresented: Binding(
+                get: { error != nil && detail != nil }, set: { if !$0 { error = nil } }
+            )
+        ) {
             Button("OK") { error = nil }
         } message: {
             Text(error ?? "")

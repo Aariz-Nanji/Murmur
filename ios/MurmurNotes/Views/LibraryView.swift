@@ -16,11 +16,14 @@ struct LibraryView: View {
     /// time, and a Stop button that appears to do nothing for that long reads as a crash.
     @State private var transcribingProgress: Double?
 
-    @State private var captures: [CaptureSummary] = []
-    /// Recordings that are transcribed and safely on disk but have not reached the server.
-    /// They are not in `captures` — the library lists what the server has — so without this the
-    /// user's most recent lecture is simply absent while it waits for a signal.
-    @State private var waiting: [QueuedCapture] = []
+    /// Both halves of what the list shows, as one value — the recordings the server has and the
+    /// ones still waiting on this phone.
+    ///
+    /// One value and not two arrays, and every change to it goes through `show(_:)`. See
+    /// `LibraryContents`: a `List` is a `UICollectionView`, changing its rows twice inside one
+    /// row-removal animation aborts the process, and holding the two halves apart made that
+    /// happen on an ordinary reload as well as on delete.
+    @State private var contents = LibraryContents()
     @State private var isLoading = false
     /// Distinguishes "we have not looked yet" from "we looked and there is nothing", so a fresh
     /// launch does not flash an empty-library message before the first request returns.
@@ -63,7 +66,22 @@ struct LibraryView: View {
         ))
         .modifier(DeleteCaptureDialog(capture: $deleting, confirm: delete))
         .modifier(DiscardWaitingDialog(item: $discarding, confirm: discard))
-        .alert("Something went wrong", isPresented: .constant(error != nil)) {
+        // A real binding, not `.constant`. Every other presentation in this file already uses
+        // this shape and this one was the exception: a constant binding throws away the `false`
+        // SwiftUI writes when an alert goes away, so the only thing that could clear `error` was
+        // the OK button. Dismissed any other way — and an alert can be replaced by a sheet, torn
+        // down by a scene change, or interrupted by a system alert — `error` stayed set, the
+        // condition stayed true, and the alert came straight back. A second failure arriving
+        // while the first was on screen was swallowed for the same reason: `isPresented` never
+        // went false, so nothing re-presented, and the user was left reading the older message.
+        //
+        // Not the crash. The stack is a `UICollectionView` batch-update abort with no alert in
+        // it, and this is a stuck dialog rather than a dead process. A real defect, found
+        // alongside, fixed on its own merits.
+        .alert(
+            "Something went wrong",
+            isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
+        ) {
             Button("OK") { error = nil }
         } message: {
             Text(error ?? "")
@@ -72,7 +90,7 @@ struct LibraryView: View {
 
     private var screen: some View {
         Group {
-            if captures.isEmpty && waiting.isEmpty && hasLoadedOnce && !isLoading {
+            if contents.isEmpty && hasLoadedOnce && !isLoading {
                 emptyState
             } else {
                 list
@@ -120,9 +138,9 @@ struct LibraryView: View {
 
     private var list: some View {
         List {
-            if !waiting.isEmpty {
+            if !contents.waiting.isEmpty {
                 SwiftUI.Section {
-                    ForEach(waiting, id: \.payload.clientId) { item in
+                    ForEach(contents.waiting, id: \.payload.clientId) { item in
                         WaitingRow(item: item)
                             // Not `onDelete`, here or anywhere below. `onDelete` gives a row
                             // swipe-all-the-way-to-destroy with no confirmation, which is the
@@ -133,7 +151,7 @@ struct LibraryView: View {
                                 }
                             }
                     }
-                    if waiting.contains(where: { $0.isParked }) {
+                    if contents.waiting.contains(where: { $0.isParked }) {
                         Button("Try uploading again") {
                             Task { await retryUploads() }
                         }
@@ -150,7 +168,7 @@ struct LibraryView: View {
             // The queue-wide blockage, if there is one, read here rather than inside the row so
             // that the observation registers once per redraw instead of once per capture.
             let queueAlert = NoteQueueStatus.shared.alert
-            ForEach(captures) { capture in
+            ForEach(contents.captures) { capture in
                 NavigationLink {
                     CaptureDetailView(summary: capture)
                 } label: {
@@ -356,37 +374,115 @@ struct LibraryView: View {
         // unfiled by definition. It belongs in All and in Unfiled, and in no folder's view — a
         // folder listing that quietly included it would be showing something the folder does not
         // contain and cannot be made to contain until it syncs.
-        waiting = filter.folderId == nil ? await CaptureCoordinator.shared.pendingUploads() : []
+        //
+        // Read into a local and held, rather than assigned to state here. This used to be an
+        // assignment, and it was the half of the delete crash that fired every single time: a
+        // reload triggered while a row-removal animation was still running changed the rows once
+        // here and again, a network round trip later, when the captures came back. One reload,
+        // one change to the rows — see `show(_:)`.
+        let pending = filter.folderId == nil ? await CaptureCoordinator.shared.pendingUploads() : []
 
-        guard let client = makeClient() else { return }
+        guard let client = makeClient() else {
+            show(LibraryContents(waiting: pending, captures: contents.captures))
+            return
+        }
         do {
             // Together, because the library is not correct with only one of them: the rows need
             // the folder list to name what they are filed in, and the filter menu needs it to
             // offer anywhere to go.
             async let fetchedFolders = client.listFolders()
             async let fetchedCaptures = client.listCaptures(in: filter)
-            folders = try await fetchedFolders
-            captures = try await fetchedCaptures
+            let (loadedFolders, loadedCaptures) = try await (fetchedFolders, fetchedCaptures)
 
             // The selected folder can be deleted from the sheet, or from another device. Its
             // recordings were *not* deleted — they are unfiled now — so falling back to All shows
             // the user where everything went instead of an empty view of something gone.
-            if let id = filter.folderId, !folders.contains(where: { $0.id == id }) {
+            //
+            // The fallback returns without touching the rows, and that early exit is the point:
+            // changing `filter` re-enters this function through `onChange`, so putting the dead
+            // folder's listing on screen first would change the rows twice for one event. The
+            // reload the filter change starts is the one that writes them.
+            if let id = filter.folderId, !loadedFolders.contains(where: { $0.id == id }) {
+                folders = loadedFolders
                 filter = .all
+                return
             }
+
+            // Both assignments, with no `await` between them, so SwiftUI sees one transaction.
+            // `folders` changes no row identities — it only renames the label a row already has —
+            // but keeping it in the same turn as the rows means there is one redraw rather than
+            // two, and no window between them where a row names a folder the list no longer has.
+            folders = loadedFolders
+            show(LibraryContents(waiting: pending, captures: loadedCaptures))
 
             // A capture still `generating` means the server has queued work it has not finished,
             // and nothing on the server side is scheduled to finish it — so this is the moment
             // to push the queue. Matched positively rather than by exclusion: the server owns
             // this vocabulary, and a status this build has never heard of should not start a
             // loop that spends money.
-            if pushingQueue, captures.contains(where: { $0.status == "generating" }) {
+            if pushingQueue, loadedCaptures.contains(where: { $0.status == "generating" }) {
                 NoteQueueNudger.shared.nudge()
             }
         } catch {
-            // Deliberately does not clear `captures`: a failed refresh should leave what is
-            // already on screen rather than blanking a library the user was reading.
+            // Deliberately keeps the captures already on screen: a failed refresh should leave
+            // what the user was reading rather than blanking a library. The outbox was read
+            // locally and did not fail, so that half is still worth showing.
+            show(LibraryContents(waiting: pending, captures: contents.captures))
             self.error = error.localizedDescription
+        }
+    }
+
+    /// Re-read the folder list, and nothing else.
+    ///
+    /// The follow-up for an action that has already put the rows right itself — see
+    /// `LibraryAction`. It exists because deleting a recording changes a folder's `captureCount`
+    /// and nothing else on this screen, and the phone cannot work that count out for itself: the
+    /// list is paged and the count is not.
+    ///
+    /// Writes `folders` and never `contents`, which is what makes it safe to call in the moments
+    /// after a row has been removed. A folder's name and count appear in the filter menu and, at
+    /// most, in the label on a row that already exists; neither adds or removes a row, so neither
+    /// can collide with the removal animation still running.
+    ///
+    /// A failure keeps the folders already loaded rather than emptying them. An empty folder list
+    /// would take away the filter menu's contents and the "Move to folder" submenu over a network
+    /// blip, which is a bigger lie than a count that is one out.
+    private func reloadFolders() async {
+        guard let client = makeClient() else { return }
+        folders = (try? await client.listFolders()) ?? folders
+    }
+
+    /// Put new contents on screen — **the only place the rows change.**
+    ///
+    /// Everything that lists a recording goes through here, so "how many times does one user
+    /// action change the rows?" is answered by counting calls to this function on the path rather
+    /// than by auditing assignments scattered across the file. The answer has to be one; see
+    /// `LibraryContents` for what happens when it is two.
+    ///
+    /// The equality check is not an optimisation. `@State` has a non-mutating setter, so
+    /// assigning a value identical to the one already there still marks the view dirty and still
+    /// sends `List` through a batch update — which is exactly the thing that must not happen
+    /// while an animation is in flight. A reload that found nothing new should be invisible.
+    private func show(_ next: LibraryContents) {
+        guard next != contents else { return }
+        contents = next
+    }
+
+    /// Bring the screen back into agreement with the server after a change it made itself.
+    ///
+    /// One place, driven by the table in `LibraryAction`, so the dangerous combination — putting
+    /// the rows right locally *and* asking for them to be re-read — cannot be assembled by
+    /// accident at a call site. That combination is what crashed the app.
+    private func settle(after action: LibraryAction) async {
+        if action.refresh.rows {
+            // Through the broadcaster rather than by calling `reload()` here, so that anything
+            // else listening learns at the same moment. The subscriber below turns it into
+            // exactly one reload, which re-reads the folder list along with the rows.
+            await SyncActivity.shared.publish(.capturesChanged)
+            return
+        }
+        if action.refresh.folders {
+            await reloadFolders()
         }
     }
 
@@ -417,7 +513,7 @@ struct LibraryView: View {
             // request carries no `folderId` key, and a rename that sent `folderId: null` would
             // unfile the recording it renamed with nothing on screen to say so.
             try await client.updateCapture(id: capture.id, CaptureUpdate.rename(to: wanted))
-            await SyncActivity.shared.publish(.capturesChanged)
+            await settle(after: .renameCapture)
         } catch {
             self.error = error.localizedDescription
         }
@@ -427,27 +523,44 @@ struct LibraryView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.updateCapture(id: capture.id, .file(into: folderId))
-            await SyncActivity.shared.publish(.capturesChanged)
+            await settle(after: .fileCapture)
         } catch {
             self.error = error.localizedDescription
         }
     }
 
+    /// Delete a recording, and change the rows exactly once.
+    ///
+    /// The "exactly once" is the whole of this function's design, and it is what was wrong
+    /// before. The row used to be dropped locally *and* `.capturesChanged` published — and since
+    /// this screen is the only thing listening for that event, publishing it was this screen
+    /// telling itself to throw the list away and fetch it again. So one tap changed the rows
+    /// twice: once here, once from the reload, both inside the window in which `List` was still
+    /// animating the swiped row out. `UICollectionView` aborts the process when its item count
+    /// stops agreeing with the data source mid-animation, and it did, reproducibly, on device.
+    ///
+    /// The local removal is the half worth keeping: a recording the user has just confirmed
+    /// deleting must not sit there looking alive for a network round trip. So the reload is the
+    /// half that goes, and `settle(after:)` re-reads the folder list instead — which is the one
+    /// thing a delete changes that this screen cannot work out for itself.
+    ///
+    /// What that gives up, said plainly: the server returns a page of a hundred captures, so a
+    /// library holding more than that loses the chance to pull the hundred-and-first row up into
+    /// the gap until the next pull-to-refresh, foregrounding or launch. A row that appears one
+    /// refresh late, against a crash, on a screen that could never show the hundred-and-first row
+    /// anyway.
     private func delete(_ capture: CaptureSummary) async {
         deleting = nil
         guard let client = makeClient() else { return }
         do {
             try await client.deleteCapture(id: capture.id)
-            // Dropped locally as well as republished, so the row goes the instant the server
-            // confirms rather than a network round trip later. The reload that the event
-            // triggers is still the source of truth; this only stops the deleted lecture sitting
-            // there looking alive while it happens.
-            captures.removeAll { $0.id == capture.id }
-            await SyncActivity.shared.publish(.capturesChanged)
+            show(contents.removingCapture(id: capture.id))
+            await settle(after: .deleteCapture)
         } catch {
             self.error = error.localizedDescription
             // A delete that failed may have failed because the row was already gone. Looking
-            // again is how the list stops offering a recording that is not there.
+            // again is how the list stops offering a recording that is not there — and it is one
+            // change to the rows, because nothing was removed locally on this path.
             await reload()
         }
     }
@@ -724,7 +837,11 @@ private struct FolderManagerView: View {
             } message: { folder in
                 Text(Self.folderDeletionWarning(for: folder))
             }
-            .alert("Something went wrong", isPresented: .constant(error != nil)) {
+            // The same fix as the library's, for the same reason — see there.
+            .alert(
+                "Something went wrong",
+                isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
+            ) {
                 Button("OK") { error = nil }
             } message: {
                 Text(error ?? "")

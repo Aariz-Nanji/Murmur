@@ -1,6 +1,10 @@
 # Build products
 .build/
 build/
+# Device builds land here: `xcodebuild -derivedDataPath ios/build-device` when
+# installing to a real iPhone. Same class of output as build/, different path
+# only so a device build does not fight the simulator one.
+ios/build-device/
 DerivedData/
 
 # NOT `*.xcodeproj/`.
