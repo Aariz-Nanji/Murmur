@@ -119,6 +119,26 @@ public func XCTAssertEqual<T: Equatable>(
     }
 }
 
+/// The inverse, and not redundant: some of what this suite asserts is that two numbers have
+/// deliberately *not* been collapsed into one — a request timeout that must not be the system
+/// default it used to inherit, for instance. `XCTAssertFalse(a == b)` says the same thing and
+/// prints neither value when it fails.
+public func XCTAssertNotEqual<T: Equatable>(
+    _ expression1: @autoclosure () throws -> T,
+    _ expression2: @autoclosure () throws -> T,
+    _ message: @autoclosure () -> String = "",
+    file: StaticString = #filePath,
+    line: UInt = #line
+) {
+    guard let lhs = try? expression1(), let rhs = try? expression2() else {
+        return TestReporter.record("XCTAssertNotEqual threw. \(message())", file: file, line: line)
+    }
+    if lhs == rhs {
+        TestReporter.record("XCTAssertNotEqual failed: (\(lhs)) is equal to (\(rhs)). \(message())",
+                            file: file, line: line)
+    }
+}
+
 public func XCTAssertEqual<T: FloatingPoint>(
     _ expression1: @autoclosure () throws -> T,
     _ expression2: @autoclosure () throws -> T,

@@ -137,16 +137,58 @@ public struct MurmurAPIClient: CaptureSyncing {
     private let baseURL: URL
     private let deviceKey: String
     private let session: URLSession
+    private let timeouts: MurmurAPITimeouts
 
-    public init(baseURL: URL, deviceKey: String, session: URLSession = .shared) {
+    /// The session every Murmur request goes through, unless a test supplies its own.
+    ///
+    /// **Not `URLSession.shared`, and that is the point.** The shared session is process-wide, so
+    /// there is nowhere to put a timeout that belongs to this API: setting
+    /// `timeoutIntervalForRequest` on `URLSession.shared.configuration` either does nothing (the
+    /// shared session's configuration is a copy) or, if it did work, would silently stretch the
+    /// patience of every unrelated request the process ever makes. A purpose-built session is the
+    /// only place `timeoutIntervalForResource` can honestly live.
+    ///
+    /// One instance for the process, created once. `MurmurAPIClient` is a value type that call
+    /// sites construct freely — every reload of the library and every nudge makes one — and a
+    /// `URLSession` per client would be a leak: a session created with `init(configuration:)`
+    /// retains itself until `invalidateAndCancel()` or `finishTasksAndInvalidate()`, and nothing
+    /// here has a lifetime to hang that on.
+    ///
+    /// `ephemeral` rather than `default`: nothing this API returns should be written to a
+    /// URL cache on disk, and every response here is either authenticated or a one-shot report.
+    public static let sharedSession: URLSession = makeSession(timeouts: .default)
+
+    /// Build a session that applies `timeouts`. Exposed so tests can build one the same way.
+    ///
+    /// `timeoutIntervalForRequest` here is only the fallback for requests that do not set their
+    /// own: each call below stamps the bound its endpoint actually needs onto the `URLRequest`,
+    /// which takes precedence. What *cannot* be set per request is
+    /// `timeoutIntervalForResource` — it is a session-level setting, which is the second reason
+    /// `URLSession.shared` could never have carried this.
+    public static func makeSession(timeouts: MurmurAPITimeouts) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeouts.standard
+        configuration.timeoutIntervalForResource = timeouts.resource
+        return URLSession(configuration: configuration)
+    }
+
+    public init(
+        baseURL: URL,
+        deviceKey: String,
+        session: URLSession = MurmurAPIClient.sharedSession,
+        timeouts: MurmurAPITimeouts = .default
+    ) {
         self.baseURL = baseURL
         self.deviceKey = deviceKey
         self.session = session
+        self.timeouts = timeouts
     }
 
     public func sync(_ payload: CapturePayload) async throws -> SyncOutcome {
         var request = URLRequest(url: baseURL.appendingPathComponent("api/captures"))
         request.httpMethod = "POST"
+        // A whole lecture's transcript going up, possibly on cellular. See `capturePayload`.
+        request.timeoutInterval = timeouts.capturePayload
         request.setValue("Bearer \(deviceKey)", forHTTPHeaderField: "authorization")
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try CapturePayload.encoder.encode(payload)
@@ -169,7 +211,9 @@ public struct MurmurAPIClient: CaptureSyncing {
     /// about ordering eventually disagree, and the one the user sees should be the one the
     /// server paginates by.
     public func listCaptures() async throws -> [CaptureSummary] {
-        let request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures")))
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures")))
+        // A page of titles and timestamps — no transcripts, no model. See `standard`.
+        request.timeoutInterval = timeouts.standard
         let (data, status) = try await Self.send(request, using: session)
         try Self.throwIfFailure(status: status, data: data)
 
@@ -183,7 +227,9 @@ public struct MurmurAPIClient: CaptureSyncing {
 
     /// One capture, with its transcript, bookmarks and any generated notes.
     public func fetchCapture(id: String) async throws -> CaptureDetail {
-        let request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures/\(id)")))
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures/\(id)")))
+        // The same lecture coming back down, transcript and all. See `capturePayload`.
+        request.timeoutInterval = timeouts.capturePayload
         let (data, status) = try await Self.send(request, using: session)
         try Self.throwIfFailure(status: status, data: data)
 
@@ -204,6 +250,9 @@ public struct MurmurAPIClient: CaptureSyncing {
     public func runNoteJobs() async throws -> JobRunReport {
         var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/jobs/run")))
         request.httpMethod = "POST"
+        // The one request that is silent for minutes by design. Sized against the route's own
+        // `maxDuration`, which is what `DRAIN_BUDGET_MS` is carved out of. See `queueDrain`.
+        request.timeoutInterval = timeouts.queueDrain
 
         let (data, status) = try await Self.send(request, using: session)
         try Self.throwIfFailure(status: status, data: data)
@@ -225,6 +274,8 @@ public struct MurmurAPIClient: CaptureSyncing {
             url: baseURL.appendingPathComponent("api/captures/\(captureId)/notes")
         ))
         request.httpMethod = "POST"
+        // Answers 202 as soon as the row exists; it never waits for a model. See `standard`.
+        request.timeoutInterval = timeouts.standard
 
         let (data, status) = try await Self.send(request, using: session)
         try Self.throwIfFailure(status: status, data: data)
@@ -250,10 +301,13 @@ public struct MurmurAPIClient: CaptureSyncing {
         name: String,
         baseURL: URL,
         bootstrapSecret: String,
-        session: URLSession = .shared
+        session: URLSession = MurmurAPIClient.sharedSession,
+        timeouts: MurmurAPITimeouts = .default
     ) async throws -> DeviceRegistration {
         var request = URLRequest(url: baseURL.appendingPathComponent("api/devices"))
         request.httpMethod = "POST"
+        // One insert behind one secret comparison. See `standard`.
+        request.timeoutInterval = timeouts.standard
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue(bootstrapSecret, forHTTPHeaderField: "x-bootstrap-secret")
         request.httpBody = try JSONEncoder().encode(["name": name])

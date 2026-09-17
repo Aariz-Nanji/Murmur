@@ -1,6 +1,33 @@
 import Foundation
 import MurmurKit
+import Observation
 import UIKit
+
+/// The one place the app remembers that the note queue is blocked on something a person has to
+/// fix, so the screens can say so.
+///
+/// Deliberately almost empty. Every rule about what to show and — the harder half — when to stop
+/// showing it lives in `NoteQueueHealth` in MurmurKit, because the iOS app target is in neither
+/// Swift test runner and a decision made here could not be covered at all. What is left is the
+/// `@Observable` box: a reference SwiftUI can track, holding a value type that was tested
+/// elsewhere.
+@MainActor
+@Observable
+final class NoteQueueStatus {
+
+    static let shared = NoteQueueStatus()
+
+    private(set) var health = NoteQueueHealth()
+
+    /// What to tell the user, or nil when there is nothing they can act on.
+    var alert: NoteQueueAlert? { health.alert }
+
+    private init() {}
+
+    func record(_ nudge: NoteQueueNudge) {
+        health.record(nudge)
+    }
+}
 
 /// The app's one way of asking the server to get on with generating notes.
 ///
@@ -14,6 +41,14 @@ import UIKit
 ///    durable server-side and the next refresh resumes it.
 ///  * **Fire and forget.** Every call site is a UI action, and none of them want to wait. Nothing
 ///    here is awaited, nothing here throws, and nothing here can put an error on screen.
+///
+/// That second rule is unchanged, and it is worth being precise about what it now means. The
+/// result of a nudge used to be discarded outright, which meant a deployment that answered
+/// `503 not_configured` to every request for a whole session produced exactly nothing on screen —
+/// a capture stuck on "Notes pending" and no way to find out why short of reading server logs.
+/// The result is now handed to `NoteQueueStatus`, which is *state a screen may render*, not an
+/// error thrown at a caller. Nothing here presents anything, and a transient failure still leaves
+/// no trace at all; see `NoteQueueHealth`.
 @MainActor
 final class NoteQueueNudger {
 
@@ -61,7 +96,9 @@ final class NoteQueueNudger {
         }
 
         task = Task {
-            await NoteJobDriver.shared.nudge(using: client)
+            // The one line of new wiring. `nudge` still never throws, and this still never
+            // presents anything — it files the outcome where a screen can read it.
+            NoteQueueStatus.shared.record(await NoteJobDriver.shared.nudge(using: client))
             task = nil
             endAssertion()
         }

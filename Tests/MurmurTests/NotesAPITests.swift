@@ -1,6 +1,46 @@
 import XCTest
 @testable import MurmurKit
 
+/// The backend's timing constants, copied by hand.
+///
+/// A Swift test cannot import `backend/src/`, so these are a known and deliberate drift risk —
+/// and the *point* of the risk is that it shows up here rather than on a phone. Every assertion
+/// that uses them is a relationship, never a restatement: raise `DRAIN_BUDGET_MS` in TypeScript,
+/// copy the new number into this enum, and whichever client-side bound no longer outlasts it
+/// fails. That is exactly the mismatch that produced "request timed out" on a server that was
+/// working normally — `DRAIN_BUDGET_MS` went from 50,000 to 290,000 when the project moved to
+/// Vercel Pro and `URLSession`'s sixty-second default did not move with it, because nothing
+/// connected the two.
+///
+/// Shared between `NotesAPITests` and `MurmurAPIClientTests`, which assert different halves of
+/// the same chain.
+enum ServerTiming {
+
+    /// `DRAIN_BUDGET_MS` (`backend/src/notes/job.ts`) — the longest one `POST /api/jobs/run` can
+    /// spend working the queue.
+    static let drainBudget: TimeInterval = 290
+
+    /// `MAX_STEP_MS` (`backend/src/notes/job.ts`) — the longest one job step can take, and what a
+    /// drain reserves per step.
+    static let maxStep: TimeInterval = 95
+
+    /// `HELD_JOB_POLL_MS` (`backend/src/notes/job.ts`) — what the server says to wait when
+    /// another worker holds the only remaining row.
+    static let heldJobPoll: TimeInterval = 12
+
+    /// `export const maxDuration = 300` on `app/api/jobs/run/route.ts` and
+    /// `app/api/captures/route.ts` — the Vercel Pro ceiling at which the platform kills the
+    /// function. The true upper bound on how long either request can be outstanding, and the
+    /// thing a client timeout has to clear: `drainBudget` is only when the server stops claiming
+    /// new work, and a response can still arrive between the two.
+    static let functionCeiling: TimeInterval = 300
+
+    /// `DRAIN_BUDGET_MS − MAX_STEP_MS` — the backend's own written budget for how long a
+    /// `POST /api/captures` sync may take before its eager `after()` drain can no longer fit a
+    /// step. See the comment on `DRAIN_BUDGET_MS`.
+    static var syncBudget: TimeInterval { drainBudget - maxStep }
+}
+
 /// Intercepts requests and answers from a queued script, so a *loop* of calls can be tested
 /// against a specific sequence of server answers rather than one canned reply.
 ///
@@ -471,7 +511,7 @@ final class NotesAPITests: XCTestCase {
 
         let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
 
-        XCTAssertEqual(outcome.stoppedBecause, .unreachable)
+        XCTAssertEqual(outcome.stoppedBecause, .refused)
         XCTAssertEqual(NotesStub.callCount, 1)
     }
 
@@ -594,7 +634,9 @@ final class NotesAPITests: XCTestCase {
         XCTAssertEqual(observed, [])
     }
 
-    func testAnUnreachableServerSaysNothingEither() async throws {
+    func testARefusedServerSaysNothingToTheScreensEither() async throws {
+        // A refusal is surfaced through `alert`, not through `SyncActivity`. The two are for
+        // different things: an event means "re-fetch, something changed", and nothing changed.
         let client = makeLoopClient([(401, Data())])
         let activity = SyncActivity()
         let log = EventLog()
@@ -702,7 +744,7 @@ final class NotesAPITests: XCTestCase {
         let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
 
         // Retrying a revoked key just burns battery against a server that will keep saying no.
-        XCTAssertEqual(outcome.stoppedBecause, .unreachable)
+        XCTAssertEqual(outcome.stoppedBecause, .refused)
         XCTAssertEqual(NotesStub.callCount, 1)
     }
 
@@ -826,14 +868,9 @@ final class NotesAPITests: XCTestCase {
     // ones that broke when the deployment moved from Vercel Hobby to Pro on 2026-09-16 and the
     // whole chain was re-derived. Raising one of these bounds without the others fails here.
 
-    /// `DRAIN_BUDGET_MS` — the longest one `POST /api/jobs/run` can take, server-side.
-    private static let serverDrainBudget: TimeInterval = 290
-
-    /// `MAX_STEP_MS` — the longest one job step can take, and what a drain reserves per step.
-    private static let serverMaxStep: TimeInterval = 95
-
-    /// `HELD_JOB_POLL_MS` — what the server says to wait when another worker holds the only row.
-    private static let serverHeldJobPoll: TimeInterval = 12
+    private static let serverDrainBudget = ServerTiming.drainBudget
+    private static let serverMaxStep = ServerTiming.maxStep
+    private static let serverHeldJobPoll = ServerTiming.heldJobPoll
 
     func testTheDefaultLegacyDelayOutlastsAWholeServerSideStep() async throws {
         // A worker holds a claimed row for up to MAX_STEP_MS, during which every caller is told
@@ -876,6 +913,296 @@ final class NotesAPITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(
             NoteQueueBounds.default.maxDuration,
             pessimisticLectureSeconds * 1.55
+        )
+    }
+
+    // MARK: - How long the phone waits, against what the server is allowed to take (defect 1)
+    //
+    // The bug, in one line: `MurmurAPIClient` set no timeout, so every request inherited
+    // URLSession's sixty-second default while `POST /api/jobs/run` was entitled to work for
+    // `DRAIN_BUDGET_MS` = 290 seconds. On a physical iPhone that read as "request timed out" on a
+    // server that was mid-drain and perfectly healthy, and the phone then re-nudged a queue whose
+    // previous call it had just abandoned.
+    //
+    // Every assertion below is a relationship to `ServerTiming`, for the same reason the bounds
+    // above are. A blanket number would have been the same bug with a bigger constant.
+
+    func testTheDrainTimeoutOutlastsTheServersDrainBudget() async throws {
+        // The literal mismatch that produced the bug. 60 < 290; anything at all must be > 290.
+        XCTAssertGreaterThan(MurmurAPITimeouts.default.queueDrain, ServerTiming.drainBudget)
+    }
+
+    func testTheDrainTimeoutOutlastsTheWholeFunctionCeilingNotJustTheDrainBudget() async throws {
+        // The sharper of the two, and the one a careless fix gets wrong. `DRAIN_BUDGET_MS` is
+        // when the server stops *claiming* new work; `maxDuration` is when the platform kills the
+        // function. In the ten seconds between them the server is finishing a step it already
+        // started and flushing a response. A client sized to 290 gives up inside that window —
+        // a narrower version of the original bug rather than a fix for it.
+        XCTAssertGreaterThan(MurmurAPITimeouts.default.queueDrain, ServerTiming.functionCeiling)
+    }
+
+    func testTheDrainTimeoutStaysInsideTheLoopsOwnBatteryBound() async throws {
+        XCTAssertLessThan(MurmurAPITimeouts.default.queueDrain, NoteQueueBounds.default.maxDuration)
+    }
+
+    func testTheCapturePayloadTimeoutOutlastsTheServersOwnBudgetForASync() async throws {
+        // Sized for a different reason and so a different number: nothing on the captures routes
+        // blocks on a model call (the eager drain is in `after()`, past the response). What it
+        // must outlast is the sync itself, which the backend budgets at DRAIN_BUDGET_MS −
+        // MAX_STEP_MS before its drain can no longer fit a step.
+        XCTAssertGreaterThan(MurmurAPITimeouts.default.capturePayload, ServerTiming.syncBudget)
+
+        // And it is deliberately *not* the drain number. Holding a socket open for five and a
+        // half minutes on a path that is never intentionally silent costs the radio for nothing.
+        XCTAssertLessThan(
+            MurmurAPITimeouts.default.capturePayload, MurmurAPITimeouts.default.queueDrain
+        )
+    }
+
+    func testNoPerRequestBoundExceedsTheWholeTransferBound() async throws {
+        // URLSession applies both. A `timeoutIntervalForResource` below a request's own
+        // `timeoutInterval` silently caps the latter at itself, so tuning `queueDrain` would have
+        // no effect whatsoever — the same invisible-mismatch failure this whole section exists
+        // to catch, one layer down.
+        let timeouts = MurmurAPITimeouts.default
+        XCTAssertGreaterThanOrEqual(timeouts.resource, timeouts.queueDrain)
+        XCTAssertGreaterThanOrEqual(timeouts.resource, timeouts.capturePayload)
+        XCTAssertGreaterThanOrEqual(timeouts.resource, timeouts.standard)
+    }
+
+    func testTheSystemDefaultCouldNeverHaveSurvivedADrain() async throws {
+        // Pinning the bug itself, against the real system value rather than a remembered one. If
+        // Apple ever raises this past the drain budget the test stops meaning anything, which is
+        // worth knowing; until then it is the reason none of these may be left unset.
+        let systemDefault = URLSessionConfiguration.default.timeoutIntervalForRequest
+        XCTAssertLessThan(systemDefault, ServerTiming.drainBudget)
+        XCTAssertNotEqual(MurmurAPITimeouts.default.queueDrain, systemDefault)
+    }
+
+    func testRunNoteJobsAsksForTheDrainTimeoutRatherThanInheritingOne() async throws {
+        // The wiring, not the arithmetic: a correct constant nobody stamps onto the request is
+        // exactly as broken as no constant at all.
+        let client = makeLoopClient([report(steps: 1, done: 1, outstanding: 0)])
+
+        _ = try await client.runNoteJobs()
+
+        let request = try XCTUnwrap(NotesStub.lastRequest)
+        XCTAssertEqual(request.timeoutInterval, MurmurAPITimeouts.default.queueDrain)
+    }
+
+    func testRegenerateUsesTheStandardTimeoutBecauseItNeverWaitsForAModel() async throws {
+        let client = makeClient(status: 202, body: #"{"model":"claude-opus-5"}"#)
+
+        _ = try await client.regenerateNotes(captureId: "cap_1")
+
+        let request = try XCTUnwrap(NotesStub.lastRequest)
+        XCTAssertEqual(request.timeoutInterval, MurmurAPITimeouts.default.standard)
+        // Explicitly *not* the drain number: this endpoint answers 202 the moment the row exists.
+        XCTAssertNotEqual(request.timeoutInterval, MurmurAPITimeouts.default.queueDrain)
+    }
+
+    func testTheSessionCarriesTheWholeTransferBoundBecauseARequestCannot() async throws {
+        // `timeoutIntervalForResource` has no per-request equivalent, which is the second reason
+        // `URLSession.shared` could never have carried this configuration.
+        let session = MurmurAPIClient.makeSession(timeouts: .default)
+        defer { session.invalidateAndCancel() }
+
+        XCTAssertEqual(
+            session.configuration.timeoutIntervalForResource, MurmurAPITimeouts.default.resource
+        )
+        XCTAssertEqual(
+            session.configuration.timeoutIntervalForRequest, MurmurAPITimeouts.default.standard
+        )
+    }
+
+    // MARK: - Transient stays silent, permanent does not (defect 2)
+    //
+    // The loop has always known the difference — `APIError.isRetryable` is the whole reason that
+    // type distinguishes its cases — and has always thrown it away at the boundary, reporting
+    // every failure as `.unreachable` with nothing attached. During the first real end-to-end run
+    // the deployment answered `503 not_configured` to every single nudge and the app showed
+    // nothing at all: the capture sat on "Notes pending" indefinitely.
+
+    /// A `503 not_configured`, exactly as the deployment sent it.
+    private func notConfigured(detail: String = "ANTHROPIC_API_KEY") -> (status: Int, body: Data) {
+        (503, Data(#"{"error":"not_configured","detail":"\#(detail)"}"#.utf8))
+    }
+
+    func testAnUnconfiguredDeploymentRaisesSomethingTheUserCanActOn() async throws {
+        let client = makeLoopClient([notConfigured()])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .refused)
+        XCTAssertEqual(outcome.alert, .serverNotConfigured)
+        // And not retried: a key that is absent from the environment is still absent in two
+        // seconds, so the three transient retries would be three requests spent proving it.
+        XCTAssertEqual(NotesStub.callCount, 1)
+    }
+
+    func testARevokedDeviceRaisesSomethingTheUserCanActOn() async throws {
+        let client = makeLoopClient([(401, Data(#"{"error":"unauthorized"}"#.utf8))])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .refused)
+        XCTAssertEqual(outcome.alert, .deviceNotAuthorised)
+    }
+
+    func testAnOrdinaryServerErrorStaysSilent() async throws {
+        // The other direction, and the one that keeps this from becoming noise: a 500 is a blip,
+        // the job is durable, and the next refresh retries. Saying "couldn't reach the server"
+        // on every subway journey teaches the user to ignore the line that matters.
+        let client = makeLoopClient([(500, Data())])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .unreachable)
+        XCTAssertNil(outcome.alert)
+    }
+
+    func testAnOrdinary503StaysSilentEvenThoughNotConfiguredIsAlsoA503() async throws {
+        // Same status code, opposite treatment. The body is the only thing that tells them apart,
+        // which is why `throwIfFailure` reads it before falling back to `.server`.
+        let client = makeLoopClient([(503, Data(#"{"error":"upstream_unavailable"}"#.utf8))])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .unreachable)
+        XCTAssertNil(outcome.alert)
+    }
+
+    func testARefusalCanBePermanentAndStillBeNobodysBusiness() async throws {
+        // `.refused` and "show the user something" are two different questions, and conflating
+        // them would put a malformed-request detail on a library row about a lecture. A 400 on
+        // the queue endpoint is a bug in this app, not an action for the person holding it.
+        let client = makeLoopClient([(400, Data(#"{"error":"invalid_request"}"#.utf8))])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+
+        XCTAssertEqual(outcome.stoppedBecause, .refused)
+        XCTAssertNil(outcome.alert)
+    }
+
+    func testEveryErrorKindIsEitherSilentOrActionableAndNeverBoth() async throws {
+        // The whole of `APIError`, so a case added later has to be classified on purpose rather
+        // than falling into whichever branch the compiler happens to allow. A timeout arrives as
+        // `.transport`, which is why there is no separate case for one.
+        let expected: [(APIError, NoteQueueAlert?)] = [
+            (.notConfigured("ANTHROPIC_API_KEY"), .serverNotConfigured),
+            (.unauthorized, .deviceNotAuthorised),
+            (.forbidden, nil),
+            (.rejected("title must be a non-empty string"), nil),
+            (.server(500), nil),
+            (.transport("The request timed out."), nil),
+        ]
+
+        for (error, alert) in expected {
+            XCTAssertEqual(NoteQueueAlert(error), alert, "\(error)")
+            // Anything worth telling the user about must be permanent: raising an alert for
+            // something that heals on its own is the noise this design is avoiding.
+            if alert != nil {
+                XCTAssertFalse(error.isRetryable, "\(error)")
+            }
+        }
+    }
+
+    func testTheServersOwnWordingNeverReachesTheScreen() async throws {
+        // `not_configured` carries a `detail` that names the missing setting. That is operator
+        // vocabulary, it means nothing to a reader, and it is the field most likely to grow a
+        // value in it the first time somebody makes the backend message "more helpful". It is
+        // dropped at the boundary rather than trusted.
+        let secretish = "ANTHROPIC_API_KEY"
+        let client = makeLoopClient([notConfigured(detail: secretish)])
+
+        let outcome = await NoteJobDriver().nudge(using: client, bounds: promptBounds)
+        let alert = try XCTUnwrap(outcome.alert)
+
+        XCTAssertFalse(alert.message.contains(secretish))
+        XCTAssertFalse(alert.rowNote.contains(secretish))
+        XCTAssertFalse(alert.message.contains("ANTHROPIC"))
+        // The error itself does carry it — it is useful in a log — so the assertions above are
+        // testing a deliberate drop rather than an empty pipe.
+        XCTAssertTrue(APIError.notConfigured(secretish).localizedDescription.contains(secretish))
+    }
+
+    func testBothAlertsSayWhatToDoAndThatNothingIsLost() async throws {
+        // A permanent failure the user cannot interpret is the same as no message: the whole
+        // point is that somebody reading it knows what happened to their lecture.
+        for alert in NoteQueueAlert.allCases {
+            XCTAssertFalse(alert.rowNote.isEmpty, "\(alert)")
+            XCTAssertTrue(alert.message.contains("safe"), "\(alert)")
+            XCTAssertGreaterThan(alert.message.count, alert.rowNote.count, "\(alert)")
+        }
+    }
+
+    // MARK: - When a standing alert goes away
+
+    func testHealthStartsWithNothingToSay() async throws {
+        XCTAssertNil(NoteQueueHealth().alert)
+    }
+
+    func testAPermanentRefusalRaisesTheAlert() async throws {
+        var health = NoteQueueHealth()
+        health.record(nudge(.refused, alert: .serverNotConfigured))
+        XCTAssertEqual(health.alert, .serverNotConfigured)
+    }
+
+    func testOneSuccessfulCallRetiresTheAlert() async throws {
+        // The only available proof that the deployment is configured and the key is valid is a
+        // `/api/jobs/run` that was actually answered, which neither of those failures permits.
+        var health = NoteQueueHealth(alert: .serverNotConfigured)
+        health.record(nudge(.queueEmpty, iterations: 1))
+        XCTAssertNil(health.alert)
+    }
+
+    func testATransientFailureNeitherRaisesNorRetiresAnything() async throws {
+        // Both halves matter. It must not raise one — that is the noise — and it must not clear
+        // one either, because an offline phone has learned nothing about the server's health and
+        // blinking the message off would leave the capture back on a bare "Notes pending".
+        var quiet = NoteQueueHealth()
+        quiet.record(nudge(.unreachable))
+        XCTAssertNil(quiet.alert)
+
+        var standing = NoteQueueHealth(alert: .serverNotConfigured)
+        standing.record(nudge(.unreachable))
+        XCTAssertEqual(standing.alert, .serverNotConfigured)
+    }
+
+    func testANudgeThatFoldedIntoARunningLoopChangesNothing() async throws {
+        // `.alreadyRunning` makes no request at all. Reading it as good news would blink the
+        // banner off constantly: the library and a capture's detail screen both nudge on refresh,
+        // so a second nudge landing on a live loop is the ordinary case rather than a rare one.
+        var health = NoteQueueHealth(alert: .deviceNotAuthorised)
+        health.record(nudge(.alreadyRunning))
+        XCTAssertEqual(health.alert, .deviceNotAuthorised)
+    }
+
+    func testBeingCancelledOrBoundedChangesNothingEither() async throws {
+        for reason: NoteQueueNudge.StopReason in [.cancelled, .iterationLimit, .timeLimit] {
+            var health = NoteQueueHealth(alert: .serverNotConfigured)
+            health.record(nudge(reason))
+            XCTAssertEqual(health.alert, .serverNotConfigured, "\(reason)")
+        }
+    }
+
+    func testARefusalThatCarriesNoAlertDoesNotClearAStandingOne() async throws {
+        // A 400 stops the loop and says nothing. It also learned nothing about the key or the
+        // deployment, so it must leave a standing message where it was.
+        var health = NoteQueueHealth(alert: .serverNotConfigured)
+        health.record(nudge(.refused, alert: nil))
+        XCTAssertEqual(health.alert, .serverNotConfigured)
+    }
+
+    /// A nudge outcome with everything but the fields a health decision reads left at zero.
+    private func nudge(
+        _ reason: NoteQueueNudge.StopReason,
+        iterations: Int = 0,
+        alert: NoteQueueAlert? = nil
+    ) -> NoteQueueNudge {
+        NoteQueueNudge(
+            iterations: iterations, steps: 0, done: 0, failed: 0, stoppedBecause: reason,
+            outstanding: nil, rerunPending: false, alert: alert
         )
     }
 }

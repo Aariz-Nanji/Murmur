@@ -162,7 +162,16 @@ struct CaptureDetailView: View {
             ContentUnavailableView {
                 Label("No notes yet", systemImage: "sparkles")
             } description: {
-                Text(regenerationNotice ?? detail.noteFailure ?? emptyStateDescription(for: detail))
+                // The queue's own blockage comes first. Everything below it describes a job that
+                // is in flight or has finished; when the server is refusing every nudge outright,
+                // all of those are politely false and "refresh to check" is advice that can never
+                // work. This is the sentence the user needed and never got.
+                Text(
+                    blockedNote(for: detail)
+                        ?? regenerationNotice
+                        ?? detail.noteFailure
+                        ?? emptyStateDescription(for: detail)
+                )
             } actions: {
                 Button("Read the transcript") { section = .transcript }
 
@@ -206,6 +215,20 @@ struct CaptureDetailView: View {
         detail.status == "generating"
     }
 
+    /// Why the note queue is not moving, when this capture is one of the things waiting on it.
+    ///
+    /// Read from `NoteQueueStatus`, which holds what the last nudge learned. Nil unless the
+    /// failure is permanent *and* actionable — a tunnel, a cold-start 502 or a timeout leaves
+    /// nothing here on purpose, because the job is durable and the next refresh retries.
+    ///
+    /// Gated on `isGenerating` because the alert is about the queue rather than this capture: a
+    /// capture that already has its notes is not waiting for anything, and telling its reader
+    /// that notes cannot be generated would be false.
+    private func blockedNote(for detail: CaptureDetail) -> String? {
+        guard isGenerating(detail) else { return nil }
+        return NoteQueueStatus.shared.alert?.message
+    }
+
     @ViewBuilder
     private func outlineRow(_ item: NoteSections.OutlineItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -247,7 +270,13 @@ struct CaptureDetailView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            if isGenerating(detail) {
+            if let blocked = blockedNote(for: detail) {
+                // The capture is `generating` and the queue cannot move it. Said instead of "a
+                // new version is being generated", which is technically true of the row in the
+                // database and entirely misleading about what is going to happen.
+                Label(blocked, systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            } else if isGenerating(detail) {
                 Text("A new version is being generated. These notes stay until it arrives.")
                     .font(.caption).foregroundStyle(.secondary)
             }

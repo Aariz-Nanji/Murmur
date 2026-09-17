@@ -92,11 +92,14 @@ struct LibraryView: View {
 
             // Not navigable, on purpose: a waiting capture has no server id, so a detail screen
             // for one would fetch a capture that does not exist yet and render an error.
+            // The queue-wide blockage, if there is one, read here rather than inside the row so
+            // that the observation registers once per redraw instead of once per capture.
+            let queueAlert = NoteQueueStatus.shared.alert
             ForEach(captures) { capture in
                 NavigationLink {
                     CaptureDetailView(summary: capture)
                 } label: {
-                    CaptureRow(capture: capture)
+                    CaptureRow(capture: capture, queueAlert: queueAlert)
                 }
             }
         }
@@ -263,6 +266,9 @@ private struct WaitingRow: View {
 
 private struct CaptureRow: View {
     let capture: CaptureSummary
+    /// Why the note queue is not moving, when it is not moving for a reason a person can fix.
+    /// Nil for every transient failure, which is most of them — see `NoteQueueHealth`.
+    let queueAlert: NoteQueueAlert?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -282,9 +288,22 @@ private struct CaptureRow: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            // Orange for the one case that is asking for something, matching `WaitingRow`'s
+            // parked state and the failure line on the detail screen. Not red: nothing is broken
+            // and nothing has been lost, and a red row on a library of lectures reads as one.
+            .foregroundStyle(blockedNote != nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         }
         .padding(.vertical, 2)
+    }
+
+    /// The queue-wide blockage, but only for a capture that is actually waiting on the queue.
+    ///
+    /// A capture that is `ready` is not waiting for anything, so a missing API key is not its
+    /// problem and putting the line on its row would make the whole library look broken over one
+    /// lecture that cannot generate.
+    private var blockedNote: String? {
+        guard capture.status == "generating", capture.noteFailure == nil else { return nil }
+        return queueAlert?.rowNote
     }
 
     /// What, if anything, to say about this capture's progress beyond the Notes badge.
@@ -302,6 +321,10 @@ private struct CaptureRow: View {
         if capture.noteFailure != nil {
             return capture.hasNotes ? "New version failed" : "Notes did not generate"
         }
+        // Ahead of the status, because "Notes pending" is true and useless when the server has
+        // no key: it is what the row said for a whole session while every nudge was refused, and
+        // it is what made the problem take a debugging session to find. This says why.
+        if let blockedNote { return blockedNote }
         switch capture.status {
         case "generating":
             // With notes already present this is a regeneration, and saying so matters — the

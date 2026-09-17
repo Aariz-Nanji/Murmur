@@ -306,6 +306,63 @@ final class MurmurAPIClientTests: XCTestCase {
         XCTAssertNil(items.last?.noteFailure)
     }
 
+    // MARK: - How long the phone waits on a whole lecture (defect 1)
+    //
+    // The arithmetic and the relationships to the server's constants live in `NotesAPITests`,
+    // next to the `ServerTiming` mirror they are derived from. What is here is the other half:
+    // that the two requests which carry a transcript are stamped with the payload-sized bound and
+    // not with the sixty-second default they used to inherit from `URLSession.shared`.
+
+    func testSyncingATranscriptAsksForThePayloadTimeout() async throws {
+        StubProtocol.handler = { _ in (201, #"{"id":"abc","created":true}"#.data(using: .utf8)!) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        _ = try await client.sync(payload())
+
+        let request = try XCTUnwrap(StubProtocol.lastRequest)
+        XCTAssertEqual(request.timeoutInterval, MurmurAPITimeouts.default.capturePayload)
+    }
+
+    func testFetchingACaptureAsksForThePayloadTimeoutToo() async throws {
+        let body = #"""
+        {"id":"cap_1","type":"lecture","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+         "durationSeconds":5400,"status":"ready","hasNotes":false,
+         "transcript":null,"bookmarks":[],"notes":[]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        _ = try await client.fetchCapture(id: "cap_1")
+
+        let request = try XCTUnwrap(StubProtocol.lastRequest)
+        // The same lecture coming back the other way, for the same reason.
+        XCTAssertEqual(request.timeoutInterval, MurmurAPITimeouts.default.capturePayload)
+    }
+
+    func testListingCapturesDoesNotBorrowThePayloadTimeout() async throws {
+        // A page of titles and timestamps carries no transcript, and somebody is watching a
+        // spinner while it loads. Handing every request the most generous number available is the
+        // blanket-constant mistake in the other direction.
+        StubProtocol.handler = { [listBody] _ in (200, listBody) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        _ = try await client.listCaptures()
+
+        let request = try XCTUnwrap(StubProtocol.lastRequest)
+        XCTAssertEqual(request.timeoutInterval, MurmurAPITimeouts.default.standard)
+        XCTAssertLessThan(request.timeoutInterval, MurmurAPITimeouts.default.capturePayload)
+    }
+
+    func testThePayloadTimeoutOutlastsTheServersBudgetForWritingATranscript() async throws {
+        // Restated here because this file is where the captures endpoints are tested: the sync
+        // may legitimately be silent for as long as the backend allows one to take, which is
+        // DRAIN_BUDGET_MS − MAX_STEP_MS. Sixty seconds did not clear that either.
+        XCTAssertGreaterThan(MurmurAPITimeouts.default.capturePayload, ServerTiming.syncBudget)
+        XCTAssertLessThan(
+            URLSessionConfiguration.default.timeoutIntervalForRequest, ServerTiming.syncBudget
+        )
+    }
+
     func testFetchCaptureMapsNotFoundToARejection() async {
         StubProtocol.handler = { _ in (404, #"{"error":"not_found"}"#.data(using: .utf8)!) }
         let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())

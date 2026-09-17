@@ -150,6 +150,18 @@ public struct NoteQueueNudge: Equatable, Sendable {
     /// This field is what lets a caller log or show that the queue was left owing something.
     public let rerunPending: Bool
 
+    /// Set only when the loop stopped on something a person has to fix, and only for the kinds
+    /// worth telling them about. Nil for every transient failure, which is most of them.
+    ///
+    /// This is the field that closes the second half of the gap the `SyncActivity` seam opened.
+    /// The loop already knew, from `APIError.isRetryable`, whether an error could heal on its own;
+    /// it simply threw that away at the boundary and reported every failure as `.unreachable`.
+    /// Callers could not tell a tunnel from a deployment with no API key, so they showed the same
+    /// thing for both — nothing.
+    ///
+    /// See `NoteQueueAlert` for why the server's own wording never travels with it.
+    public let alert: NoteQueueAlert?
+
     public enum StopReason: String, Equatable, Sendable {
         /// The server said nothing is outstanding — or, against an old server, said so twice.
         case queueEmpty
@@ -157,9 +169,18 @@ public struct NoteQueueNudge: Equatable, Sendable {
         case timeLimit
         /// The app was backgrounded or the caller cancelled. Whatever is left is still queued.
         case cancelled
-        /// The server refused in a way retrying cannot fix, or could not be reached even after
-        /// `NoteQueueBounds.maxTransientRetries` tries. Deliberately not surfaced to the user.
+        /// The server could not be reached, even after `NoteQueueBounds.maxTransientRetries`
+        /// tries. **Transient, and deliberately not surfaced to the user** — the job is durable
+        /// and the next refresh retries, so an offline phone has lost nothing worth a sentence.
         case unreachable
+        /// The server answered, and refused in a way retrying cannot fix.
+        ///
+        /// Split out from `.unreachable` because the two need opposite treatment and used to be
+        /// the same case: this one means the next refresh will fail identically, so a caller that
+        /// stays quiet leaves the user watching "Notes pending" forever. Check `alert` for
+        /// whether there is anything worth saying — a refusal can be permanent and still be
+        /// nobody's business (see `NoteQueueAlert.init?`).
+        case refused
         /// Another nudge was already driving the queue; this one was folded into it as a rerun.
         case alreadyRunning
     }
@@ -234,9 +255,16 @@ public actor NoteJobDriver {
 
     /// Push the queue until the server says it is empty, a bound trips, or something goes wrong.
     ///
-    /// Never throws. A nudge that cannot reach the server has cost nothing and lost nothing — the
-    /// work is durably queued and the next refresh picks it up — so there is no error here worth
-    /// interrupting the user for. Callers that want to know can read the returned `stoppedBecause`.
+    /// Never throws, and that rule has not moved. A nudge that cannot reach the server has cost
+    /// nothing and lost nothing — the work is durably queued and the next refresh picks it up —
+    /// so there is nothing here worth interrupting the user for, and nothing worth making a
+    /// fire-and-forget caller write a `do`/`catch` around.
+    ///
+    /// What is new is that "nothing worth interrupting them for" is no longer true of *every*
+    /// failure. A refusal that will still be a refusal tomorrow leaves `alert` non-nil on the
+    /// returned value, for a caller that renders it somewhere quiet. Still returned rather than
+    /// thrown: an alert is a state the screens should reflect, not an event that should unwind a
+    /// background loop into somebody's `catch` block.
     @discardableResult
     public func nudge(
         using client: MurmurAPIClient,
@@ -246,7 +274,7 @@ public actor NoteJobDriver {
             requestRerun()
             return NoteQueueNudge(
                 iterations: 0, steps: 0, done: 0, failed: 0, stoppedBecause: .alreadyRunning,
-                outstanding: nil, rerunPending: true
+                outstanding: nil, rerunPending: true, alert: nil
             )
         }
         isRunning = true
@@ -266,10 +294,13 @@ public actor NoteJobDriver {
         var outstanding: Int?
         var consecutiveFailures = 0
 
-        func result(_ reason: NoteQueueNudge.StopReason) -> NoteQueueNudge {
+        func result(
+            _ reason: NoteQueueNudge.StopReason, alert: NoteQueueAlert? = nil
+        ) -> NoteQueueNudge {
             NoteQueueNudge(
                 iterations: iterations, steps: steps, done: done, failed: failed,
-                stoppedBecause: reason, outstanding: outstanding, rerunPending: rerunRequested
+                stoppedBecause: reason, outstanding: outstanding, rerunPending: rerunRequested,
+                alert: alert
             )
         }
 
@@ -310,8 +341,6 @@ public actor NoteJobDriver {
             do {
                 report = try await client.runNoteJobs()
             } catch {
-                // Quiet on purpose. `APIError` never carries credential material, so this is safe
-                // to log, and a debug line is the only trace a failed nudge should leave.
                 if Task.isCancelled { return result(.cancelled) }
 
                 // `APIError.isRetryable` is the whole reason that type distinguishes its cases,
@@ -319,9 +348,31 @@ public actor NoteJobDriver {
                 // 401 or a `rejected` should indeed stop — retrying a revoked key just burns
                 // battery against a server that will keep saying no — but a cold-start 502, a
                 // 500, a 504 or a radio handoff is a gap, not a verdict.
-                let retryable = (error as? APIError)?.isRetryable ?? false
+                //
+                // The same distinction is now carried *out* of the loop as well as used inside
+                // it. Reporting both as `.unreachable` was the second half of the bug: a caller
+                // told only "it didn't work" can either stay silent — which left a capture on
+                // "Notes pending" forever against a deployment with no API key — or shout on
+                // every tunnel. It needs to be able to tell them apart, so it is told.
+                if let apiError = error as? APIError, !apiError.isRetryable {
+                    // The detail is logged and not shown. `APIError` never carries credential
+                    // material — the backend's `not_configured` names the setting and never its
+                    // value — and this line is precisely the one that was missing when a
+                    // permanently misconfigured deployment took a debugging session to diagnose.
+                    // What reaches the screen is a fixed string; see `NoteQueueAlert`.
+                    Log.app.debug(
+                        "note queue nudge refused: \(apiError.localizedDescription, privacy: .public)"
+                    )
+                    return result(.refused, alert: NoteQueueAlert(apiError))
+                }
+
+                // Anything else is treated as transient, including an error that is not an
+                // `APIError` at all: the loop cannot prove such a thing is permanent, and the
+                // safe direction to be wrong in is the silent one.
                 consecutiveFailures += 1
-                guard retryable, consecutiveFailures <= bounds.maxTransientRetries else {
+                guard consecutiveFailures <= bounds.maxTransientRetries else {
+                    // Quiet on purpose. A debug line is the only trace a failed nudge should
+                    // leave; there is nothing here the user could act on.
                     Log.app.debug(
                         "note queue nudge stopped: \(error.localizedDescription, privacy: .public)"
                     )
