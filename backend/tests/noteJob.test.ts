@@ -302,6 +302,35 @@ describe('claimNextJob', () => {
     await db.update(noteJobs).set({ status: 'done' }).where(eq(noteJobs.captureId, captureId))
     expect(await claimNextJob(db)).toBeNull()
   })
+
+  it('will not claim a job on a path the caller cannot afford', async () => {
+    // The reservation, moved inside the claim. A drain learns a job's path only *from* the claim,
+    // so "can I afford a step for this row?" cannot be asked afterwards without a row already
+    // flipped to `running`. Here the caller says which paths still fit and the query does the
+    // rest — atomically, so there is no window in which another worker's claim changes the answer.
+    const captureId = await seedCaptureWithoutJob(shortTranscript)
+    await enqueueNoteJob(db, captureId, { profile: 'premium', reason: 'transcript-changed' })
+
+    expect(await claimNextJob(db, ['automatic'])).toBeNull()
+
+    // Untouched, not merely unclaimed: a filter implemented after the update would show up as a
+    // bumped version on a row nobody is working.
+    const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+    expect(job.status).toBe('pending')
+    expect(job.version).toBe(0)
+
+    expect(await claimNextJob(db, ['premium'])).not.toBeNull()
+  })
+
+  it('claims nothing when the caller can afford no path at all', async () => {
+    await seedCapture(shortTranscript)
+
+    // Answered without a query rather than by an `IN ()`, which is not valid SQL. The drain's loop
+    // breaks on an empty set before it gets here, so this is the belt to that braces — but a
+    // claim function whose contract is "these paths" has to have an answer for "none of them"
+    // that is not a database error.
+    expect(await claimNextJob(db, [])).toBeNull()
+  })
 })
 
 describe('advanceJob — short transcript', () => {
@@ -815,6 +844,96 @@ describe('drainNoteJobs', () => {
 
     expect(asked).toContainEqual({ model: 'premium-model', profile: 'premium' })
     expect(asked.every((a) => a.profile === 'premium')).toBe(true)
+  })
+
+  // --- two step budgets, one queue ------------------------------------------
+  //
+  // `MAX_STEP_MS` is one number per path since 2026-09-17, and the drain has to reserve time for a
+  // step *before* it claims one — i.e. before it knows which number applies. The resolution is
+  // that `claimNextJob` takes the set of paths the caller can still afford and will not look at a
+  // row outside it. These three tests are that mechanism: what it refuses, what it still takes,
+  // and that it takes nothing when it can afford nothing. See the chain comment on
+  // `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
+
+  /** Put a job at the head of the queue by ageing its row, so ordering is not a race. */
+  async function makeOldest(captureId: string): Promise<void> {
+    await db.update(noteJobs)
+      .set({ createdAt: new Date(Date.now() - 60 * 60_000) })
+      .where(eq(noteJobs.captureId, captureId))
+  }
+
+  it('works a job it can afford rather than idling in front of one it cannot', async () => {
+    const premium = await seedCaptureWithoutJob(shortTranscript)
+    await enqueueNoteJob(db, premium, { profile: 'premium', reason: 'transcript-changed' })
+    await makeOldest(premium)
+    const automatic = await seedCapture(shortTranscript)
+
+    // Room for a whole automatic step and not a premium one. This is the ordinary state of a drain
+    // that has already done some work, and it is the state where reserving one number for
+    // everything gets it wrong in whichever direction it is chosen: the larger reserve would leave
+    // this invocation idle with 96 seconds in hand, and the smaller would start a premium step
+    // with 96 seconds of room for a 205-second worst case — which is the platform killing the
+    // function mid-call and the row sitting in `running` for the whole stranded window.
+    const { MAX_STEP_MS } = await import('@/notes/job')
+    const result = await drainNoteJobs(db, () => new FakeNoteGenerator(), {
+      budgetMs: MAX_STEP_MS.automatic + 1_000,
+    })
+
+    // The affordable job ran to completion even though the unaffordable one is older. Losing
+    // strict queue order across paths is the price, and it is the right price: the alternative is
+    // doing nothing at all.
+    expect(result.done).toBe(1)
+    const [ready] = await db.select().from(captures).where(eq(captures.id, automatic))
+    expect(ready.status).toBe('ready')
+
+    // And the premium row is *untouched*, not merely un-advanced. A claim it could not finish
+    // would show up here as `running` — or as a bumped `version` if it had been claimed and put
+    // back — and either of those is a row nobody else can work for five minutes.
+    const [held] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, premium))
+    expect(held.status).toBe('pending')
+    expect(held.version).toBe(0)
+    // Still owed, and the caller is told so rather than being left to infer it from `done`.
+    expect(result.outstanding).toBe(1)
+  })
+
+  it('takes the premium job first when it can afford one', async () => {
+    const premium = await seedCaptureWithoutJob(shortTranscript)
+    await enqueueNoteJob(db, premium, { profile: 'premium', reason: 'transcript-changed' })
+    await makeOldest(premium)
+    await seedCapture(shortTranscript)
+
+    // The other half of the mechanism, and the one that proves the filter is a budget check rather
+    // than a de-prioritisation: given the whole `DRAIN_BUDGET_MS` — which is what every
+    // `/api/jobs/run` starts with — the premium row is affordable, so it is claimed first for the
+    // ordinary reason that it is oldest. This is why a skipped premium job cannot starve: it is
+    // only ever skipped by a drain that is already short of time, and the next invocation is not.
+    const asked: string[] = []
+    const result = await drainNoteJobs(db, (_model, profile) => {
+      asked.push(profile)
+      return new FakeNoteGenerator()
+    })
+
+    expect(asked[0]).toBe('premium')
+    expect(result.done).toBe(2)
+    expect(result.outstanding).toBe(0)
+  })
+
+  it('claims nothing at all when it can afford no path', async () => {
+    const premium = await seedCaptureWithoutJob(shortTranscript)
+    await enqueueNoteJob(db, premium, { profile: 'premium', reason: 'transcript-changed' })
+    const automatic = await seedCapture(shortTranscript)
+
+    // An empty affordable set is the loop's real stopping condition, and it has to leave both
+    // rows alone rather than the cheaper one: "no room for the smallest step" is exactly when a
+    // claim would be a stranded row.
+    const result = await drainNoteJobs(db, () => new FakeNoteGenerator(), { budgetMs: 10 })
+
+    expect(result).toEqual({ steps: 0, done: 0, failed: 0, outstanding: 2, retryInMs: 0 })
+    for (const captureId of [premium, automatic]) {
+      const [job] = await db.select().from(noteJobs).where(eq(noteJobs.captureId, captureId))
+      expect(job.status).toBe('pending')
+      expect(job.version).toBe(0)
+    }
   })
 
   it('asks the factory for the automatic path when nobody asked for anything else', async () => {

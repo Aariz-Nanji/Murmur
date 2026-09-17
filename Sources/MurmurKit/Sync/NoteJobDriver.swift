@@ -17,12 +17,16 @@ import Foundation
 /// The three that matter below:
 ///
 ///   * `DRAIN_BUDGET_MS` = 290 s — the longest one `/api/jobs/run` call can take.
-///   * `MAX_STEP_MS` = 95 s — the longest one job step can take; a drain reserves it per step, so
-///     one invocation fits at least `⌊290 / 95⌋` = 3 whole steps, and six to eight at measured
-///     cost. Under Hobby it fitted exactly one, which is what made the old numbers here what
-///     they were.
+///   * `MAX_STEP_MS` — the longest one job step can take, and what a drain reserves before
+///     claiming one. **One number per path since 2026-09-17:** 95 s for the automatic pass every
+///     recording gets, 205 s for a user-requested regeneration, which is allowed to be slow
+///     because it happens once per tap. So one invocation fits at least `⌊290 / 95⌋` = 3 whole
+///     automatic steps (six to eight at measured cost) or one premium step. Under Hobby it fitted
+///     exactly one of anything, which is what made the old numbers here what they were.
 ///   * `HELD_JOB_POLL_MS` = 12 s — what the server tells a caller to wait when another worker is
-///     holding the only remaining row.
+///     holding the only remaining row. Keyed server-side to the *automatic* step, so waiting out
+///     a held premium step costs ⌈205 / 12⌉ = 18 of `maxIterations` rather than 8. That is the
+///     only place the two-budget split reaches this file, and `NotesAPITests` asserts it fits.
 public struct NoteQueueBounds: Equatable, Sendable {
 
     /// Hard ceiling on invocations of `POST /api/jobs/run` — the money bound, since each
@@ -49,6 +53,14 @@ public struct NoteQueueBounds: Equatable, Sendable {
     /// twelve against the smoke script's deliberately pessimistic 134 s upper bound for a lecture
     /// and four against the 40 s actually measured. Twenty-four leaves room for that, for the
     /// three transient retries below, and for a couple of lost claims.
+    ///
+    /// **The other shape that spends this, and the reason it did not have to move on 2026-09-17:**
+    /// a *premium* job's step reserve is 205 s, so waiting one out at a 12 s poll costs 18 of
+    /// these. Twenty-four still covers it, with the three retries. It is the tightest this number
+    /// has ever been and it is the one client bound the server's two generation budgets touch, so
+    /// `NotesAPITests` asserts it against the server constant rather than leaving it to be
+    /// rediscovered — a regeneration abandoned at iteration 24 would look exactly like a server
+    /// that had stopped answering.
     ///
     /// It was twelve, against a server that did one step per invocation.
     public var maxIterations: Int
@@ -80,6 +92,12 @@ public struct NoteQueueBounds: Equatable, Sendable {
     /// asks the same contended question twice in quick succession and believes the second answer.
     /// A hundred and five seconds outlasts a full-length step. It was forty-five, against a
     /// forty-second step.
+    ///
+    /// Against the *automatic* 95 s step and not the 205 s premium one, which is not an oversight:
+    /// this delay is only reachable when the server does not report `outstanding`, and any server
+    /// that old predates the two-budget split and runs every job under one 95 s step. Sizing it
+    /// for a step such a server cannot take would make every legacy confirmation three and a half
+    /// minutes long to guard against nothing.
     public var legacyConfirmDelay: TimeInterval
 
     /// How many times in a row the loop will ride out a *retryable* failure before giving up.

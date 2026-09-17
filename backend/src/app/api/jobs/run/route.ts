@@ -7,15 +7,18 @@ import { createNoteGenerator, missingGeneratorConfig } from '@/notes/factory'
  * Vercel Pro kills a function at three hundred seconds, and that ceiling is the root of every
  * other timing number in the pipeline: `DRAIN_BUDGET_MS` (notes/job.ts) is what is left of it
  * after startup and margin, and `MAX_STEP_MS` / `MAX_GENERATION_MS` are what one step and one
- * model call may take inside that budget. The arithmetic is written out on `REQUEST_TIMEOUT_MS`
- * in `notes/anthropic.ts`. Raising this alone buys nothing and raising one of the others alone
- * makes the function die mid-step, so they move together or not at all — which is what
- * `tests/jobRoutes.test.ts` ("the timing constants hang together") asserts.
+ * model call may take inside that budget — each of those two being one number *per path* since
+ * 2026-09-17, because a user-requested regeneration is worth a longer wait than the pass every
+ * recording gets. The arithmetic is written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
+ * Raising this alone buys nothing and raising one of the others alone makes the function die
+ * mid-step, so they move together or not at all — which is what `tests/jobRoutes.test.ts` ("the
+ * timing constants hang together") asserts, now once per path.
  *
  * This was 60 until 2026-09-16, when the project moved from Hobby to Pro. The move is not a free
- * five-times speedup: past `DRAIN_BUDGET_MS / MAX_STEP_MS` steps an invocation stops claiming,
- * and `MAX_STEP_MS` is separately bounded by `claimNextJob`'s stranded-job window rather than by
- * this number. Both are spelled out in the chain comment.
+ * five-times speedup: past `DRAIN_BUDGET_MS / MAX_STEP_MS[path]` steps an invocation stops
+ * claiming work of that path, and `MAX_STEP_MS` is separately bounded by `claimNextJob`'s
+ * stranded-job window rather than by this number — which is in fact what caps the premium budget
+ * today, not this ceiling. Both are spelled out in the chain comment.
  */
 export const maxDuration = 300
 

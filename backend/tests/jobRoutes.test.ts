@@ -537,6 +537,15 @@ describe('the timing constants hang together', () => {
   // The chain written out on `REQUEST_TIMEOUT_MS` in notes/anthropic.ts, asserted rather than
   // described, because six constants in five files drift silently otherwise. Each `it` below is
   // one link, so a failure names which link broke rather than "the timing test".
+  //
+  // Since 2026-09-17 the chain has two branches — `MAX_GENERATION_MS` and `MAX_STEP_MS` are one
+  // number per `GenerationProfile` — so the links that are true of every path iterate over
+  // `GENERATION_PROFILES` and the ones that are true of only one say which and why. The three that
+  // are genuinely about the *difference* between the paths are new: that the premium budget
+  // exceeds the automatic one, that it is far larger than any emission this pipeline has actually
+  // been observed to make, and that it is deliberately *smaller* than a full-token-cap call would
+  // need — a gap this platform cannot close and which is asserted so that nobody meets it as a
+  // surprise.
 
   const COLD_START_MS = 5_000
   const FLUSH_MARGIN_MS = 5_000
@@ -562,45 +571,206 @@ describe('the timing constants hang together', () => {
     expect(captures).toBe(jobs)
   })
 
-  it('costs a step exactly one model call plus one step of database round trips', async () => {
-    const { MAX_STEP_MS, STEP_DB_OVERHEAD_MS } = await import('@/notes/job')
+  it('costs a step exactly one model call plus one step of database round trips, on every path',
+    async () => {
+      const { MAX_STEP_MS, STEP_DB_OVERHEAD_MS } = await import('@/notes/job')
+      const { MAX_GENERATION_MS, GENERATION_PROFILES } = await import('@/notes/generator')
+
+      // Iterated rather than spelled out per path, so a third profile is covered the day it is
+      // added rather than the day somebody remembers this file exists.
+      for (const profile of GENERATION_PROFILES) {
+        expect(MAX_STEP_MS[profile], profile)
+          .toBe(MAX_GENERATION_MS[profile] + STEP_DB_OVERHEAD_MS)
+      }
+    })
+
+  it('gives a user-requested regeneration a longer budget than the automatic pass', async () => {
     const { MAX_GENERATION_MS } = await import('@/notes/generator')
-    expect(MAX_STEP_MS).toBe(MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS)
+    const { MAX_STEP_MS } = await import('@/notes/job')
+
+    // The point of the split, asserted as a relationship rather than as two numbers. On
+    // 2026-09-17 a live regenerate on `gpt-5.5-pro` came back `Request timed out.` because both
+    // paths shared the automatic pass's 90,000ms — a budget measured on a different model, for a
+    // pass that runs on every recording, inherited by a path that runs when somebody taps. The
+    // automatic pass must stay tight (every second here is thrown away as throughput, see the
+    // steps-per-invocation test below) and the premium path must be allowed to be slow.
+    //
+    // Strictly greater, both levels: a change that made them equal again would restore exactly the
+    // failure, and would do it silently.
+    expect(MAX_GENERATION_MS.premium).toBeGreaterThan(MAX_GENERATION_MS.automatic)
+    expect(MAX_STEP_MS.premium).toBeGreaterThan(MAX_STEP_MS.automatic)
   })
+
+  // The emission arithmetic both premium tests below share. Every number is a measurement with a
+  // date, or it says that it is not one.
+  //
+  // The slowest emission rate ever measured on this pipeline, rounded down: claude-opus-5 wrote
+  // 1,646 output tokens in 19.2s (85.7 t/s, `summariseChunk` on a full chunk, `pnpm smoke:notes`
+  // 2026-09-16). Every other observation is faster — gpt-5.6-luna 115 and 121 t/s, the same model
+  // at `max` effort 87 t/s, claude-sonnet-5 97 t/s — and the clustering is the long-standing
+  // finding that latency here is output-bound at roughly 100 t/s on both providers.
+  const SLOWEST_TOKENS_PER_SECOND = 85
+  // Connection setup, prompt prefill and time to first token. The largest overhead on record is
+  // ~2.5s (opus's small probe: 14.7s for 1,047 tokens, of which 12.2s is emission at the rate
+  // above). Four times that.
+  const CONNECTION_OVERHEAD_MS = 10_000
+
+  it('funds the premium path far past every emission this pipeline has actually made', async () => {
+    const { MAX_GENERATION_MS } = await import('@/notes/generator')
+    const { MAX_TOKENS } = await import('@/notes/anthropic')
+    const { MAX_OUTPUT_TOKENS } = await import('@/notes/openai')
+
+    // The premium budget is not a measurement — the configured premium model has never been timed,
+    // and `pnpm smoke:notes` costs the owner real money. Nor is it derived from the providers'
+    // token cap; the test below says why that derivation is impossible on this platform. What is
+    // left, and what is asserted here, is the only defensible claim about a chosen number: that it
+    // is far larger than anything this pipeline has been *observed* to need.
+
+    // Both providers must cap at the same number, or every sentence in the chain comments about
+    // "the largest call the pipeline can make" has two answers depending on which provider ran,
+    // and a reader reasons about the budget from whichever file they happened to open.
+    expect(MAX_OUTPUT_TOKENS).toBe(MAX_TOKENS)
+
+    // The largest number of output tokens any call here has ever actually emitted: gpt-5.6-luna
+    // `singlePass` at effort `max`, `in=4,002 out=8,225` (`pnpm smoke:notes` 2026-09-16). The
+    // strictest bar available, and deliberately so: `max` is a level this pipeline does not ship,
+    // and the largest emission recorded below it is 5,492 (claude-sonnet-5 `singlePass` at effort
+    // `high`, 2026-09-14). Neither was measured on the premium model — nothing ever has been —
+    // so this bounds what the *pipeline* has been seen to need, not what that model needs.
+    const LARGEST_OBSERVED_EMISSION_TOKENS = 8_225
+
+    // What the premium budget buys at the worst rate anyone has seen: ~16,150 tokens today.
+    const fundedTokens =
+      ((MAX_GENERATION_MS.premium - CONNECTION_OVERHEAD_MS) / 1_000) * SLOWEST_TOKENS_PER_SECOND
+
+    // 1.96× today. Written as a multiple rather than as a token count so that the *margin* is what
+    // is defended rather than the arithmetic that produced it. The bar is not arbitrary: 90,000ms
+    // — the single budget both paths shared until a real regeneration timed out against it on
+    // 2026-09-17 — scores 0.83 here and fails, which is the whole point of the number moving.
+    expect(fundedTokens / LARGEST_OBSERVED_EMISSION_TOKENS).toBeGreaterThanOrEqual(1.9)
+  })
+
+  it('leaves a deliberate gap below a full-token-cap call, because no value could close it',
+    async () => {
+      const { MAX_GENERATION_MS } = await import('@/notes/generator')
+      const { MAX_TOKENS } = await import('@/notes/anthropic')
+      const { MAX_STEP_MS, STEP_DB_OVERHEAD_MS, STRANDED_AFTER_MS } = await import('@/notes/job')
+
+      // **This test asserts the absence of a guarantee, on purpose.**
+      //
+      // Until 2026-09-17 the chain comments claimed the premium budget was sized so that no call
+      // the pipeline could structurally make would exceed it, on a first term written as 16,000
+      // output tokens. `MAX_TOKENS` is 32,000 and always was, so the claim was wrong by 2× — and
+      // it is not repairable by choosing a larger budget, which is what this test records.
+      const maximalCallMs =
+        (MAX_TOKENS / SLOWEST_TOKENS_PER_SECOND) * 1_000 + CONNECTION_OVERHEAD_MS
+
+      // The largest premium budget this chain admits, derived from the real constants rather than
+      // restated: a step must leave one whole automatic step of margin inside the stranded window
+      // (see the stranded test below), and a step is a model call plus its database round trips.
+      // 300,000 − 95,000 − 5,000 = 200,000, which is exactly what `MAX_GENERATION_MS.premium` is.
+      // `DRAIN_BUDGET_MS` binds later (275,000) and `maxDuration` later still, so this is the one
+      // that sets the ceiling.
+      const largestAdmissibleBudgetMs =
+        STRANDED_AFTER_MS - MAX_STEP_MS.automatic - STEP_DB_OVERHEAD_MS
+      expect(
+        MAX_GENERATION_MS.premium,
+        'the premium budget is documented as sitting exactly on this ceiling with no headroom '
+        + 'above it — see `MAX_GENERATION_MS` in notes/generator.ts. It no longer does. Lowering '
+        + 'it is a legitimate throughput decision, but say so in that comment rather than leaving '
+        + 'it claiming a ceiling it is no longer at.',
+      ).toBe(largestAdmissibleBudgetMs)
+
+      // And the budget is on the short side of a maximal call. Together with the line above —
+      // premium *is* the ceiling — this is what makes the gap structural rather than a choice
+      // anyone can revisit by editing one number: 200,000ms is all there is, and a full-cap
+      // emission wants 386,471.
+      //
+      // The two lines fail in different directions on purpose, and both are live. Raise the
+      // platform's stranded window and the line above fails, saying the budget may now rise.
+      // Lower `MAX_TOKENS` — to 16,000, say, which is what the chain comments wrongly claimed it
+      // already was — and this line fails instead, saying the gap has closed and the prose that
+      // documents it needs rewriting. A third assertion comparing `maximalCallMs` against
+      // `largestAdmissibleBudgetMs` directly was written and removed: given the equality above it
+      // is the same statement as this one, and an assertion that cannot fail on its own is
+      // decoration.
+      expect(
+        MAX_GENERATION_MS.premium,
+        'the premium budget now covers a full-token-cap emission. The chain comments document it '
+        + 'as deliberately NOT covering one — see `REQUEST_TIMEOUT_MS` in notes/anthropic.ts and '
+        + '`MAX_GENERATION_MS` in notes/generator.ts. Go make that prose claim the stronger '
+        + 'guarantee it can now make, rather than deleting this.',
+      ).toBeLessThan(maximalCallMs)
+
+      // Why the gap is accepted rather than closed from the other end, recorded here because it is
+      // the decision a future reader is most likely to re-open: halving `MAX_TOKENS` to 16,000
+      // would make a maximal call fit, and was rejected. Both providers document the cap as
+      // covering reasoning tokens as well as the reply, so halving it trades a rare timeout — the
+      // SDK gives up cleanly and the job machine retries — for mid-object JSON truncation on the
+      // most reasoning-heavy path in the pipeline. Worse failure, harder to diagnose.
+    })
 
   it('leaves a caller room to spend before the drain can no longer fit a step', async () => {
     const { MAX_STEP_MS, DRAIN_BUDGET_MS } = await import('@/notes/job')
+    const { GENERATION_PROFILES } = await import('@/notes/generator')
 
     // Strictly greater, or "is there room for a step?" is a coin flip on the millisecond the
     // deadline was computed and the drain does nothing about half the time. The gap is a budget
     // of its own: how long a caller — a sync, before its `after` drain — may spend and still fit
     // a step. It was exactly 10,000 under Vercel Hobby, which a 90-minute lecture's transcript
     // transaction could genuinely eat; 10,000 remains the floor.
-    expect(DRAIN_BUDGET_MS).toBeGreaterThan(MAX_STEP_MS)
-    expect(DRAIN_BUDGET_MS - MAX_STEP_MS).toBeGreaterThanOrEqual(10_000)
+    //
+    // Per path, because a step reserve that no longer fits inside the drain budget at all is a
+    // path whose jobs can never be claimed by anybody — a queue that silently never drains.
+    for (const profile of GENERATION_PROFILES) {
+      expect(DRAIN_BUDGET_MS, profile).toBeGreaterThan(MAX_STEP_MS[profile])
+      expect(DRAIN_BUDGET_MS - MAX_STEP_MS[profile], profile).toBeGreaterThanOrEqual(10_000)
+    }
   })
 
-  it('fits several whole steps in one invocation, not one', async () => {
+  it('keeps the automatic path at several whole steps per invocation, not one', async () => {
     const { MAX_STEP_MS, DRAIN_BUDGET_MS } = await import('@/notes/job')
 
     // The relationship the move from Hobby to Pro is *for*, and the one a naive re-derivation
-    // loses. `drainNoteJobs` reserves `MAX_STEP_MS` before each step, so the step reserve is the
-    // drain's granularity: sized as "whatever is left of the budget" it would fit exactly one
-    // step per invocation — Hobby's throughput out of five times Hobby's ceiling — and the phone
-    // would still need one round trip per model call. Three is the guaranteed floor; measured
-    // step cost puts it at six to eight.
-    expect(Math.floor(DRAIN_BUDGET_MS / MAX_STEP_MS)).toBeGreaterThanOrEqual(3)
+    // loses. `drainNoteJobs` reserves `MAX_STEP_MS[profile]` before each step, so the step reserve
+    // is the drain's granularity: sized as "whatever is left of the budget" it would fit exactly
+    // one step per invocation — Hobby's throughput out of five times Hobby's ceiling — and the
+    // phone would still need one round trip per model call. Three is the guaranteed floor;
+    // measured step cost puts it at six to eight.
+    //
+    // **This is the test that says why the drain does not simply reserve the largest budget for
+    // every job.** Doing so would price every automatic step at 205,000ms and collapse this to
+    // one, on the path that runs for every recording, to accommodate the path that runs when
+    // somebody taps. The premium path is deliberately not held to the same floor: one guaranteed
+    // step is what a 205,000ms reserve buys, and a regeneration is rare enough to afford it.
+    expect(Math.floor(DRAIN_BUDGET_MS / MAX_STEP_MS.automatic)).toBeGreaterThanOrEqual(3)
+    expect(Math.floor(DRAIN_BUDGET_MS / MAX_STEP_MS.premium)).toBeGreaterThanOrEqual(1)
   })
 
   it('finishes a full-length step long before its own row looks stranded', async () => {
     const { MAX_STEP_MS, STRANDED_AFTER_MS } = await import('@/notes/job')
+    const { GENERATION_PROFILES } = await import('@/notes/generator')
 
     // The second constraint on `MAX_STEP_MS`, and the one that binds *before* the ceiling now
     // that the ceiling (300,000ms) and the stranded window (300,000ms) are the same size. A step
     // reserve that approached the window would let `claimNextJob` reclaim a row from a worker
-    // that is merely slow, and two workers would generate the same note. A third of the window
-    // is the discipline; at 95,000 against 300,000 it holds with 205 seconds to spare.
-    expect(MAX_STEP_MS * 3).toBeLessThanOrEqual(STRANDED_AFTER_MS)
+    // that is merely slow, and two workers would generate the same note.
+    //
+    // A healthy worker leaves its row untouched for at most one step, so the margin that matters
+    // is `STRANDED_AFTER_MS − MAX_STEP_MS`. The floor is one whole *automatic* step: the largest
+    // uninterrupted stretch the common path can put between two touches of a row, and so a
+    // generous allowance for a worker that is paused, throttled or clock-skewed. That floor is
+    // also what caps the premium budget — 300,000 − 95,000 = 205,000 is the largest step reserve
+    // any path may have, i.e. 200,000 of generation, which is exactly what the premium branch of
+    // the chain derives. Raising a budget past it fails here.
+    for (const profile of GENERATION_PROFILES) {
+      expect(STRANDED_AFTER_MS - MAX_STEP_MS[profile], profile)
+        .toBeGreaterThanOrEqual(MAX_STEP_MS.automatic)
+    }
+
+    // The sharper form, kept, and true only of the common path: a full-length automatic step
+    // spends under a third of the stranded window.
+    expect(MAX_STEP_MS.automatic * 3).toBeLessThanOrEqual(STRANDED_AFTER_MS)
   })
 
   it('tells a caller to come back several times inside one held step, not dozens', async () => {
@@ -612,8 +782,14 @@ describe('the timing constants hang together', () => {
     // at Hobby's 5,000 while `MAX_STEP_MS` went from 40,000 to 95,000 would have turned "eight
     // polls to wait out a step" into nineteen, and the phone's iteration cap would have been
     // spent on polling rather than on work.
-    expect(HELD_JOB_POLL_MS * 4).toBeLessThanOrEqual(MAX_STEP_MS)
-    expect(HELD_JOB_POLL_MS * 12).toBeGreaterThanOrEqual(MAX_STEP_MS)
+    //
+    // Keyed to the *automatic* step. `queueOutlook` counts rows and cannot see which path a held
+    // row is on, and the automatic step is the one a caller is overwhelmingly likely to be waiting
+    // out — every recording produces one. What waiting out a full-length *premium* step costs the
+    // phone is asserted on the client side, in `NotesAPITests`, against the bound it actually
+    // spends: `NoteQueueBounds.maxIterations`.
+    expect(HELD_JOB_POLL_MS * 4).toBeLessThanOrEqual(MAX_STEP_MS.automatic)
+    expect(HELD_JOB_POLL_MS * 12).toBeGreaterThanOrEqual(MAX_STEP_MS.automatic)
   })
 
   it('leaves the worst measured model call at least 25% of the budget spare', async () => {
@@ -626,6 +802,12 @@ describe('the timing constants hang together', () => {
     // chunk packed to this budget, from `pnpm smoke:notes`; the bar is the one the smoke check
     // itself applies. Raising `CHUNK_MAX_CHARS` without re-measuring, or lowering
     // `MAX_GENERATION_MS` without shrinking the chunk, fails here.
+    //
+    // Against the *automatic* budget, because every latency in the table below was measured on the
+    // automatic path and the premium path has no measurement at all — that is the whole reason its
+    // budget is derived from a cap instead. Checking the premium budget against these numbers
+    // would pass for free (200,000 is more than twice the worst of them) and would assert nothing
+    // about the model that path actually runs.
     const WORST_MEASURED_MS: Record<number, number> = {
       // 14,895-char chunk, claude-sonnet-5: 55.6s at effort medium (2026-09-14), 56.9s at high.
       15_000: 56_900,
@@ -638,6 +820,6 @@ describe('the timing constants hang together', () => {
       `no measured latency on record for CHUNK_MAX_CHARS=${CHUNK_MAX_CHARS}. Run `
       + '`pnpm smoke:notes` and add the worst call to this table rather than deleting the check.',
     ).toBeDefined()
-    expect(worst / MAX_GENERATION_MS).toBeLessThanOrEqual(0.75)
+    expect(worst / MAX_GENERATION_MS.automatic).toBeLessThanOrEqual(0.75)
   })
 })

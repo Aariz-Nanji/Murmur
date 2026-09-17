@@ -43,8 +43,20 @@ import Foundation
 ///     Vercel Pro ceiling at which the platform kills the function. The true upper bound on how
 ///     long either request can be outstanding.
 ///   * `DRAIN_BUDGET_MS` = 290 s — how long one `/api/jobs/run` may spend working the queue.
-///   * `DRAIN_BUDGET_MS − MAX_STEP_MS` = 195 s — the backend's own written budget for how long a
-///     `POST /api/captures` sync may take before its eager drain can no longer fit a step.
+///   * `DRAIN_BUDGET_MS − MAX_STEP_MS.automatic` = 195 s — the backend's own written budget for
+///     how long a `POST /api/captures` sync may take before its eager drain can no longer fit a
+///     step.
+///
+/// **None of these moved when the server gained a second generation budget on 2026-09-17**, and
+/// that is worth stating because a client timeout that failed to follow a server constant is
+/// precisely the bug this type was created to fix. `MAX_GENERATION_MS` and `MAX_STEP_MS` became
+/// one number per path — a user-requested regeneration now gets 200 s of model call and a 205 s
+/// step, against the automatic pass's 90 s and 95 s. Every value below is sized against a number
+/// that did not change: `queueDrain` against the 300 s function ceiling, which still bounds how
+/// long *any* response can take; `capturePayload` against the automatic step's 195 s gap, which
+/// is still what bounds a sync. A 205 s step fits inside a 290 s drain, so the longest a request
+/// can be outstanding is unchanged. The one client bound the split does touch is
+/// `NoteQueueBounds.maxIterations` — see the assertion in `NotesAPITests`.
 public struct MurmurAPITimeouts: Equatable, Sendable {
 
     /// `POST /api/jobs/run` — the long one, and the request the 60-second default broke.

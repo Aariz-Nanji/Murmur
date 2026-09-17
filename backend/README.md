@@ -89,11 +89,29 @@ turns a path and a call into a level is `EFFORT_BY_PROFILE` in `src/notes/genera
 also where the latency measurements behind each level are written down.
 
 **The premium path's effort is the same as the automatic path's today.** It was built to run at
-`max`; `pnpm smoke:notes` on 2026-09-16 measured `max` at **94.6 s on a full-size chunk against a
-90 s `MAX_GENERATION_MS`**, so it did not ship. `MAX_GENERATION_MS` was deliberately not raised to
-accommodate it — it is derived from the platform's function ceiling. The numbers, and what `xhigh`
-would have to cost to be worth measuring, are on `EFFORT_BY_PROFILE` and in
+`max`; `pnpm smoke:notes` on 2026-09-16 measured `max` at **94.6 s on a full-size chunk against
+what was then a single 90 s `MAX_GENERATION_MS`**, so it did not ship. It was deliberately not
+raised to accommodate an effort level. The numbers, and what `xhigh` would have to cost to be
+worth measuring, are on `EFFORT_BY_PROFILE` and in
 `.superpowers/sdd/2026-09-12-notes-pipeline/premium-effort-report.md`.
+
+**The premium path's *clock* is not the same, since 2026-09-17.** `MAX_GENERATION_MS` is one
+number per path — 90 s automatic, **200 s premium** — because a live regenerate on `gpt-5.5-pro`
+came back `Request timed out.` against the automatic path's budget. A regeneration is
+user-initiated and rare, so it can afford to be slow; the automatic pass runs on every recording
+and every second added to it is thrown away as queue throughput.
+
+The 200 s is **chosen, not measured** — nobody has timed `gpt-5.5-pro` — and it is the largest wait
+the rest of the chain will fund: `STRANDED_AFTER_MS` (300 s) less one whole automatic step (95 s)
+less the step's database overhead (5 s). It is 2.1× the slowest call ever recorded on this pipeline
+(94.6 s, at `max` effort) and 3.5× the slowest recorded below `max` (56.9 s), against the 90 s that
+failed at 1.58× — though every one of those is a measurement of a different model, which is why the
+budget is chosen rather than derived. It does **not** guarantee that a call emitting the full 32,000-token
+cap completes: that would need 386 s, which no value could fund here. Halving the token cap to make
+the guarantee true was rejected, because the cap covers reasoning and halving it trades a rare
+timeout for mid-object JSON truncation. Derivation and that trade on `REQUEST_TIMEOUT_MS` in
+`src/notes/anthropic.ts`; write-up in
+`.superpowers/sdd/2026-09-12-notes-pipeline/premium-budget-report.md`.
 
 `src/notes/factory.ts` names the missing variable in the `503` body and never quotes any part of
 a key's value. Set both in the Vercel dashboard, the same way as `BOOTSTRAP_SECRET` below; never
@@ -120,15 +138,18 @@ nothing was checked for. It reads `.env.local` through `dotenv`, runs whichever 
    and **fails** rather than substituting one.
 3. **Does each call fit the timeout?** All three are timed — `summariseChunk` and `singlePass` on
    a real `CHUNK_MAX_CHARS`-sized chunk, `synthesise` over a lecture's worth of chunk summaries —
-   against `MAX_GENERATION_MS`, which the script imports from `src/notes/generator.ts` rather than
-   restating. If a call does not fit, the fix is a lower effort **for that call**, in
-   `EFFORT_BY_CALL` (`src/notes/generator.ts`); a smaller `CHUNK_MAX_CHARS` is a lever only for the
-   two calls a chunk is the input to, and measurably makes `synthesise` *worse*, since that call
-   folds chunk summaries and a smaller chunk yields more of them. It is **never** a larger
-   `MAX_GENERATION_MS` on its own: that number is bounded by Vercel Pro's 300s function ceiling
-   (past it the platform kills the function mid-step and strands the job in `running` for five
-   minutes), by `claimNextJob`'s 300s stranded-job window, and by how many steps one drain has to
-   fit. The whole chain is written out on `REQUEST_TIMEOUT_MS` in `src/notes/anthropic.ts`.
+   against `MAX_GENERATION_MS[path]` — the budget for the path being probed, which the script
+   imports from `src/notes/generator.ts` rather than restating, so a premium call is never judged
+   against the automatic pass's clock. If a call does not fit, the fix is a lower effort **for that
+   call and path**, in `EFFORT_BY_PROFILE` (`src/notes/generator.ts`); a smaller `CHUNK_MAX_CHARS`
+   is a lever only for the two calls a chunk is the input to, and measurably makes `synthesise`
+   *worse*, since that call folds chunk summaries and a smaller chunk yields more of them. It is
+   **never** a larger `MAX_GENERATION_MS` entry on its own: those numbers are bounded by Vercel
+   Pro's 300s function ceiling (past it the platform kills the function mid-step and strands the
+   job in `running` for five minutes), by `claimNextJob`'s 300s stranded-job window less one whole
+   automatic step — which is what caps the premium budget at 200s today — and by how many steps one
+   drain has to fit. The whole chain is written out on `REQUEST_TIMEOUT_MS` in
+   `src/notes/anthropic.ts`.
 4. **What does a lecture cost?** Tokens and wall clock per call, extrapolated to a 90-minute
    lecture with the assumptions printed alongside. Dollar figures appear only if you supply rates
    — see `MURMUR_SMOKE_PRICES` below — because a price written from memory is worse than no price
@@ -339,6 +360,6 @@ project is on **Pro** as of 2026-09-16, so the once-a-day cron limit that made t
 Hobby no longer applies — but the argument above has never rested on the schedule.
 
 One thing the plan move *did* change: an invocation drains for up to `DRAIN_BUDGET_MS` (290s) and
-now fits at least three whole steps rather than exactly one, so a sweep that does run gets
-meaningfully further. If you ever find yourself relying on a cron here, though, the queue has
+now fits at least three whole automatic steps rather than exactly one (one premium step, which is
+a 205s reserve), so a sweep that does run gets meaningfully further. If you ever find yourself relying on a cron here, though, the queue has
 already been stuck and the phone is the thing to look at.

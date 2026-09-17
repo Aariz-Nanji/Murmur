@@ -6,7 +6,10 @@ import type { TranscriptSegment } from '@/db/types'
  * **This number was 5,000 for two days, and putting it back up is deliberate. Read the history
  * before lowering it again.** The short version: 5,000 was a treatment for a 35,000ms model-call
  * budget that no longer exists. Vercel Pro's 300s function ceiling took `MAX_GENERATION_MS` to
- * 90,000ms on 2026-09-16, and 15,000 fits that with margin measured rather than assumed.
+ * 90,000ms on 2026-09-16, and 15,000 fits that with margin measured rather than assumed. (That
+ * constant became one number per path on 2026-09-17; every headroom figure below is against the
+ * `automatic` entry, still 90,000ms, because every latency below was measured on that path. The
+ * premium entry is larger, so a chunk that fits the automatic budget fits the premium one too.)
  *
  * **The measurement that justifies 15,000.** Wall clock from `pnpm smoke:notes` on 2026-09-14
  * against `claude-sonnet-5` at `effort: 'medium'`, on a chunk the chunker packed to 14,895
@@ -15,7 +18,7 @@ import type { TranscriptSegment } from '@/db/types'
  *   singlePass   36.0s, 37.4s, 46.8s, 55.6s   across four calls on identical input
  *   singlePass   56.9s at effort 'high'       (in=6602 out=5492) — the slowest call on record
  *
- * Against `MAX_GENERATION_MS = 90,000`: the worst production-effort call leaves **38% headroom**
+ * Against `MAX_GENERATION_MS.automatic = 90,000`: the worst production-effort call leaves **38% headroom**
  * and the slowest call ever recorded leaves **37%**, both clear of the 25% bar the smoke check
  * applies. Sized against the worst observation and not the median on purpose — see below.
  *
@@ -60,10 +63,11 @@ import type { TranscriptSegment } from '@/db/types'
  *     knob to fix a synthesis timeout will make it worse; see `EFFORT_BY_CALL` in
  *     `notes/generator.ts`.
  *
- * `MAX_GENERATION_MS` is not a free parameter and must never be raised to meet a latency: it is
- * bounded by the function ceiling and by `claimNextJob`'s stranded-job window, and past either
- * the platform kills the function mid-step and the job strands in `running` for five minutes. The
- * whole chain is written out on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
+ * Neither entry of `MAX_GENERATION_MS` is a free parameter and neither must ever be raised to
+ * meet a latency: both are bounded by the function ceiling and by `claimNextJob`'s stranded-job
+ * window, and past either the platform kills the function mid-step and the job strands in
+ * `running` for five minutes. The whole chain, both branches, is written out on
+ * `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
  *
  * **What it costs the phone, which is the other half of the trade.** A 90-minute lecture (~17,000
  * tokens) is 5 chunks, so 5 `summariseChunk` calls plus one `synthesise` — 6 model calls, 7 job

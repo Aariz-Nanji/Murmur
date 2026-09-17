@@ -45,12 +45,27 @@ export const DEFAULT_MODEL = 'gpt-5.6-luna'
  * abandoning the capture on its first attempt. `gpt-5.5-pro` was confirmed present on that same
  * endpoint.
  *
- * **Its latency is unmeasured.** `max` effort was already rejected for the premium path because
- * `singlePass` ran 94.6s against a 90s `MAX_GENERATION_MS`, and a pro-tier model is unlikely to
- * be quicker. If this one overruns, a regenerate fails cleanly after three attempts rather than
- * breaking anything — but **run `pnpm smoke:notes` against the deployment's own key before
- * trusting it**, both for entitlement and for the clock. Check 1 of that script exists for
- * precisely this and costs nothing to run.
+ * **Its latency is still unmeasured, and the prediction on this line came true.** The warning here
+ * used to read: `max` effort was already rejected for the premium path because `singlePass` ran
+ * 94.6s against a 90s `MAX_GENERATION_MS`, a pro-tier model is unlikely to be quicker, and if this
+ * one overruns a regenerate fails cleanly rather than breaking anything. On **2026-09-17** it
+ * overran, on a real device: `ERROR: Request timed out.  attempts=1  job=running`. It did fail
+ * cleanly, exactly as written — and a clean failure is still a user who tapped "regenerate on a
+ * better model" and got nothing.
+ *
+ * What the fix was *not* is a cheaper model. `MAX_GENERATION_MS` is now one budget per path and the
+ * premium one is 200,000ms — the largest wait the rest of the chain will fund, chosen rather than
+ * measured; see `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. That is 2.1× the slowest call ever
+ * recorded on this pipeline (94.6s, at `max` effort) and 3.5× the slowest recorded below `max`
+ * (56.9s), against a 90,000ms that was 1.58× the latter and failed — but every one of those
+ * numbers is a measurement of a *different* model. **It is a wide margin, not a proof.** This
+ * model's latency is still
+ * unknown, and a budget chosen without it can only be made large, not made sufficient — so the
+ * warning on this line has not been discharged, only made much less likely to be collected on.
+ * `pnpm smoke:notes` against the deployment's own key remains the only way to know it, for
+ * entitlement and for the clock. Check 1 of that script covers entitlement and costs nothing to
+ * run; the timed checks cost money, which is why the budget was picked from the platform's limits
+ * instead of waiting on them.
  *
  * This constant names the premium *model* and nothing else. What the premium path is worth
  * spending in thinking is the `premium` row of `EFFORT_BY_PROFILE` on the seam, decided
@@ -75,23 +90,42 @@ export const PREMIUM_MODEL = 'gpt-5.5-pro'
  * "an upper bound for the number of tokens that can be generated for a response, **including**
  * visible output tokens and reasoning tokens" (`ResponseCreateParamsBase.max_output_tokens`), so
  * a budget sized to the JSON alone gets spent on reasoning and truncates the answer mid-object.
+ *
+ * Exported for the same reason as its Anthropic twin: the phrase "including reasoning tokens" is
+ * what makes this a *timing* constant too. It caps everything a call on this provider can emit, and
+ * this cap divided by the slowest emission rate ever measured here (85 t/s) is 376s of emission —
+ * more than the whole platform allows for an invocation, which is why `MAX_GENERATION_MS.premium`
+ * is **not** derived from it. The chain on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts` says what
+ * it is derived from and why that gap is the accepted trade. `tests/jobRoutes.test.ts` asserts the
+ * two providers' caps agree — a pipeline that reasoned about "the largest call it can make" from
+ * one provider's cap while the other quietly allowed more would be the same class of mismatch that
+ * timed out a regeneration on 2026-09-17 — and asserts that the gap above is still a gap.
  */
-const MAX_OUTPUT_TOKENS = 16_000
+export const MAX_OUTPUT_TOKENS = 32_000
 
 /**
- * How long one model call may take before the SDK gives up.
+ * How long one model call may take before the SDK gives up — one answer per path, indexed below
+ * by the generator's own profile.
  *
  * The SDK's own default is ten minutes (`ClientOptions.timeout`, `client.d.ts`), which is wrong
  * here by an order of magnitude. `MAX_GENERATION_MS` is the ceiling and is not a free parameter:
- * it is one term of a chain that starts at Vercel Pro's three-hundred-second function kill (sixty
- * on Hobby until 2026-09-16) and is written out in full on `REQUEST_TIMEOUT_MS` in
- * `notes/anthropic.ts`. It is taken here rather than restated, because the two providers must not
- * be able to drift apart on it — the job machine reserves one number (`MAX_STEP_MS`) before
- * starting a step, whichever provider is about to run.
+ * each of its entries is the last term of a chain that starts at Vercel Pro's three-hundred-second
+ * function kill (sixty on Hobby until 2026-09-16) and is written out in full on
+ * `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. It is taken here rather than restated, because the
+ * two providers must not be able to drift apart on it — the job machine reserves `MAX_STEP_MS` for
+ * the job's path before starting a step, whichever provider is about to run, and a provider that
+ * enforced a different number would either strand the row or give up early on a call the queue had
+ * already made room for.
  *
- * Note that the chain's measured term comes from Anthropic runs: this provider had never been
+ * Note that the chain's *measured* term comes from Anthropic runs: this provider had never been
  * timed at full chunk size when the ceiling moved. `pnpm smoke:notes` on 2026-09-16 was its first
- * full-size measurement; see `pro-retune-report.md`.
+ * full-size measurement; see `pro-retune-report.md`. The premium entry is not measured on either
+ * provider and is deliberately not derived from a latency at all — it is the largest wait
+ * `STRANDED_AFTER_MS` will admit, checked against every emission on record. See the chain.
+ *
+ * **This is the line that failed on 2026-09-17.** A regenerate pinned to `PREMIUM_MODEL` ran past
+ * the single 90,000ms budget both paths then shared and came back `Request timed out.` — this
+ * timeout, fired by this SDK, on this provider. It is now 200,000ms on that path.
  */
 const REQUEST_TIMEOUT_MS = MAX_GENERATION_MS
 
@@ -188,7 +222,11 @@ export class OpenAINoteGenerator implements NoteGenerator {
     this.model = options.model ?? DEFAULT_MODEL
     this.profile = options.profile ?? 'automatic'
     this.client = options.client ?? (new OpenAI({
-      timeout: REQUEST_TIMEOUT_MS,
+      // Indexed by the path, exactly as on the Anthropic side, and read after `this.profile` is
+      // assigned. This is the one line on this provider where the budget becomes a deadline, and
+      // the one that fired on 2026-09-17 with the automatic path's 90,000ms against a premium
+      // model.
+      timeout: REQUEST_TIMEOUT_MS[this.profile],
       maxRetries: MAX_RETRIES,
     }) as unknown as ResponseCreator)
   }

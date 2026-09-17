@@ -8,7 +8,7 @@ import { chunkTranscript, type Chunk } from '@/notes/chunking'
 import { PROMPT_VERSION, type NoteCaptureType } from '@/notes/prompts'
 import { validateNoteSections } from '@/notes/validate'
 import {
-  GenerationError, MAX_GENERATION_MS,
+  GenerationError, MAX_GENERATION_MS, GENERATION_PROFILES,
   type NoteGenerator, type GenerationProfile,
 } from '@/notes/generator'
 
@@ -35,7 +35,14 @@ export const MAX_ATTEMPTS = 3
  * `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`. A step reserve that approached this number would
  * let a worker that is merely slow be declared dead and its row reclaimed while it is still
  * working, producing two workers generating the same note. `tests/jobRoutes.test.ts` asserts the
- * margin.
+ * margin, now once per path.
+ *
+ * As of 2026-09-17 this is what caps the longest budget the pipeline has. The premium path's
+ * `MAX_STEP_MS` is 205,000ms, which is this number less one whole automatic step — the margin
+ * floor the chain comment derives — so a premium budget any larger would have to raise *this*
+ * constant first. Which is not free in the other direction: it is also how long a genuinely dead
+ * worker's row stays unclaimable, and lengthening it lengthens the worst case for every job behind
+ * the one that died.
  */
 export const STRANDED_AFTER_MS = 5 * 60_000
 
@@ -50,7 +57,24 @@ export const STRANDED_AFTER_MS = 5 * 60_000
 export const STEP_DB_OVERHEAD_MS = 5_000
 
 /**
- * The worst case for one whole step, model call included.
+ * Build a per-profile record by mapping over `GENERATION_PROFILES`, so a path added to the seam
+ * cannot be silently left out of one of the job machine's budgets.
+ *
+ * A literal `{ automatic: …, premium: … }` annotated `Record<GenerationProfile, number>` would
+ * also fail to compile on a new path, which is the right forcing function for a number somebody
+ * has to *decide* — `MAX_GENERATION_MS` is written that way for exactly that reason. It is the
+ * wrong shape for a number that is *derived*: there is nothing to decide about a new path's step
+ * reserve, and making someone retype the same addition is how the two entries drift apart.
+ */
+function byProfile(of: (profile: GenerationProfile) => number): Record<GenerationProfile, number> {
+  return Object.fromEntries(
+    GENERATION_PROFILES.map((profile) => [profile, of(profile)]),
+  ) as Record<GenerationProfile, number>
+}
+
+/**
+ * The worst case for one whole step, model call included — **per path**, because
+ * `MAX_GENERATION_MS` is per path.
  *
  * `drainNoteJobs` reserves this much before it starts a step, so a step that runs its full
  * length finishes inside the budget rather than being cut off by the platform halfway through —
@@ -59,16 +83,22 @@ export const STEP_DB_OVERHEAD_MS = 5_000
  * enough, because the budget is checked between steps and never during one.
  *
  * Because the drain reserves it *per step*, this number is also the drain's granularity: an
- * invocation fits `⌊DRAIN_BUDGET_MS / MAX_STEP_MS⌋` steps in the worst case, three at today's
- * numbers and six to eight at measured step cost. That is the second reason it is not simply
- * "whatever is left of the budget" — sized that way it would fit exactly one step per invocation,
- * which is what Hobby's 60s ceiling forced and what Pro's 300s exists to stop forcing.
+ * invocation fits `⌊DRAIN_BUDGET_MS / MAX_STEP_MS[p]⌋` steps of path `p` in the worst case —
+ * three for `automatic` (six to eight at measured step cost) and one for `premium`. That is the
+ * second reason it is not simply "whatever is left of the budget" — sized that way it would fit
+ * exactly one step per invocation on every path, which is what Hobby's 60s ceiling forced and what
+ * Pro's 300s exists to stop forcing.
+ *
+ * **A drain cannot know which of these applies until it has claimed a row**, and by then it has
+ * already committed. That is the whole difficulty two budgets create, and the loop below resolves
+ * it by making the claim itself refuse rows it cannot afford rather than reserving one number for
+ * everything. See `claimNextJob` and `drainNoteJobs`.
  *
  * Derived, not chosen: see the arithmetic on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`, which
- * runs from the function ceiling to `DRAIN_BUDGET_MS`, and separately from the slowest measured
- * model call up through `MAX_GENERATION_MS` to this. The numbers only make sense together.
+ * runs from the function ceiling to `DRAIN_BUDGET_MS`, and separately up through each entry of
+ * `MAX_GENERATION_MS` to this. The numbers only make sense together.
  */
-export const MAX_STEP_MS = MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS
+export const MAX_STEP_MS = byProfile((profile) => MAX_GENERATION_MS[profile] + STEP_DB_OVERHEAD_MS)
 
 /**
  * How long one request may spend working the queue, measured from the top of the handler.
@@ -76,20 +106,25 @@ export const MAX_STEP_MS = MAX_GENERATION_MS + STEP_DB_OVERHEAD_MS
  * A caller that has already spent part of the request on something else subtracts what it has
  * spent, so the deadline is always `startedAt + DRAIN_BUDGET_MS` no matter where in the handler
  * the drain begins. The gap between this and `MAX_STEP_MS` is therefore not slack — it is a
- * budget in its own right:
+ * budget in its own right, and since 2026-09-17 there are two of them:
  *
- *   DRAIN_BUDGET_MS − MAX_STEP_MS = 195_000ms
+ *   DRAIN_BUDGET_MS − MAX_STEP_MS.automatic = 195_000ms
+ *   DRAIN_BUDGET_MS − MAX_STEP_MS.premium   =  85_000ms
  *
- * is exactly how long a caller may take before the drain can no longer fit a step and claims
- * nothing at all. `/api/jobs/run` spends only an auth query and is never near it. The `after()`
- * drain on `/api/captures` spends a whole sync first — for a 90-minute lecture, a transaction
- * carrying a multi-hundred-KB transcript against a pool that may have to cold-connect. On Vercel
- * Hobby this gap was ten seconds and that sync could genuinely exceed it, which made the eager
- * drain a fast path rather than the mechanism. At 195 seconds it is no longer a plausible limit;
- * the eager drain now runs, and runs several steps. When it still cannot, claiming nothing is the
- * *correct* answer rather than a missed opportunity — the alternative is starting a step the
- * platform will kill halfway through, which strands the row — and the next `/api/jobs/run` picks
- * the job up. See the note on `after()` in `app/api/captures/route.ts`.
+ * is exactly how long a caller may take before the drain can no longer fit a step *of that kind*
+ * and stops claiming that kind of row. 195_000 is the one that describes a caller's real deadline,
+ * because a drain that can no longer afford a premium step can still work the automatic queue and
+ * usually will; 85_000 only decides whether one particular row is claimable this time round.
+ *
+ * `/api/jobs/run` spends only an auth query and is never near either. The `after()` drain on
+ * `/api/captures` spends a whole sync first — for a 90-minute lecture, a transaction carrying a
+ * multi-hundred-KB transcript against a pool that may have to cold-connect. On Vercel Hobby this
+ * gap was ten seconds and that sync could genuinely exceed it, which made the eager drain a fast
+ * path rather than the mechanism. At 195 seconds it is no longer a plausible limit; the eager
+ * drain now runs, and runs several steps. When it still cannot, claiming nothing is the *correct*
+ * answer rather than a missed opportunity — the alternative is starting a step the platform will
+ * kill halfway through, which strands the row — and the next `/api/jobs/run` picks the job up. See
+ * the note on `after()` in `app/api/captures/route.ts`.
  *
  * Derived from the function ceiling: 300_000 (Vercel Pro's kill; 60_000 on Hobby until
  * 2026-09-16) less 5_000 of cold start and 5_000 of response-flush margin. The full chain is on
@@ -112,13 +147,23 @@ const MAX_CONSECUTIVE_MISSES = 3
  * `pending` immediately. So the honest answer is "soon, ask again" rather than a derived number,
  * and the cost of asking is an auth query and this count — no model call, no money.
  *
- * Sized at about `MAX_STEP_MS / 8`, which is the ratio it has always had (5,000 against a 40,000ms
- * step under Vercel Hobby): short enough to pick the job up promptly when the holder finishes
- * early, long enough that waiting out a full-length step costs single-digit requests. Holding the
- * *number* at 5,000 while `MAX_STEP_MS` went to 95,000 on 2026-09-16 would have quietly turned
- * that into nineteen, and the phone spends an iteration of `NoteQueueBounds.maxIterations` on
- * each one — so this constant is part of the chain even though it never touches the function
+ * Sized at about `MAX_STEP_MS.automatic / 8`, which is the ratio it has always had (5,000 against
+ * a 40,000ms step under Vercel Hobby): short enough to pick the job up promptly when the holder
+ * finishes early, long enough that waiting out a full-length step costs single-digit requests.
+ * Holding the *number* at 5,000 while the step went to 95,000 on 2026-09-16 would have quietly
+ * turned that into nineteen, and the phone spends an iteration of `NoteQueueBounds.maxIterations`
+ * on each one — so this constant is part of the chain even though it never touches the function
  * ceiling directly.
+ *
+ * **Keyed to the automatic step, not the premium one**, now that the two differ. `queueOutlook`
+ * cannot see which path the held row is on — it counts rows, and adding a per-row answer here
+ * would tell the phone how long to wait for work it has no other business knowing about. The
+ * automatic step is the right one to key to because it is the step a caller is overwhelmingly
+ * likely to be waiting out: every recording produces one, a regenerate happens when somebody taps.
+ * Waiting out a full-length *premium* step at this interval costs ⌈205,000 / 12,000⌉ = 18 polls,
+ * which the phone's 24 iterations cover — asserted in `NotesAPITests`, because that margin is the
+ * one thing the two-budget split spends on the client. At measured premium step cost (19.2s–42.9s
+ * on `claude-opus-5`, 2026-09-16) it is two to four.
  */
 export const HELD_JOB_POLL_MS = 12_000
 
@@ -308,7 +353,7 @@ export async function enqueueNoteJob(
 }
 
 /**
- * Take ownership of one job, or return null if there is nothing to do.
+ * Take ownership of one job the caller has room to finish, or return null if there is none.
  *
  * This is a plain select followed by a guarded update rather than `FOR UPDATE SKIP LOCKED` —
  * not because PGlite cannot run that (it is a real Postgres and honours the lock hint fine),
@@ -317,19 +362,44 @@ export async function enqueueNoteJob(
  * used because it is the same optimistic-fencing idiom the rest of this module uses (see
  * `fencedUpdate`): a losing claim's update simply matches no row, exactly like a losing write
  * later in the job's life does.
+ *
+ * **`affordable` is what makes two step budgets safe**, and it is a parameter rather than
+ * something the caller filters afterwards because there is no afterwards: by the time a row has
+ * been claimed it is `running`, and a caller that then discovered it could not afford the step
+ * would have to either run it anyway past its deadline or put the row back — and putting it back
+ * means a write, a version bump, and a job that looks like it failed at something.
+ *
+ * Since `MAX_STEP_MS` became one number per path, "is there room for a step?" has no answer until
+ * the row's `profile` is known, and the row's profile is known only *from* the claim. Pushing the
+ * question into the claim's own `WHERE` is what breaks that circle: the caller says which paths it
+ * can still afford, and a row outside that set is not a candidate at all. The ordering is
+ * unchanged within the set, so a queue holding both kinds is still worked oldest-first among the
+ * rows this caller can actually finish.
+ *
+ * Defaults to every path, for a caller with no deadline — the tests, and anything that claims
+ * outside a drain. Passing an empty set is answered null rather than by an empty `IN ()`, which is
+ * not valid SQL and which drizzle would otherwise have to be trusted to special-case.
  */
-export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
+export async function claimNextJob(
+  db: Database,
+  affordable: readonly GenerationProfile[] = GENERATION_PROFILES,
+): Promise<NoteJobRow | null> {
+  if (affordable.length === 0) return null
+
   const now = new Date()
 
   const [candidate] = await db.select().from(noteJobs)
-    .where(or(
-      and(eq(noteJobs.status, 'pending'), lte(noteJobs.nextAttemptAt, now)),
-      and(
-        eq(noteJobs.status, 'running'),
-        // `updatedAt` is the liveness signal — "when did a worker last touch this?" — which is
-        // all it is used for now that `version` is the ownership fence. An inexact comparison is
-        // fine here: this is a `lt` against a five-minute-old moment, not an equality test.
-        lt(noteJobs.updatedAt, new Date(now.getTime() - STRANDED_AFTER_MS)),
+    .where(and(
+      inArray(noteJobs.profile, [...affordable]),
+      or(
+        and(eq(noteJobs.status, 'pending'), lte(noteJobs.nextAttemptAt, now)),
+        and(
+          eq(noteJobs.status, 'running'),
+          // `updatedAt` is the liveness signal — "when did a worker last touch this?" — which is
+          // all it is used for now that `version` is the ownership fence. An inexact comparison is
+          // fine here: this is a `lt` against a five-minute-old moment, not an equality test.
+          lt(noteJobs.updatedAt, new Date(now.getTime() - STRANDED_AFTER_MS)),
+        ),
       ),
     ))
     .orderBy(asc(noteJobs.createdAt))
@@ -354,9 +424,12 @@ export async function claimNextJob(db: Database): Promise<NoteJobRow | null> {
  *
  * Every write to `noteJobs` below goes through `fencedUpdate`, gated on the `job.version`
  * this call started with. This function enforces no clock of its own: a step's ceiling is
- * `MAX_GENERATION_MS`, which the generator imposes on its own call and which `drainNoteJobs`
- * reserves before it starts a step at all, so a step cannot outlive either the function or
- * `claimNextJob`'s stranded-job window. The fence does not depend on any of that holding — a
+ * `MAX_GENERATION_MS[job.profile]`, which the generator imposes on its own call — it was built
+ * for that path, by `generatorFor` — and which `drainNoteJobs` reserved before it claimed this
+ * row at all, so a step cannot outlive either the function or `claimNextJob`'s stranded-job
+ * window. Both halves are keyed to the same profile, which is the property that makes the two
+ * budgets safe: a generator built for one path can never be handed a step reserved for the other.
+ * The fence does not depend on any of that holding — a
  * worker that stalls past that window and gets reclaimed would otherwise overwrite
  * whatever the reclaiming worker did in the meantime with stale data when it finally returns;
  * with the fence, that late write simply matches no row.
@@ -537,7 +610,34 @@ async function recordStepFailure(
  * `options.stepMs` is an option rather than a constant because the worst case belongs to the
  * generator, not to the queue: a test double that makes no network call finishes a step in
  * microseconds and has no reason to reserve half a minute for one. Production callers omit it
- * and get the real ceiling.
+ * and get the real ceiling. A number given here applies to every path — a fake generator is as
+ * fast on one as on the other.
+ *
+ * **How the reservation survives two step budgets.** `MAX_STEP_MS` is per path, and a drain does
+ * not learn a job's path until it has claimed the job, at which point the row is already `running`
+ * and the decision is already made. Three ways out, and only one of them is honest about both
+ * paths:
+ *
+ *   - *Reserve the largest for everything.* Simple, and it costs the automatic path its whole
+ *     reason for being on Vercel Pro: at a 205,000ms reserve an invocation fits one step instead of
+ *     three, so a 90-minute lecture goes back to needing a nudge per model call. Paying that on
+ *     every recording to accommodate a path that runs when somebody taps is the wrong way round.
+ *   - *Peek at the head of the queue, then reserve, then claim.* Racy in a way that is invisible
+ *     until it matters: between the peek and the claim another worker can take that row, and this
+ *     one then claims a *different* row under a reserve chosen for the row it did not get. The
+ *     failure is a premium step started with an automatic step's worth of time — precisely the
+ *     stranding the reserve exists to prevent, now with a read that looked like a safeguard.
+ *   - *Let the claim refuse what the caller cannot afford*, which is what this does. The loop
+ *     computes which paths still fit in the time left and passes them to `claimNextJob`, whose
+ *     `WHERE` excludes the rest. There is no window: the set is part of the same statement that
+ *     takes ownership.
+ *
+ * What that costs is strict queue order *across* paths, and it is worth being explicit about it: a
+ * drain with 150,000ms left skips a premium job at the head and works an automatic one behind it,
+ * rather than idling for 150 seconds and claiming nothing. The premium job is not starved — every
+ * `/api/jobs/run` begins with the whole `DRAIN_BUDGET_MS`, so the very next invocation can afford
+ * it and, being oldest, takes it first. Starvation would need every invocation to arrive late,
+ * which only the eager `after()` drain can do and only behind an unusually slow sync.
  */
 export async function drainNoteJobs(
   db: Database,
@@ -546,21 +646,37 @@ export async function drainNoteJobs(
 ): Promise<{ steps: number; done: number; failed: number } & QueueOutlook> {
   const deadline = Date.now() + (options.budgetMs ?? DRAIN_BUDGET_MS)
   const maxSteps = options.maxSteps ?? 200
-  const stepMs = options.stepMs ?? MAX_STEP_MS
+  const stepMs = options.stepMs === undefined
+    ? MAX_STEP_MS
+    : byProfile(() => options.stepMs as number)
 
   let steps = 0
   let done = 0
   let failed = 0
   let consecutiveMisses = 0
 
-  while (steps < maxSteps && Date.now() + stepMs <= deadline) {
-    const job = await claimNextJob(db)
+  while (steps < maxSteps) {
+    // Recomputed every pass rather than hoisted, because the answer changes as the drain spends
+    // its budget: an invocation that could afford anything on its first step routinely affords
+    // only automatic work by its third. An empty set is the loop's real stopping condition — it
+    // says there is no longer room to finish a step of *any* kind, which is the generalisation of
+    // the old `Date.now() + stepMs <= deadline`.
+    const remaining = deadline - Date.now()
+    const affordable = GENERATION_PROFILES.filter((profile) => stepMs[profile] <= remaining)
+    if (affordable.length === 0) break
+
+    const job = await claimNextJob(db, affordable)
     if (!job) {
-      // `claimNextJob` returning null conflates two different things: the queue is genuinely
-      // empty, or its one candidate was claimed by another worker between its select and its
-      // update. Treating every null as "queue empty" would let a lost race here silently strand
-      // other pending jobs behind it for the rest of this drain. Retrying is bounded rather
-      // than unconditional so a queue that really is empty does not spin re-checking itself.
+      // `claimNextJob` returning null conflates three different things: the queue is genuinely
+      // empty, its one candidate was claimed by another worker between its select and its update,
+      // or everything left is on a path this drain can no longer afford. Treating every null as
+      // "queue empty" would let a lost race here silently strand other pending jobs behind it for
+      // the rest of this drain. Retrying is bounded rather than unconditional so a queue that
+      // really is empty does not spin re-checking itself — and the third case, which cannot
+      // resolve itself inside this invocation, costs at most `MAX_CONSECUTIVE_MISSES` selects
+      // before the loop gives up. Not worth a fourth branch: the third case is rare, the selects
+      // are indexed and free next to a model call, and a bounded re-check is the *right* answer
+      // anyway, since another worker can enqueue something affordable in the meantime.
       consecutiveMisses += 1
       if (consecutiveMisses >= MAX_CONSECUTIVE_MISSES) break
       continue

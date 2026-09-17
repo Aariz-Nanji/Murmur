@@ -97,7 +97,7 @@ import {
 import { AnthropicNoteGenerator, type MessageCreator } from '@/notes/anthropic'
 import { missingGeneratorConfig, premiumModel } from '@/notes/factory'
 import {
-  MAX_GENERATION_MS, EFFORT_BY_PROFILE,
+  MAX_GENERATION_MS, EFFORT_BY_PROFILE, GENERATION_PROFILES,
   type NoteGenerator, type GenerationCall, type GenerationProfile,
 } from '@/notes/generator'
 import { CHUNK_MAX_CHARS, type Chunk } from '@/notes/chunking'
@@ -149,25 +149,38 @@ const PHONE_MAX_ITERATIONS = 24
 const PHONE_MAX_DURATION_MS = 420_000
 
 /**
- * How many whole steps one `/api/jobs/run` invocation is guaranteed to fit.
+ * How many whole steps one `/api/jobs/run` invocation is guaranteed to fit, on a given path.
  *
  * Derived rather than stated, because it stopped being 1 the day the deployment moved to Vercel
  * Pro and the projection below would otherwise still be counting one invocation per model call.
- * `drainNoteJobs` starts a step only while `MAX_STEP_MS` still fits before its deadline, so this
- * is the floor; at measured step cost an invocation fits roughly twice this many.
+ * `drainNoteJobs` starts a step only while that path's `MAX_STEP_MS` still fits before its
+ * deadline, so this is the floor; at measured step cost an invocation fits roughly twice this many.
+ *
+ * Per path since 2026-09-17: the premium budget is 200,000ms and its step reserve 205,000ms, so a
+ * premium job is guaranteed one step per invocation where an automatic one gets three. Printing
+ * the automatic figure next to a premium measurement would overstate what a regeneration costs in
+ * round trips by a factor of three.
  */
-const STEPS_PER_INVOCATION = Math.max(1, Math.floor(DRAIN_BUDGET_MS / MAX_STEP_MS))
+function stepsPerInvocation(profile: GenerationProfile): number {
+  return Math.max(1, Math.floor(DRAIN_BUDGET_MS / MAX_STEP_MS[profile]))
+}
 
 /**
- * The measurement client's timeout, deliberately well above `MAX_GENERATION_MS`.
+ * The measurement client's timeout, deliberately well above the path's `MAX_GENERATION_MS`.
  *
- * Production uses `MAX_GENERATION_MS` as the per-request timeout, which means a call that would
- * have taken 50s is aborted at 35 and reports nothing except that it was too slow. To answer
+ * Production uses `MAX_GENERATION_MS[profile]` as the per-request timeout, which means a call that
+ * would have taken 50s is aborted at 35 and reports nothing except that it was too slow. To answer
  * "how long does this actually take" the overshoot has to be observable, so the probe client is
- * given room to finish and the comparison against `MAX_GENERATION_MS` is made afterwards, in
- * software. The verdict is identical; the diagnostic is far better.
+ * given room to finish and the comparison against the budget is made afterwards, in software. The
+ * verdict is identical; the diagnostic is far better.
+ *
+ * Three times the budget *of the path being probed*, not of the largest path. A premium probe at
+ * 600,000ms would sit on a hung socket for ten minutes; an automatic probe held to the premium
+ * budget's multiple would do the same for no reason at all.
  */
-const PROBE_TIMEOUT_MS = MAX_GENERATION_MS * 3
+function probeTimeoutMs(profile: GenerationProfile): number {
+  return MAX_GENERATION_MS[profile] * 3
+}
 
 /**
  * How much of `MAX_GENERATION_MS` a call has to leave unspent before this script calls it a fit.
@@ -436,7 +449,7 @@ function num(value: unknown): number {
  * only by the sweep, whose whole purpose is to vary it.
  */
 function openaiProbe(model: string, profile: GenerationProfile, effort: string | null): Probe {
-  const client = new OpenAI({ timeout: PROBE_TIMEOUT_MS, maxRetries: 0 })
+  const client = new OpenAI({ timeout: probeTimeoutMs(profile), maxRetries: 0 })
   const usage = emptyUsage()
 
   const creator: ResponseCreator = {
@@ -465,7 +478,7 @@ function openaiProbe(model: string, profile: GenerationProfile, effort: string |
 function anthropicProbe(
   model: string, profile: GenerationProfile, effort: string | null,
 ): Probe {
-  const client = new Anthropic({ timeout: PROBE_TIMEOUT_MS, maxRetries: 0 })
+  const client = new Anthropic({ timeout: probeTimeoutMs(profile), maxRetries: 0 })
   const usage = emptyUsage()
 
   const creator: MessageCreator = {
@@ -1155,7 +1168,10 @@ async function checkEffortSweep(path: Path): Promise<void> {
  * The timeout verdict.
  *
  * `MAX_GENERATION_MS` is imported from `notes/generator.ts` rather than written here, so this
- * comparison cannot drift from the number the pipeline actually enforces.
+ * comparison cannot drift from the number the pipeline actually enforces — and it is indexed by
+ * the path being probed, because since 2026-09-17 the pipeline enforces two. A premium call judged
+ * against the automatic budget is the mistake this script exists to catch, not to make: that is
+ * precisely the mismatch that timed out a live regeneration.
  *
  * "Fits" means `MIN_HEADROOM` clear of the budget, not merely under it — see that constant. A
  * level that is not the one this call runs at on this path is reported rather than failed: it is
@@ -1165,11 +1181,12 @@ function reportTimeout(
   path: Path, call: GenerationCall, effort: string, elapsed: number,
 ): void {
   const configured = EFFORT_BY_PROFILE[path.profile][call]
-  const label = `${call} fits MAX_GENERATION_MS at effort=${effort} (${path.profile})`
-  const headroom = (MAX_GENERATION_MS - elapsed) / MAX_GENERATION_MS
+  const budgetMs = MAX_GENERATION_MS[path.profile]
+  const label = `${call} fits MAX_GENERATION_MS.${path.profile} at effort=${effort}`
+  const headroom = (budgetMs - elapsed) / budgetMs
   const percent = Math.round(headroom * 100)
-  const budget = `${seconds(elapsed)} against MAX_GENERATION_MS of `
-    + `${seconds(MAX_GENERATION_MS)} (${percent}% headroom)`
+  const budget = `${seconds(elapsed)} against MAX_GENERATION_MS.${path.profile} of `
+    + `${seconds(budgetMs)} (${percent}% headroom)`
 
   if (headroom >= MIN_HEADROOM) {
     say(`  OK    ${label} — ${budget}`)
@@ -1186,11 +1203,13 @@ function reportTimeout(
     label,
     `${budget}, under the ${Math.round(MIN_HEADROOM * 100)}% floor. `
     + 'The fix is a lower effort for this call and path in EFFORT_BY_PROFILE '
-    + '(src/notes/generator.ts) — NOT a larger MAX_GENERATION_MS on its own. That number is '
-    + 'bounded three ways: by Vercel Pro\'s 300s function kill (past it the platform kills the '
-    + 'function mid-step, turning a clean retryable timeout into a job stranded in `running` for '
-    + 'five minutes), by claimNextJob\'s 300s stranded-job window, and by how many steps one '
-    + 'drain has to fit. A smaller CHUNK_MAX_CHARS is also a lever, but only for summariseChunk '
+    + `(src/notes/generator.ts) — NOT a larger MAX_GENERATION_MS.${path.profile} on its own. That `
+    + 'number is bounded three ways: by Vercel Pro\'s 300s function kill (past it the platform '
+    + 'kills the function mid-step, turning a clean retryable timeout into a job stranded in '
+    + '`running` for five minutes), by claimNextJob\'s 300s stranded-job window less one whole '
+    + 'automatic step — which is what caps the premium budget at 200s today — and by how many '
+    + 'steps one drain has to fit. A smaller CHUNK_MAX_CHARS is also a lever, but only for '
+    + 'summariseChunk '
     + 'and singlePass: synthesise reads chunk *summaries*, so shrinking the chunk gives it more '
     + 'of them to fold and measurably makes it slower.',
   )
@@ -1243,7 +1262,8 @@ function reportLecture(path: Path, effort: string, usage: Usage, elapsed: number
   // `STEPS_PER_INVOCATION` of them in the worst case — it fitted exactly one under Vercel Hobby,
   // which is why this used to read "one step each".
   const steps = calls + 1
-  const workingIterations = Math.ceil(steps / STEPS_PER_INVOCATION)
+  const perInvocation = stepsPerInvocation(path.profile)
+  const workingIterations = Math.ceil(steps / perInvocation)
   const wallMs = elapsed * calls
 
   // The other shape the same lecture can take, and the one that now costs more iterations: the
@@ -1259,8 +1279,9 @@ function reportLecture(path: Path, effort: string, usage: Usage, elapsed: number
 
   say(
     `        those ${calls} calls are ${steps} job steps and ~${workingIterations} `
-    + `/api/jobs/run invocations (a drain fits ${STEPS_PER_INVOCATION} whole steps at worst, `
-    + `${seconds(MAX_STEP_MS)} reserved each out of ${seconds(DRAIN_BUDGET_MS)}), or up to `
+    + `/api/jobs/run invocations (a drain fits ${perInvocation} whole ${path.profile} steps at `
+    + `worst, ${seconds(MAX_STEP_MS[path.profile])} reserved each out of `
+    + `${seconds(DRAIN_BUDGET_MS)}), or up to `
     + `${pollingIterations} cheap ones if the post-sync drain holds the row and the phone only `
     + `polls at ${seconds(HELD_JOB_POLL_MS)}. Against the phone's maxIterations of `
     + `${PHONE_MAX_ITERATIONS} and maxDuration of ${seconds(PHONE_MAX_DURATION_MS)} per nudge `
@@ -1295,8 +1316,16 @@ async function main(): Promise<void> {
     say(`  ${name.padEnd(20)} ${process.env[name] ? 'present' : 'absent'}`)
   }
   say()
-  say(`MAX_GENERATION_MS ${MAX_GENERATION_MS}ms   CHUNK_MAX_CHARS ${CHUNK_MAX_CHARS}   `
-    + `probe timeout ${PROBE_TIMEOUT_MS}ms`)
+  // One line per path, because these stopped being one number on 2026-09-17 and a header that
+  // printed only the automatic budget would have a premium measurement judged against a figure
+  // three lines further down that nobody had seen.
+  say(`CHUNK_MAX_CHARS ${CHUNK_MAX_CHARS}`)
+  for (const profile of GENERATION_PROFILES) {
+    say(`  ${profile.padEnd(10)} MAX_GENERATION_MS ${MAX_GENERATION_MS[profile]}ms   `
+      + `MAX_STEP_MS ${MAX_STEP_MS[profile]}ms   `
+      + `${stepsPerInvocation(profile)} step(s)/invocation   `
+      + `probe timeout ${probeTimeoutMs(profile)}ms`)
+  }
   if (PRICE_PROBLEM) say(`note: ${PRICE_PROBLEM}`)
   say()
 

@@ -249,6 +249,46 @@ describe('OpenAINoteGenerator', () => {
     }
   })
 
+  it("hands the SDK its own path's generation budget as the request timeout", async () => {
+    // **This is the provider and this is the line that failed on 2026-09-17.** A regenerate pinned
+    // to `PREMIUM_MODEL` was given the automatic path's 90,000ms because `MAX_GENERATION_MS` was
+    // one number for both paths, and came back `Request timed out.` — this SDK's own timeout,
+    // fired from this constructor.
+    //
+    // Asserted against the real SDK constructor rather than a field on the generator, because a
+    // field is not a deadline: nothing but `new OpenAI({ timeout })` makes the SDK give up. The
+    // module is mocked so the argument is observable, which also means no key is read — this
+    // passes with the environment stripped. Mirrors the twin in `anthropicGenerator.test.ts`;
+    // both providers must answer this identically or a regeneration's clock depends on which
+    // vendor `MURMUR_NOTES_MODEL_PREMIUM` happens to name.
+    const constructed: Record<string, unknown>[] = []
+    vi.resetModules()
+    vi.doMock('openai', () => ({
+      default: class {
+        constructor(options: Record<string, unknown>) { constructed.push(options) }
+      },
+    }))
+    try {
+      const { OpenAINoteGenerator: Real } = await import('@/notes/openai')
+      const { MAX_GENERATION_MS } = await import('@/notes/generator')
+
+      // No injected client, which is the whole point: this is the production path.
+      expect(new Real().profile).toBe('automatic')
+      expect(new Real({ profile: 'premium' }).profile).toBe('premium')
+
+      expect(constructed.map((options) => options.timeout)).toEqual([
+        MAX_GENERATION_MS.automatic,
+        MAX_GENERATION_MS.premium,
+      ])
+      // And the two are not the same number, or the assertion above is satisfied by a provider
+      // that ignores the path entirely.
+      expect(MAX_GENERATION_MS.premium).toBeGreaterThan(MAX_GENERATION_MS.automatic)
+    } finally {
+      vi.doUnmock('openai')
+      vi.resetModules()
+    }
+  })
+
   it('never sends parameters that would fight the job machine or the schema', async () => {
     const { client, bodies } = stubClient(textReply({ summary: 'Cells.' }))
     await new OpenAINoteGenerator({ client }).singlePass('lecture', chunk, [])

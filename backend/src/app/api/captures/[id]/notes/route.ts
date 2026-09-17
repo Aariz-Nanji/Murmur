@@ -20,12 +20,16 @@ const UUID_PATTERN =
  * deliberately the cheaper model, so "these notes are not good enough" is exactly the moment worth
  * spending more on — and because notes are versioned, both results survive for comparison.
  *
- * The path is what decides how hard the model is asked to think, via `EFFORT_BY_PROFILE`
- * (`notes/generator.ts`). As of 2026-09-16 that table gives the premium path the same levels as
- * the automatic one, so today this pin changes the model and nothing else — `max` was measured
- * over `MAX_GENERATION_MS` and did not ship. Setting it here regardless is not premature: it
- * records which path the job is on, which is the fact the worker needs and the fact nothing else
- * on the row carries.
+ * The path decides two things, and only one of them is settled. **How hard the model is asked to
+ * think** comes from `EFFORT_BY_PROFILE` (`notes/generator.ts`), and as of 2026-09-16 that table
+ * gives the premium path the same levels as the automatic one, because `max` measured over the
+ * budget and did not ship. **How long the model is allowed to take** comes from
+ * `MAX_GENERATION_MS`, which became one number per path on 2026-09-17: 200,000ms here against
+ * 90,000ms for the automatic pass. That one is the reason this pin is load-bearing today rather
+ * than merely recorded — a job written without it gets the automatic path's clock, which is what
+ * timed out a live regeneration on `gpt-5.5-pro`. The worker reads the column, builds the
+ * generator for that path, and the drain reserves that path's step before it claims the row; see
+ * the chain on `REQUEST_TIMEOUT_MS` in `notes/anthropic.ts`.
  */
 export async function POST(
   request: Request,

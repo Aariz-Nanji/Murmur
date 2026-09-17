@@ -20,9 +20,30 @@ enum ServerTiming {
     /// spend working the queue.
     static let drainBudget: TimeInterval = 290
 
-    /// `MAX_STEP_MS` (`backend/src/notes/job.ts`) — the longest one job step can take, and what a
-    /// drain reserves per step.
-    static let maxStep: TimeInterval = 95
+    /// `MAX_STEP_MS.automatic` (`backend/src/notes/job.ts`) — the longest one job step of the
+    /// automatic pass can take, and what a drain reserves before claiming one.
+    ///
+    /// Named for its path because on 2026-09-17 the server's step reserve became one number per
+    /// `GenerationProfile`: the automatic pass every recording gets, and the premium pass a person
+    /// asks for by tapping regenerate. This is the one to reach for by default — it is the step a
+    /// caller is overwhelmingly likely to be waiting behind, and it is the one the server's own
+    /// `HELD_JOB_POLL_MS` and sync budget are keyed to.
+    static let maxStepAutomatic: TimeInterval = 95
+
+    /// `MAX_STEP_MS.premium` (`backend/src/notes/job.ts`) — the longest one job step of a
+    /// user-requested regeneration can take.
+    ///
+    /// 205 s: a 200 s model call (`MAX_GENERATION_MS.premium`) plus 5 s of database round trips.
+    /// The budget behind it is not a latency measurement — the premium model has never been timed
+    /// — but a structural bound: 16,000 output tokens, the cap both providers are given for one
+    /// call, at the slowest emission rate the pipeline has ever measured. It exists because a live
+    /// regenerate timed out against the automatic pass's 90 s on 2026-09-17.
+    ///
+    /// Nothing on the client had to change for it, and that is a finding rather than an
+    /// assumption — every client bound is asserted against the server constant it is sized on, and
+    /// the only one this number touches is `maxIterations`. See
+    /// `testTheDefaultIterationsOutlastAHeldPremiumStep`.
+    static let maxStepPremium: TimeInterval = 205
 
     /// `HELD_JOB_POLL_MS` (`backend/src/notes/job.ts`) — what the server says to wait when
     /// another worker holds the only remaining row.
@@ -35,10 +56,17 @@ enum ServerTiming {
     /// new work, and a response can still arrive between the two.
     static let functionCeiling: TimeInterval = 300
 
-    /// `DRAIN_BUDGET_MS − MAX_STEP_MS` — the backend's own written budget for how long a
+    /// `DRAIN_BUDGET_MS − MAX_STEP_MS.automatic` — the backend's own written budget for how long a
     /// `POST /api/captures` sync may take before its eager `after()` drain can no longer fit a
     /// step. See the comment on `DRAIN_BUDGET_MS`.
-    static var syncBudget: TimeInterval { drainBudget - maxStep }
+    ///
+    /// Against the *automatic* step, which is what the backend's own comment on that callback now
+    /// says too. A sync follows a transcript write, so the job its eager drain is most likely to
+    /// find is the automatic one it has just queued; a sync slower than the premium step's own gap
+    /// (85 s) loses only the ability to claim a *premium* row, which the next `/api/jobs/run`
+    /// takes with the whole budget in hand. Keying this to the premium step would shorten the
+    /// client's `capturePayload` deadline to protect against something that is not a deadline.
+    static var syncBudget: TimeInterval { drainBudget - maxStepAutomatic }
 }
 
 /// Intercepts requests and answers from a queued script, so a *loop* of calls can be tested
@@ -869,14 +897,43 @@ final class NotesAPITests: XCTestCase {
     // whole chain was re-derived. Raising one of these bounds without the others fails here.
 
     private static let serverDrainBudget = ServerTiming.drainBudget
-    private static let serverMaxStep = ServerTiming.maxStep
+    private static let serverMaxStep = ServerTiming.maxStepAutomatic
+    private static let serverMaxStepPremium = ServerTiming.maxStepPremium
     private static let serverHeldJobPoll = ServerTiming.heldJobPoll
 
     func testTheDefaultLegacyDelayOutlastsAWholeServerSideStep() async throws {
         // A worker holds a claimed row for up to MAX_STEP_MS, during which every caller is told
         // {0,0,0} within milliseconds. A confirmation shorter than that confirms nothing — it
         // asks the same contended question twice and believes the second answer.
+        //
+        // Against the automatic step, and deliberately not the premium one, because this delay is
+        // only ever used against a server too old to report `outstanding` — and any such server
+        // predates the two-budget split and has exactly one 95 s step for every job. Sizing this
+        // to 205 s would make every legacy confirmation three and a half minutes to guard against
+        // a step that server cannot run.
         XCTAssertGreaterThan(NoteQueueBounds.default.legacyConfirmDelay, Self.serverMaxStep)
+    }
+
+    func testTheDefaultIterationsOutlastAHeldPremiumStep() async throws {
+        // The one client bound the server's two-budget split actually touches, asserted rather
+        // than assumed — the whole point of this section is that "the client did not have to
+        // change" is a claim somebody has to check.
+        //
+        // When another worker holds the only remaining row, the server answers `retryInMs =
+        // HELD_JOB_POLL_MS` and the phone spends one iteration on each such poll. That interval is
+        // keyed server-side to the *automatic* step, because `queueOutlook` counts rows and cannot
+        // see which path a held one is on. So waiting out a full-length premium step costs
+        // ⌈205 / 12⌉ = 18 iterations, where an automatic step costs ⌈95 / 12⌉ = 8.
+        //
+        // 24 covers it. If the premium budget ever rises far enough that it does not, the fix is
+        // here or in HELD_JOB_POLL_MS, and this line is what says so — rather than a phone that
+        // quietly stops nudging halfway through somebody's regeneration.
+        let polls = Int((Self.serverMaxStepPremium / Self.serverHeldJobPoll).rounded(.up))
+        XCTAssertGreaterThanOrEqual(NoteQueueBounds.default.maxIterations, polls)
+
+        // And the wall clock has to cover the same wait, or the loop ends on time rather than on
+        // iterations and the count above never gets spent.
+        XCTAssertGreaterThan(NoteQueueBounds.default.maxDuration, Self.serverMaxStepPremium)
     }
 
     func testTheDefaultTimeBoundOutlastsOneWholeServerSideDrain() async throws {

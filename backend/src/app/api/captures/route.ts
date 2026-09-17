@@ -42,12 +42,21 @@ export async function POST(request: Request): Promise<Response> {
   // drain's budget.
   //
   // The budget left over has to cover a whole step or the drain claims nothing —
-  // `DRAIN_BUDGET_MS − MAX_STEP_MS`, 195 seconds at today's numbers. On Hobby that gap was ten
-  // seconds, which a 90-minute lecture's transcript insert against a cold pool could plausibly
-  // spend on its own, so this was documented as a fast path that a large capture would quietly
-  // skip. At 300s it is no longer marginal: the sync would have to spend over three minutes
-  // before this drain stops being able to start a step, and the drain that does run now fits
-  // several steps rather than one. It is still best-effort — if it does nothing,
+  // `DRAIN_BUDGET_MS − MAX_STEP_MS.automatic`, 195 seconds at today's numbers. On Hobby that gap
+  // was ten seconds, which a 90-minute lecture's transcript insert against a cold pool could
+  // plausibly spend on its own, so this was documented as a fast path that a large capture would
+  // quietly skip. At 300s it is no longer marginal: the sync would have to spend over three
+  // minutes before this drain stops being able to start a step, and the drain that does run now
+  // fits several steps rather than one.
+  //
+  // Keyed to the automatic step, and that is the honest number for a *sync's* budget: this
+  // callback follows a transcript write, so the job it is most likely to find is the automatic one
+  // it just queued. The premium step's own gap is 85 seconds, and a sync slower than that does not
+  // lose the eager drain — it loses only the ability to claim a *premium* row, which the next
+  // `/api/jobs/run` picks up with the whole budget in hand. See `drainNoteJobs`, which computes
+  // what it can afford per path rather than reserving one number for everything.
+  //
+  // It is still best-effort — if it does nothing,
   // `/api/jobs/run` (the phone polls it after a sync) does the work instead, and either way the
   // job is already durably queued by `syncCapture`'s transaction.
   //

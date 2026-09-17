@@ -196,6 +196,45 @@ describe('AnthropicNoteGenerator', () => {
     }
   })
 
+  it("hands the SDK its own path's generation budget as the request timeout", async () => {
+    // The boundary the 2026-09-17 outage happened at. `MAX_GENERATION_MS` is a per-path record,
+    // and a premium generator that constructed its client with the automatic path's number would
+    // look correct everywhere else in this file — same model, same effort, same body — and time
+    // out a user's regeneration at 90 seconds, which is exactly what it did.
+    //
+    // Asserted against the real SDK constructor rather than a field on the generator, because a
+    // field is not a deadline: nothing but `new Anthropic({ timeout })` makes the SDK give up, and
+    // an intermediate that recorded the right number and passed the wrong one is precisely the
+    // bug shape. The module is mocked so the constructor argument is observable, which also means
+    // no key is read — this test passes with the environment stripped.
+    const constructed: Record<string, unknown>[] = []
+    vi.resetModules()
+    vi.doMock('@anthropic-ai/sdk', () => ({
+      default: class {
+        constructor(options: Record<string, unknown>) { constructed.push(options) }
+      },
+    }))
+    try {
+      const { AnthropicNoteGenerator: Real } = await import('@/notes/anthropic')
+      const { MAX_GENERATION_MS } = await import('@/notes/generator')
+
+      // No injected client, which is the whole point: this is the production path.
+      expect(new Real().profile).toBe('automatic')
+      expect(new Real({ profile: 'premium' }).profile).toBe('premium')
+
+      expect(constructed.map((options) => options.timeout)).toEqual([
+        MAX_GENERATION_MS.automatic,
+        MAX_GENERATION_MS.premium,
+      ])
+      // And the two are not the same number, or the assertion above is satisfied by a provider
+      // that ignores the path entirely.
+      expect(MAX_GENERATION_MS.premium).toBeGreaterThan(MAX_GENERATION_MS.automatic)
+    } finally {
+      vi.doUnmock('@anthropic-ai/sdk')
+      vi.resetModules()
+    }
+  })
+
   it('never sends parameters these models reject', async () => {
     const { client, bodies } = stubClient(textReply({ summary: 'Cells.' }))
     await new AnthropicNoteGenerator({ client }).singlePass('lecture', chunk, [])
