@@ -3,7 +3,9 @@ import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices, captures, transcripts, notes } from '@/db/schema'
 import { OpenAINoteGenerator, DEFAULT_MODEL } from '@/notes/openai'
-import { noteSchemaFor, chunkSummarySchema, type NoteCaptureType } from '@/notes/prompts'
+import {
+  noteSchemaFor, chunkSummarySchema, PROMPT_VERSION, type NoteCaptureType,
+} from '@/notes/prompts'
 import {
   GenerationError, DEFAULT_EFFORT, EFFORT_BY_PROFILE,
 } from '@/notes/generator'
@@ -829,7 +831,9 @@ describe('advanceJob on the OpenAI provider', () => {
     expect(note.sections.actionItems?.[0].dueDate).toBe('next Friday')
     // Attribution survives the whole trip: what answered, not what was asked.
     expect(note.model).toBe('gpt-5.6-luna-2026-02-01')
-    expect(note.promptVersion).toBe('notes-v1')
+    // The constant rather than a literal — see the note in `tests/noteJob.test.ts`. The version
+    // string itself is pinned in `tests/prompts.test.ts`, against a hash of the prompt text.
+    expect(note.promptVersion).toBe(PROMPT_VERSION)
 
     const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
     expect(capture.status).toBe('ready')

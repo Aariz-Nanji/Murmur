@@ -9,7 +9,7 @@ import { FakeNoteGenerator } from '@/notes/fake'
 import { GenerationError, type GeneratedNote, type NoteGenerator } from '@/notes/generator'
 import { CHUNK_MAX_CHARS, type Chunk } from '@/notes/chunking'
 import type { Database } from '@/db/client'
-import type { NoteCaptureType } from '@/notes/prompts'
+import { PROMPT_VERSION, type NoteCaptureType } from '@/notes/prompts'
 import type { NoteSections, TranscriptSegment, ChunkSummary } from '@/db/types'
 
 let db: Database
@@ -348,7 +348,11 @@ describe('advanceJob — short transcript', () => {
 
     const [note] = await db.select().from(notes).where(eq(notes.captureId, captureId))
     expect(note.model).toBe('fake-model')
-    expect(note.promptVersion).toBe('notes-v1')
+    // Compared against the constant, not a literal: what this test is for is that the version
+    // in force reaches the row, and a literal here turns every deliberate prompt bump into an
+    // unrelated failure. The literal that pins the version lives in `tests/prompts.test.ts`,
+    // next to the fingerprint of the prompt text it is supposed to describe.
+    expect(note.promptVersion).toBe(PROMPT_VERSION)
     expect(note.sections).toMatchObject({ summary: expect.stringContaining('Cells make energy') })
 
     const [capture] = await db.select().from(captures).where(eq(captures.id, captureId))
