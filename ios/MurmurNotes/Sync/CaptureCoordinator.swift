@@ -59,7 +59,7 @@ final class CaptureCoordinator {
         // Enqueue first, drain second. If the app dies between the two, the lecture is safely on
         // disk and the next drain sends it.
         try await queue?.enqueue(payload)
-        _ = await queue?.drain()
+        await drainPending()
 
         // Then push the note queue. The server does start a job when the transcript lands, but its
         // eager drain is best-effort and does nothing at all when the sync itself ate the sixty
@@ -86,7 +86,16 @@ final class CaptureCoordinator {
     /// `isDue`, parked items are skipped entirely, and sync is idempotent on `clientId`.
     @discardableResult
     func drainPending() async -> DrainReport {
-        await queue?.drain() ?? DrainReport()
+        guard let queue else { return DrainReport() }
+
+        let before = Set(await queue.pending().map(\.payload.clientId))
+        let report = await queue.drain()
+        let after = Set(await queue.pending().map(\.payload.clientId))
+
+        // Whatever left the outbox during that drain reached the server, because the only way out
+        // is `remove()` on a successful sync. See `discardAudio`.
+        Self.discardAudio(for: before.subtracting(after))
+        return report
     }
 
     /// What is still waiting to reach the server, so the library can show it.
@@ -107,7 +116,54 @@ final class CaptureCoordinator {
     func retryParkedUploads() async -> DrainReport {
         guard let queue else { return DrainReport() }
         await queue.retryParked()
-        return await queue.drain()
+        return await drainPending()
+    }
+
+    // MARK: - What this phone still holds
+
+    /// Throw away a recording that never reached the server.
+    ///
+    /// The delete button's other half. A capture in the outbox has no server id — that is what
+    /// being in the outbox means — so `DELETE /api/captures/{id}` cannot touch it, and before this
+    /// there was no way to get rid of one at all. A payload the server refuses outright (a
+    /// `rejected` sync parks it) would otherwise sit in "Waiting to upload" for the life of the
+    /// install, with a "Try uploading again" button that can only ever fail again.
+    ///
+    /// Both halves go, queue entry and audio, and there is nothing else: this is the complete set
+    /// of what the phone holds for an unsynced capture.
+    func discardWaiting(_ clientId: UUID) async {
+        guard let queue else { return }
+        await queue.remove(clientId)
+        Self.discardAudio(for: [clientId])
+        // Through the same broadcaster as everything else, so the library reloads by the one
+        // mechanism it already has rather than by a second one invented for this.
+        await SyncActivity.shared.publish(.capturesChanged)
+    }
+
+    /// Delete the audio for captures that no longer need it.
+    ///
+    /// **This is the app's only local copy of a recording, and until now it was never deleted.**
+    /// Finding that out was the point of looking: `Documents/Recordings/<clientId>.m4a` is written
+    /// when recording starts, read once by `finish()` to be transcribed, and then kept for ever.
+    /// Nothing in the app ever reads it again — there is no player, and re-transcription would
+    /// need the model and the audio and produces something the server already has. At ~21 MB for a
+    /// 90-minute lecture that is a term's worth of dead files, and the cost is not merely disk:
+    /// `DiskSpaceGuard` refuses to *start* a recording when space is short, so the leak ends in an
+    /// app that will not record.
+    ///
+    /// It also matters for delete specifically. A server-side delete cannot reach these files —
+    /// the API identifies a capture by its server id and the audio is named by `clientId`, which
+    /// the server never sends back — so every deleted lecture would have left an unreachable file
+    /// behind that no screen could ever offer to remove.
+    ///
+    /// Called with exactly the ids that left the outbox by syncing, never with a sweep of the
+    /// directory. A sweep looks equivalent and is not: a file with no queue entry is *also* what a
+    /// recording looks like between Stop and the end of transcription, so a sweep after a crash
+    /// mid-transcription would delete a lecture that happened once and was never sent.
+    private static func discardAudio(for clientIds: some Sequence<UUID>) {
+        for id in clientIds {
+            try? FileManager.default.removeItem(at: AudioRecorderService.recordingURL(for: id))
+        }
     }
 
     /// Read the AAC file back as 16 kHz mono Float32 — the format the model wants.

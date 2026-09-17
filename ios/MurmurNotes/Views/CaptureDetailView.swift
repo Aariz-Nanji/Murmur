@@ -9,10 +9,20 @@ import MurmurKit
 struct CaptureDetailView: View {
     let summary: CaptureSummary
 
+    /// Deleting a recording leaves this screen with nothing to show, so it takes itself off.
+    @Environment(\.dismiss) private var dismiss
+
     @State private var detail: CaptureDetail?
     @State private var isLoading = false
     @State private var error: String?
     @State private var section: Section = .notes
+
+    /// The folders this recording could be moved into. Fetched here rather than handed down from
+    /// the library, so the menu is right even if the library's copy is a minute old.
+    @State private var folders: [Folder] = []
+    @State private var isRenaming = false
+    @State private var renamedTitle = ""
+    @State private var isConfirmingDelete = false
 
     /// True only while the regeneration request is being *queued* — a couple of seconds. The
     /// generation itself takes minutes and happens on the server, so nothing on this screen waits
@@ -39,7 +49,9 @@ struct CaptureDetailView: View {
                 Color.clear
             }
         }
-        .navigationTitle(summary.title)
+        // The fetched title, not the one the library was holding when this screen was pushed —
+        // otherwise renaming from here leaves the old name in the navigation bar above the new one.
+        .navigationTitle(detail?.title ?? summary.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -52,8 +64,32 @@ struct CaptureDetailView: View {
                 }
                 .disabled(isLoading)
             }
+            ToolbarItem(placement: .topBarTrailing) { editMenu }
         }
         .task { await load() }
+        .task { await loadFolders() }
+        .alert("Rename recording", isPresented: $isRenaming) {
+            TextField("Name", text: $renamedTitle)
+            Button("Cancel", role: .cancel) { }
+            Button("Save") { Task { await commitRename() } }
+                // A courtesy. `CaptureUpdate.rename(to:)` is the check that actually holds, and
+                // the server is the authority after it.
+                .disabled(renamedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: {
+            Text("A blank name makes a row you cannot tell from its neighbours.")
+        }
+        .confirmationDialog(
+            "Delete “\(detail?.title ?? summary.title)”?",
+            isPresented: $isConfirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete recording", role: .destructive) {
+                Task { await delete() }
+            }
+            Button("Keep it", role: .cancel) { }
+        } message: {
+            Text(deletionWarning)
+        }
         // The signal half of the fix: without it this screen sat on "Notes are being generated
         // now… refresh to check" through a successful three-minute generation and afterwards.
         // `reload()` and not `regenerate()` — a screen must never re-enter the work that told it
@@ -377,6 +413,140 @@ struct CaptureDetailView: View {
                 systemImage: "text.alignleft",
                 description: Text("This recording has not finished syncing.")
             )
+        }
+    }
+
+    // MARK: - Renaming, filing and deleting
+
+    /// Everything that changes or destroys this recording, behind one button.
+    ///
+    /// Behind a menu rather than on the bar, and that placement is the point for the last item:
+    /// a destructive action with no undo should take two deliberate taps and a confirmation, not
+    /// sit one mis-tap away from the refresh button somebody is pressing repeatedly while they
+    /// wait for notes.
+    private var editMenu: some View {
+        Menu {
+            Button {
+                renamedTitle = detail?.title ?? summary.title
+                isRenaming = true
+            } label: {
+                Label("Rename", systemImage: "pencil")
+            }
+
+            Menu {
+                if folders.isEmpty {
+                    Text("No folders yet")
+                }
+                ForEach(folders) { folder in
+                    Button {
+                        Task { await file(into: folder.id) }
+                    } label: {
+                        if folder.id == detail?.folderId {
+                            Label(folder.name, systemImage: "checkmark")
+                        } else {
+                            Text(folder.name)
+                        }
+                    }
+                }
+                if detail?.folderId != nil {
+                    Divider()
+                    Button {
+                        Task { await file(into: nil) }
+                    } label: {
+                        Label("Remove from folder", systemImage: "folder.badge.minus")
+                    }
+                }
+            } label: {
+                Label("Move to folder", systemImage: "folder")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                isConfirmingDelete = true
+            } label: {
+                Label("Delete recording", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+    }
+
+    /// What is lost, named, before anything is lost.
+    ///
+    /// The same promise the library's dialog makes, and it has to be the same because it is the
+    /// same delete. Said in terms of what this screen is showing: the reader is looking at the
+    /// notes and the transcript, and both are about to go.
+    private var deletionWarning: String {
+        let versions = detail?.notes.count ?? 0
+        let notes: String
+        switch versions {
+        case 0: notes = "any notes it would have had"
+        case 1: notes = "its notes"
+        default: notes = "all \(versions) versions of its notes"
+        }
+        return """
+        Its transcript, its bookmarks and \(notes) are deleted with it, \
+        on the server and on this phone. Nothing brings this one back.
+        """
+    }
+
+    private func makeClient() -> MurmurAPIClient? {
+        guard let key = DeviceEnrolment.deviceKey else { return nil }
+        return MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
+    }
+
+    /// Folders are cheap to list and there are tens of them, so this is its own small fetch rather
+    /// than something bolted onto `reload()` — a failure to load folders must not be able to stop
+    /// the notes and the transcript from appearing.
+    private func loadFolders() async {
+        guard let client = makeClient() else { return }
+        folders = (try? await client.listFolders()) ?? []
+    }
+
+    private func commitRename() async {
+        guard let client = makeClient() else { return }
+        do {
+            // `.rename(to:)` and nothing hand-built: it is what guarantees the request carries no
+            // `folderId` key at all, and a rename that sent `folderId: null` would take this
+            // recording out of its folder with nothing on screen to say so.
+            try await client.updateCapture(id: summary.id, CaptureUpdate.rename(to: renamedTitle))
+            // The library is a different screen with its own copy of this row.
+            await SyncActivity.shared.publish(.capturesChanged)
+            // And this screen's own copy, which is what the navigation title reads.
+            await reload()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func file(into folderId: String?) async {
+        guard let client = makeClient() else { return }
+        do {
+            try await client.updateCapture(id: summary.id, .file(into: folderId))
+            await SyncActivity.shared.publish(.capturesChanged)
+            await reload()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Delete the recording and leave, in that order.
+    ///
+    /// Dismissed only after the server confirms. Popping first would be the friendlier animation
+    /// and a lie: a delete that failed would leave the user back in a library still listing a
+    /// lecture they were told was gone, with no error anywhere because this screen no longer
+    /// exists to show one.
+    private func delete() async {
+        guard let client = makeClient() else { return }
+        do {
+            try await client.deleteCapture(id: summary.id)
+            // Published before dismissing, so the library has already been told to drop the row
+            // by the time it comes back on screen.
+            await SyncActivity.shared.publish(.capturesChanged)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 

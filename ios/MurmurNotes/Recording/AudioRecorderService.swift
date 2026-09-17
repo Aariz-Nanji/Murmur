@@ -65,6 +65,17 @@ public final class AudioRecorderService {
         return base
     }
 
+    /// Where a capture's audio lives on this phone.
+    ///
+    /// The one place that knows the naming rule. It used to be written out inline in `start()`
+    /// alone, which was fine while nothing else ever had to *find* a recording again — and stopped
+    /// being fine the moment something had to delete one. Two copies of "clientId, lowercased,
+    /// dot m4a" is precisely the kind of duplication that leaves a file behind for ever when one
+    /// of them changes.
+    public static func recordingURL(for clientId: UUID) -> URL {
+        recordingsDirectory.appendingPathComponent("\(clientId.uuidString.lowercased()).m4a")
+    }
+
     // MARK: - Lifecycle
 
     public func start(type: CaptureType, title: String) throws {
@@ -82,8 +93,7 @@ public final class AudioRecorderService {
         }
 
         var newSession = RecordingSession(type: type)
-        let url = Self.recordingsDirectory
-            .appendingPathComponent("\(newSession.clientId.uuidString.lowercased()).m4a")
+        let url = Self.recordingURL(for: newSession.clientId)
 
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,

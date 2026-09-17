@@ -100,8 +100,9 @@ public struct MurmurAPITimeouts: Equatable, Sendable {
     /// a slow upload that is still delivering bytes never trips it, however long it takes.
     public var capturePayload: TimeInterval
 
-    /// Everything else: `GET /api/captures`, `POST /api/devices`, and
-    /// `POST /api/captures/{id}/notes`.
+    /// Everything else: `GET /api/captures`, `POST /api/devices`,
+    /// `POST /api/captures/{id}/notes`, and — since folders — `PATCH` and `DELETE` on
+    /// `/api/captures/{id}`, plus all four of `/api/folders`.
     ///
     /// Sixty seconds — the same as the system default, but *chosen* rather than inherited, which
     /// is the entire difference between this and the bug. None of these routes declares a
@@ -110,6 +111,15 @@ public struct MurmurAPITimeouts: Equatable, Sendable {
     /// a model. A minute is already an order of magnitude more than any of them needs, and
     /// lengthening it would only make a dead connection take longer to notice on the screens where
     /// somebody is watching a spinner.
+    ///
+    /// The eight editing routes belong here rather than anywhere longer, and the reason is worth
+    /// stating because one of them *looks* heavy. Deleting a capture cascades to its transcript,
+    /// its bookmarks, its note versions and its job row, and deleting a folder runs the foreign
+    /// key's `SET NULL` over every capture filed in it — but all of those are single indexed
+    /// statements inside one transaction, and none of them goes near a model. Reaching for
+    /// `queueDrain` because a delete "does a lot" would put a five-and-a-half-minute patience
+    /// behind a button someone is standing over, which is the blanket-constant mistake this whole
+    /// type exists to stop, pointed the other way.
     public var standard: TimeInterval
 
     /// `timeoutIntervalForResource` — the whole transfer, progress or no progress.

@@ -16,8 +16,20 @@ public enum SyncEvent: String, Equatable, Sendable, CaseIterable {
     /// reload the library seven times to show the same rows.
     case notesChanged
 
-    /// The local outbox changed in a way the library shows: a recording was queued, reached the
-    /// server, or ran out of retries.
+    /// What the library lists changed: a recording was queued, reached the server, ran out of
+    /// retries, or was renamed, refiled or deleted — and, since folders exist, a folder was made,
+    /// renamed or deleted.
+    ///
+    /// Still one case rather than four, and still for the reason at the top of this file: every
+    /// consumer reacts by re-fetching, so a finer event would only let a screen skip a fetch it
+    /// has no way to know is redundant. Renaming a capture changes a row; deleting a folder
+    /// changes every row that was in it *and* the folder list; both are "look again".
+    ///
+    /// The rule that a screen must react by *reloading* and never by re-entering the work that
+    /// published this is unchanged and matters more now, not less. A mutation publishes, the
+    /// library reloads, and the reload mutates nothing — so nothing publishes again. A reload
+    /// that drained or nudged would be a loop that costs a model call per turn, which is exactly
+    /// what `LibraryView.reload(pushingQueue:)` is split in two to prevent.
     case capturesChanged
 }
 

@@ -205,13 +205,18 @@ public struct MurmurAPIClient: CaptureSyncing {
         }
     }
 
-    /// Every capture this device can see, newest first.
+    /// Every capture this device can see, newest first — or one folder's worth.
     ///
     /// The server does the ordering; this deliberately does not re-sort. Two sources of truth
     /// about ordering eventually disagree, and the one the user sees should be the one the
     /// server paginates by.
-    public func listCaptures() async throws -> [CaptureSummary] {
-        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures")))
+    ///
+    /// The filter goes through `FolderFilter.queryValue`, which is the only thing that knows that
+    /// "everything" means *omitting* the parameter. Interpolating an optional id into the URL
+    /// would produce `?folderId=`, which the server rejects outright rather than treating as
+    /// "everything" — so the library's default view would 400.
+    public func listCaptures(in filter: FolderFilter = .all) async throws -> [CaptureSummary] {
+        var request = authorised(URLRequest(url: Self.capturesURL(base: baseURL, filter: filter)))
         // A page of titles and timestamps — no transcripts, no model. See `standard`.
         request.timeoutInterval = timeouts.standard
         let (data, status) = try await Self.send(request, using: session)
@@ -223,6 +228,16 @@ public struct MurmurAPIClient: CaptureSyncing {
         } catch {
             throw APIError.rejected("unreadable capture list")
         }
+    }
+
+    private static func capturesURL(base: URL, filter: FolderFilter) -> URL {
+        let url = base.appendingPathComponent("api/captures")
+        guard let value = filter.queryValue else { return url }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+        components.queryItems = [URLQueryItem(name: "folderId", value: value)]
+        return components.url ?? url
     }
 
     /// One capture, with its transcript, bookmarks and any generated notes.
@@ -289,6 +304,157 @@ public struct MurmurAPIClient: CaptureSyncing {
             return RegenerationRequest(model: nil, alreadyRunning: false)
         }
         return decoded
+    }
+
+    // MARK: - Editing and deleting a capture
+
+    /// Rename a recording, file it into a folder, or take it out of one.
+    ///
+    /// One endpoint for both because the server has one, and for the same reason: they are the
+    /// same write on the same row, and splitting them would give a client two requests that can
+    /// half-fail. Answers with only the fields that can have changed — see `CaptureEdited`.
+    ///
+    /// The body is `CaptureUpdate`'s hand-written encoding, which is the only thing standing
+    /// between a rename and a silent unfiling. Read the comment on that type before touching this.
+    @discardableResult
+    public func updateCapture(id: String, _ update: CaptureUpdate) async throws -> CaptureEdited {
+        // Refused here rather than sent and rejected: the server's 400 says the same thing a
+        // network round trip later, and by then the user is looking at a spinner.
+        guard update.changesSomething else { throw CaptureEditError.nothingToChange }
+
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures/\(id)")))
+        request.httpMethod = "PATCH"
+        // A title and maybe a uuid, against one indexed update. See `standard`.
+        request.timeoutInterval = timeouts.standard
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(update)
+
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        do {
+            return try JSONDecoder().decode(CaptureEdited.self, from: data)
+        } catch {
+            throw APIError.rejected("unreadable response to the change")
+        }
+    }
+
+    /// Delete a recording, with its transcript, bookmarks and every version of its notes.
+    ///
+    /// **The one irreversible thing this app can do.** There is no soft delete and no undo on
+    /// either side, which is why the confirmation lives on the device next to the person who can
+    /// still see what they are about to lose, and why nothing here retries: an `APIError.rejected`
+    /// from this call means the recording is still there, which is the safe direction.
+    ///
+    /// Returns the id the server confirmed, so a caller draining several deletions can tell which
+    /// one it is being answered about.
+    @discardableResult
+    public func deleteCapture(id: String) async throws -> String {
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/captures/\(id)")))
+        request.httpMethod = "DELETE"
+        // One delete and its cascades, all indexed. See `standard`.
+        request.timeoutInterval = timeouts.standard
+
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        struct Response: Decodable { let deleted: Bool; let id: String }
+        do {
+            return try JSONDecoder().decode(Response.self, from: data).id
+        } catch {
+            // Unlike the regenerate endpoint, an unreadable body here is an error. A 200 does mean
+            // the row is gone, but a caller that cannot read *which* row is gone has nothing it
+            // can safely do with that, and quietly returning the id it asked about would be
+            // asserting something this function did not verify.
+            throw APIError.rejected("unreadable response to the deletion")
+        }
+    }
+
+    // MARK: - Folders
+
+    /// Every folder, with its capture count, ordered by name.
+    ///
+    /// Unpaged, because the server does not page it: folders are made by hand, so there are tens.
+    public func listFolders() async throws -> [Folder] {
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/folders")))
+        // Tens of names and counts. See `standard`.
+        request.timeoutInterval = timeouts.standard
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        struct Response: Decodable { let items: [Folder] }
+        do {
+            return try CapturePayload.decoder.decode(Response.self, from: data).items
+        } catch {
+            throw APIError.rejected("unreadable folder list")
+        }
+    }
+
+    /// Make a folder.
+    ///
+    /// Not idempotent on the name, deliberately, and this must not paper over that: two folders
+    /// called "Week 3" are the user's business, and returning an existing one instead would file
+    /// the next recording somewhere they did not choose.
+    public func createFolder(name: String) async throws -> Folder {
+        try await sendFolderName(
+            name, method: "POST", path: "api/folders", failure: "unreadable new folder"
+        )
+    }
+
+    /// Rename a folder. Nothing filed in it is rewritten — the name lives on the folder row alone.
+    public func renameFolder(id: String, name: String) async throws -> Folder {
+        try await sendFolderName(
+            name, method: "PATCH", path: "api/folders/\(id)", failure: "unreadable renamed folder"
+        )
+    }
+
+    /// Delete a folder. **Every recording in it survives, unfiled.**
+    ///
+    /// The returned `unfiled` count is how many moved. The caller is expected to have said so
+    /// *before* calling this, using the count from `listFolders` — a warning that arrives with the
+    /// result is not a warning.
+    @discardableResult
+    public func deleteFolder(id: String) async throws -> FolderDeletion {
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent("api/folders/\(id)")))
+        request.httpMethod = "DELETE"
+        // One delete, plus the foreign key's `SET NULL` sweep over an indexed column. See `standard`.
+        request.timeoutInterval = timeouts.standard
+
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        do {
+            return try JSONDecoder().decode(FolderDeletion.self, from: data)
+        } catch {
+            throw APIError.rejected("unreadable response to the folder deletion")
+        }
+    }
+
+    /// The shared body of `createFolder` and `renameFolder`, which differ only in verb and path.
+    ///
+    /// Shared so the two cannot drift on what a name is — the backend keeps them together in
+    /// `parseFolderName` for the same reason.
+    private func sendFolderName(
+        _ name: String, method: String, path: String, failure: String
+    ) async throws -> Folder {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw CaptureEditError.blankFolderName }
+
+        var request = authorised(URLRequest(url: baseURL.appendingPathComponent(path)))
+        request.httpMethod = method
+        // One insert or one update. See `standard`.
+        request.timeoutInterval = timeouts.standard
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(["name": trimmed])
+
+        let (data, status) = try await Self.send(request, using: session)
+        try Self.throwIfFailure(status: status, data: data)
+
+        do {
+            return try CapturePayload.decoder.decode(Folder.self, from: data)
+        } catch {
+            throw APIError.rejected(failure)
+        }
     }
 
     private func authorised(_ request: URLRequest) -> URLRequest {

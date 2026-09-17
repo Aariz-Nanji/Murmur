@@ -30,9 +30,19 @@ public struct CaptureSummary: Codable, Equatable, Sendable, Identifiable {
     /// messages and has no business on a phone. Safe to render verbatim.
     public let noteFailure: String?
 
+    /// Which folder the user filed this in, or nil for unfiled.
+    ///
+    /// Optional in both senses again: unfiled is the normal state, and a server older than folders
+    /// sends nothing — which must read as "unfiled", not as a decode failure that empties the
+    /// library. The synthesised `Decodable` gives that for free on an optional property; the
+    /// behaviour is asserted rather than assumed, because it is the kind of thing a hand-written
+    /// `init(from:)` added later would silently take away.
+    public let folderId: String?
+
     public init(
         id: String, type: CaptureType, title: String, startedAt: Date,
-        durationSeconds: Int, status: String, hasNotes: Bool, noteFailure: String? = nil
+        durationSeconds: Int, status: String, hasNotes: Bool, noteFailure: String? = nil,
+        folderId: String? = nil
     ) {
         self.id = id
         self.type = type
@@ -42,6 +52,7 @@ public struct CaptureSummary: Codable, Equatable, Sendable, Identifiable {
         self.status = status
         self.hasNotes = hasNotes
         self.noteFailure = noteFailure
+        self.folderId = folderId
     }
 }
 
@@ -110,6 +121,9 @@ public struct CaptureDetail: Codable, Equatable, Sendable, Identifiable {
     /// detail screen before a failed regeneration and after one — the capture's status, its
     /// notes and their timestamps are all exactly as they were.
     public let noteFailure: String?
+    /// See `CaptureSummary.folderId`. Carried here as well so the detail screen can show which
+    /// folder a recording is in without going back to the library's list to find out.
+    public let folderId: String?
 
     /// Null while a capture is still syncing, and for a capture whose transcript never arrived.
     public let transcript: TranscriptBody?
