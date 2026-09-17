@@ -4,9 +4,7 @@ import { captures } from '@/db/schema'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
 import { enqueueNoteJob } from '@/notes/job'
 import { premiumModel, missingGeneratorConfig } from '@/notes/factory'
-
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+import { isUuid } from '@/api/ids'
 
 /**
  * Regenerate the notes for one capture.
@@ -43,7 +41,7 @@ export async function POST(
   const { id } = await context.params
   // A malformed id cannot name a capture, and Postgres errors rather than not-matching on a
   // bad uuid literal — so this is a 404, not a 500.
-  if (!UUID_PATTERN.test(id)) {
+  if (!isUuid(id)) {
     return Response.json({ error: 'not_found' }, { status: 404 })
   }
 

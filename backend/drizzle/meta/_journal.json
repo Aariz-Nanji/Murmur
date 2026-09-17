@@ -29,6 +29,13 @@
       "when": 1789580846884,
       "tag": "0003_pale_owl",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1789654518848,
+      "tag": "0004_magical_apocalypse",
+      "breakpoints": true
     }
   ]
 }

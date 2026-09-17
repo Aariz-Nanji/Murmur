@@ -31,6 +31,27 @@ export const devices = pgTable('devices', {
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
 }, (t) => [uniqueIndex('devices_key_hash_idx').on(t.keyHash)])
 
+/**
+ * A folder the user made, to group recordings after the fact.
+ *
+ * Not a category the server infers and not a property of a capture: the user creates one, names
+ * it, and files recordings into it whenever they feel like it. So it is its own table with its own
+ * lifetime rather than a `text` column on `captures` — renaming "Chem" to "Organic Chemistry"
+ * is then one write, not an update across every recording that ever carried the string.
+ *
+ * No `user_id`, for the same reason `devices` has none: v1 is single-user and adding accounts
+ * later is a nullable column, not a rewrite. See the README's "What this is and isn't".
+ *
+ * Deliberately no unique index on `name`. Two folders called "Week 3" are the user's business,
+ * and a unique index would turn a rename into a 500 the phone cannot explain.
+ */
+export const folders = pgTable('folders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+})
+
 export const captures = pgTable('captures', {
   id: uuid('id').primaryKey().defaultRandom(),
   /**
@@ -46,12 +67,31 @@ export const captures = pgTable('captures', {
   status: captureStatusEnum('status').notNull().default('syncing'),
   // Set only when the user opts into backing up audio (spec §2). Null is the default path.
   audioBlobUrl: text('audio_blob_url'),
+  /**
+   * Which folder the user filed this recording into, or null for unfiled.
+   *
+   * **`set null`, never `cascade`.** Deleting a folder is a tidying-up gesture — the user is
+   * rearranging their library, not saying "destroy the term's lectures". Under `cascade` that one
+   * tap would take every capture in the folder, and with them their transcripts, bookmarks and
+   * notes, all of which cascade from `captures`; the recordings cannot be re-made, so it is the
+   * single most destructive thing this app could do and there would be no undo. `set null` puts
+   * the recordings back where they were before anyone made a folder: unfiled, and still in the
+   * library. `deleteFolder` in `api/folders.ts` reports how many were unfiled so the phone can say
+   * so out loud. `tests/folders.test.ts` proves the captures survive.
+   *
+   * Nullable is not a soft default either — "unfiled" is the state every capture starts in and the
+   * state a sync leaves it in, since the device files things afterwards.
+   */
+  folderId: uuid('folder_id').references(() => folders.id, { onDelete: 'set null' }),
   deviceId: uuid('device_id').references(() => devices.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex('captures_client_id_idx').on(t.clientId),
   index('captures_started_at_idx').on(t.startedAt),
+  // The library's folder view filters on this, and `deleteFolder` counts on it. Also what keeps
+  // a folder delete from sequentially scanning every capture to find the rows to null out.
+  index('captures_folder_id_idx').on(t.folderId),
 ])
 
 export const transcripts = pgTable('transcripts', {

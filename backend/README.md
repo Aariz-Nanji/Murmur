@@ -34,7 +34,7 @@ not set` even with the file sitting right there.
 ## Tests
 
 ```bash
-pnpm test        # 235 tests, no database and no API key required
+pnpm test        # 356 tests, no database and no API key required
 pnpm typecheck   # tsc --noEmit
 ```
 
@@ -275,11 +275,19 @@ curl "$BASE/api/captures?type=lecture&limit=50" -H "authorization: Bearer $KEY"
 
 ```json
 { "items": [ { "id": "…", "type": "lecture", "title": "…", "startedAt": "…",
-               "durationSeconds": 5400, "status": "generating", "hasNotes": false } ] }
+               "durationSeconds": 5400, "status": "generating", "hasNotes": false,
+               "noteFailure": null, "folderId": null } ] }
 ```
 
 - `?type=` — optional, must be a valid capture type. `400 { "error": "invalid_type" }` otherwise.
 - `?limit=` — optional, capped at 200, defaults to 100.
+- `?folderId=` — optional. A folder id lists that folder; the reserved word **`none`** lists the
+  *unfiled* captures. Anything else, including an empty value, is
+  `400 { "error": "invalid_folder_id" }`. An unknown folder id is an empty list, not a 404.
+
+Unfiled needs a spelling of its own because an absent `folderId` already means "everything", and
+a query string cannot carry the JSON `null` that `PATCH` uses for the same idea. `none` cannot
+collide with a uuid.
 
 A capture appears **once** even when it has several note versions.
 
@@ -287,7 +295,7 @@ A capture appears **once** even when it has several note versions.
 
 ```json
 { "id": "…", "type": "lecture", "title": "…", "startedAt": "…", "durationSeconds": 5400,
-  "status": "generating", "hasNotes": false,
+  "status": "generating", "hasNotes": false, "folderId": null,
   "transcript": { "fullText": "…", "segments": [...], "engine": "parakeet-tdt-v3" },
   "bookmarks": [{ "atMs": 120000, "label": "exam hint" }],
   "notes": [] }
@@ -295,6 +303,87 @@ A capture appears **once** even when it has several note versions.
 
 `404 { "error": "not_found" }` for an unknown id — and also for a malformed one, since a value
 that is not a uuid cannot name a capture.
+
+### `PATCH /api/captures/:id`
+
+Rename a recording, file it into a folder, or take it out of one.
+
+```bash
+curl -X PATCH "$BASE/api/captures/$ID" \
+  -H "authorization: Bearer $KEY" -H 'content-type: application/json' \
+  -d '{"title":"Organic Chemistry — Week 4","folderId":"…uuid…"}'
+```
+
+`200 { "id": "…", "title": "…", "folderId": "…" }` — the fields that can have changed, not the
+whole capture. A rename should not drag a 90-minute lecture's transcript back across the wire.
+
+**`folderId` absent and `folderId: null` are different requests.** Absent leaves the recording
+where it is; `null` unfiles it. Send a rename as `{"title":"…"}` alone — a client that fills in
+`folderId` from a possibly-empty local value will unfile things it did not mean to.
+
+- `400 { "error": "invalid_payload", "detail": "…" }` — blank or whitespace-only title, a
+  `folderId` that is neither a uuid nor null, or a body naming neither field. Titles are trimmed.
+- `400 { "error": "unknown_folder" }` — the folder does not exist. Deliberately not a 404: "no
+  such folder" and "no such capture" send a client in different directions.
+- `404 { "error": "not_found" }` — no such capture.
+
+### `DELETE /api/captures/:id`
+
+```json
+{ "deleted": true, "id": "…" }
+```
+
+Takes the transcript, bookmarks, notes and note job with it, by cascade. `404` for an unknown or
+malformed id. There is no soft delete and no undo — the confirmation belongs on the device, next
+to the person who can still see what they are about to lose.
+
+Safe to call while a note job for that capture is running: the job row cascades away and the
+worker's next fenced write matches nothing. See `fencedUpdate` in `src/notes/job.ts`.
+
+## Folders
+
+Folders are made **by the user, explicitly, and filed into after the fact** — this is not
+auto-categorisation. A recording is unfiled until somebody puts it somewhere.
+
+### `GET /api/folders`
+
+```json
+{ "items": [ { "id": "…", "name": "Organic Chemistry", "captureCount": 12,
+               "createdAt": "…", "updatedAt": "…" } ] }
+```
+
+Unpaged and ordered by name. `captureCount` is on the response because the client cannot derive
+it — the library fetches captures a page at a time.
+
+### `POST /api/folders`
+
+`{ "name": "Organic Chemistry" }` → `201` with the same folder shape, `captureCount: 0`.
+
+Names are trimmed; blank and whitespace-only are `400 { "error": "invalid_payload" }`. Not
+idempotent on the name — two folders called "Week 3" are the user's business.
+
+### `PATCH /api/folders/:id`
+
+`{ "name": "…" }` → `200` with the folder. `400` on a blank name, `404` on an unknown id.
+
+Touches only the folder row, so no recording is rewritten and there is never a moment when half a
+term's lectures answer to the old name. That is why folders are a table and not a `text` column.
+
+### `DELETE /api/folders/:id`
+
+```json
+{ "deleted": true, "id": "…", "unfiled": 12 }
+```
+
+**The recordings in the folder survive.** `captures.folder_id` is `ON DELETE SET NULL`, so
+deleting a folder returns its contents to the unfiled view and destroys nothing. A cascade here
+would take a term of lectures — with their transcripts and notes, which cascade from `captures` —
+on a tap meant as tidying up, with no undo. The rule lives in the schema rather than in the
+endpoint so it holds for a `DELETE` issued from psql or from an endpoint nobody has written yet;
+`tests/folders.test.ts` proves it both ways.
+
+`unfiled` is how many recordings moved, counted inside the same transaction and before the delete,
+so the phone can say where they went. `404` for an unknown id.
 
 ## Capture lifecycle
 

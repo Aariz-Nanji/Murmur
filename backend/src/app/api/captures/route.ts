@@ -1,7 +1,11 @@
 import { after } from 'next/server'
 import { getDb } from '@/db/client'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
-import { parseCapturePayload, syncCapture, listCaptures, isCaptureType } from '@/api/captures'
+import {
+  parseCapturePayload, syncCapture, listCaptures, isCaptureType,
+  type ListCaptureOptions,
+} from '@/api/captures'
+import { isUuid } from '@/api/ids'
 import { drainNoteJobs, DRAIN_BUDGET_MS } from '@/notes/job'
 import { createNoteGenerator, missingGeneratorConfig } from '@/notes/factory'
 
@@ -120,6 +124,37 @@ export async function GET(request: Request): Promise<Response> {
     ? Math.min(limitParam, 200)
     : undefined
 
-  const items = await listCaptures(db, { type: rawType ?? undefined, limit })
+  /**
+   * How to ask for a folder, and how to ask for "unfiled".
+   *
+   * An absent `folderId` already means "everything", so the unfiled view — which the library
+   * genuinely needs, since that is where a recording sits from the moment it syncs until somebody
+   * files it — has to be spelled some other way. A query string cannot carry the `null` the JSON
+   * body of `PATCH` uses, so the reserved word `none` stands in for it. No uuid can collide with
+   * it, and `?folderId=` (empty) is rejected rather than quietly treated as one of the three
+   * cases, because a client that built its URL from an empty variable means to ask a question it
+   * has not got an answer for yet.
+   *
+   *   (absent)          every capture, filed or not
+   *   ?folderId=none    the unfiled ones
+   *   ?folderId=<uuid>  that folder's contents
+   *
+   * An unknown uuid answers with an empty list rather than a 404 — see `ListCaptureOptions`.
+   */
+  const rawFolderId = url.searchParams.get('folderId')
+  const folder: Pick<ListCaptureOptions, 'folderId'> = rawFolderId === null
+    ? {}
+    : rawFolderId === 'none'
+      ? { folderId: null }
+      : { folderId: rawFolderId }
+
+  if (folder.folderId !== undefined && folder.folderId !== null && !isUuid(folder.folderId)) {
+    return Response.json(
+      { error: 'invalid_folder_id', detail: 'folderId must be a folder id, or none for unfiled' },
+      { status: 400 },
+    )
+  }
+
+  const items = await listCaptures(db, { type: rawType ?? undefined, limit, ...folder })
   return Response.json({ items })
 }

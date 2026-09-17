@@ -1,9 +1,11 @@
-import { eq, desc, inArray } from 'drizzle-orm'
+import { eq, desc, inArray, isNull, and } from 'drizzle-orm'
 import { captures, transcripts, bookmarks, notes, noteJobs } from '@/db/schema'
 import type { Database } from '@/db/client'
 import type { TranscriptSegment } from '@/db/types'
 import { enqueueNoteJob } from '@/notes/job'
 import { describeNoteFailure } from '@/notes/failure'
+import { folderExists } from '@/api/folders'
+import { isUuid } from '@/api/ids'
 
 const CAPTURE_TYPES = ['lecture', 'meeting', 'dictation'] as const
 const CAPTURE_SOURCES = ['ios', 'macos', 'web'] as const
@@ -24,8 +26,14 @@ export interface CapturePayload {
   bookmarks: { atMs: number; label?: string }[]
 }
 
-export type ParseResult =
-  | { ok: true; value: CapturePayload }
+/**
+ * Generic over what was parsed, with the original payload as the default so every existing
+ * annotation still reads `ParseResult`. Every hand-written validator in this file returns this
+ * shape, and they all owe the caller the same two things: the value, or a string naming the field
+ * a device developer got wrong.
+ */
+export type ParseResult<T = CapturePayload> =
+  | { ok: true; value: T }
   | { ok: false; error: string }
 
 /**
@@ -236,12 +244,39 @@ export interface CaptureSummary {
    * `last_error` and returns one of its own fixed sentences — the raw string is never echoed.
    */
   noteFailure: string | null
+  /**
+   * Which folder the user filed this recording into, or null for unfiled.
+   *
+   * On the summary rather than only on the detail, because the library screen groups by it and
+   * would otherwise have to fetch every capture's detail to draw a folder's contents.
+   */
+  folderId: string | null
 }
 
 export interface CaptureDetail extends CaptureSummary {
   transcript: { fullText: string; segments: TranscriptSegment[]; engine: string } | null
   bookmarks: { atMs: number; label: string | null }[]
   notes: { id: string; sections: unknown; model: string; generatedAt: Date }[]
+}
+
+export interface ListCaptureOptions {
+  limit?: number
+  type?: CapturePayload['type']
+  /**
+   * Which folder to list, where **absent and `null` are different questions**:
+   *
+   * - key absent — every capture, filed or not. What the library's All view asks.
+   * - `folderId: null` — the *unfiled* ones specifically. A real view the library needs, and one
+   *   that has no other spelling: "everything" already owns the absent case, so without an
+   *   explicit null there is no way to ask "what have I not put away yet?" at all.
+   * - `folderId: '…uuid…'` — that folder's contents.
+   *
+   * An unknown uuid is answered with an empty list rather than an error. It is the truthful answer
+   * (no captures are in that folder), and it is the state a second device lands in for a moment
+   * after a folder is deleted elsewhere — a 404 there would turn an ordinary sync lag into an
+   * error screen.
+   */
+  folderId?: string | null
 }
 
 /**
@@ -259,8 +294,18 @@ export interface CaptureDetail extends CaptureSummary {
  */
 export async function listCaptures(
   db: Database,
-  options: { limit?: number; type?: CapturePayload['type'] } = {},
+  options: ListCaptureOptions = {},
 ): Promise<CaptureSummary[]> {
+  // The null/absent distinction, on the read side. `'folderId' in options` rather than
+  // `options.folderId ?? …`, because `null` is a *selection* here — "the unfiled ones" — and the
+  // coalescing form would silently turn the library's Unfiled view into its All view. Same trap
+  // and same answer as `updateCapture`; see `ListCaptureOptions`.
+  const folderFilter = 'folderId' in options
+    ? (options.folderId === null
+        ? isNull(captures.folderId)
+        : eq(captures.folderId, options.folderId as string))
+    : undefined
+
   const rows = await db.select({
     id: captures.id,
     type: captures.type,
@@ -268,9 +313,13 @@ export async function listCaptures(
     startedAt: captures.startedAt,
     durationSeconds: captures.durationSeconds,
     status: captures.status,
+    folderId: captures.folderId,
   })
     .from(captures)
-    .where(options.type ? eq(captures.type, options.type) : undefined)
+    .where(and(
+      options.type ? eq(captures.type, options.type) : undefined,
+      folderFilter,
+    ))
     .orderBy(desc(captures.startedAt))
     .limit(options.limit ?? 100)
 
@@ -302,6 +351,7 @@ export async function listCaptures(
     status: row.status,
     hasNotes: noted.has(row.id),
     noteFailure: failures.get(row.id) ?? null,
+    folderId: row.folderId,
   }))
 }
 
@@ -312,20 +362,13 @@ export function isCaptureType(value: unknown): value is CapturePayload['type'] {
   return typeof value === 'string' && (CAPTURE_TYPES as readonly string[]).includes(value)
 }
 
-/**
- * Postgres `uuid` columns reject a malformed literal with an error rather than simply not
- * matching, so an id from a URL path has to be shape-checked before it reaches a query —
- * otherwise `/api/captures/banana` is a 500 instead of a 404.
- */
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 export async function getCapture(
   db: Database,
   id: string,
 ): Promise<CaptureDetail | null> {
-  // A malformed id cannot name a capture, so this is "not found" rather than an error.
-  if (!UUID_PATTERN.test(id)) return null
+  // A malformed id cannot name a capture, so this is "not found" rather than an error. Postgres
+  // errors on a bad uuid literal rather than not matching it; see `isUuid`.
+  if (!isUuid(id)) return null
 
   const [capture] = await db.select().from(captures).where(eq(captures.id, id)).limit(1)
   if (!capture) return null
@@ -359,5 +402,141 @@ export async function getCapture(
     notes: noteRows.map((n) => ({
       id: n.id, sections: n.sections, model: n.model, generatedAt: n.generatedAt,
     })),
+    folderId: capture.folderId,
   }
+}
+
+/**
+ * Delete a capture and everything that belongs to it. Returns whether a row was actually deleted,
+ * so the route can 404 instead of reporting a deletion that did not happen.
+ *
+ * One statement, no transaction, because there is nothing here to make atomic with anything else:
+ * `transcripts`, `bookmarks`, `notes` and `note_jobs` all declare `onDelete: 'cascade'` on their
+ * `capture_id`, so Postgres removes them as part of this same statement. That is asserted in
+ * `tests/captureMutations.test.ts` rather than assumed — a cascade that was quietly dropped from
+ * one of those tables would leave rows pointing at a capture that no longer exists, and the note
+ * queue would keep working a job for a recording nobody can read.
+ *
+ * A note job for this capture may be `running` in another invocation at this very moment. That is
+ * safe and deliberately not coordinated with here: the job row goes with the capture, so the
+ * worker's next fenced write matches no row and it moves on. See the concurrency test in
+ * `tests/captureMutations.test.ts` and `fencedUpdate` in `notes/job.ts`.
+ */
+export async function deleteCapture(db: Database, id: string): Promise<boolean> {
+  if (!isUuid(id)) return false
+
+  const [deleted] = await db.delete(captures)
+    .where(eq(captures.id, id))
+    .returning({ id: captures.id })
+  return !!deleted
+}
+
+/**
+ * What a `PATCH` may change about a capture.
+ *
+ * **Absent and `null` are different instructions for `folderId`, and conflating them loses the
+ * user's filing.** Absent means "I am not saying anything about the folder" — a rename sends only
+ * a title. `null` means "take this out of its folder". The natural-looking
+ * `body.folderId ?? capture.folderId` collapses the two, so every rename would silently unfile the
+ * recording it renamed, and nothing on the screen would say so until the user next opened the
+ * folder and found it empty. `updateCapture` distinguishes them with `in`, and both directions are
+ * tested.
+ *
+ * `title` has no such problem: there is no "no title", so absent is the only way to leave it alone
+ * and an explicit null is simply invalid.
+ */
+export interface CaptureUpdate {
+  title?: string
+  folderId?: string | null
+}
+
+export type CaptureUpdateResult =
+  | { ok: true; value: { id: string; title: string; folderId: string | null } }
+  | { ok: false; error: 'not_found' | 'unknown_folder' }
+
+/**
+ * Validates a `PATCH` body, preserving the absent/null distinction described on `CaptureUpdate`:
+ * a key is copied onto the result only if the body actually carried it.
+ *
+ * An empty or whitespace-only title is rejected rather than stored, because a recording with a
+ * blank name is unfindable — it renders as an empty row the user cannot search for, tell apart
+ * from its neighbours, or repair without remembering which one it was. Trimmed for the same
+ * reason: " Lecture 4 " and "Lecture 4" must not sort as two different things. A body that
+ * mentions neither field is rejected too; it is a request that cannot have been meant.
+ */
+export function parseCaptureUpdate(input: unknown): ParseResult<CaptureUpdate> {
+  if (typeof input !== 'object' || input === null) {
+    return { ok: false, error: 'body must be a JSON object' }
+  }
+  const body = input as Record<string, unknown>
+  const patch: CaptureUpdate = {}
+
+  if ('title' in body) {
+    if (typeof body.title !== 'string' || !body.title.trim()) {
+      return { ok: false, error: 'title must be a non-empty string' }
+    }
+    patch.title = body.title.trim()
+  }
+
+  if ('folderId' in body) {
+    if (body.folderId !== null && !isUuid(body.folderId)) {
+      return { ok: false, error: 'folderId must be a folder id, or null to unfile' }
+    }
+    patch.folderId = body.folderId as string | null
+  }
+
+  if (!('title' in patch) && !('folderId' in patch)) {
+    return { ok: false, error: 'body must contain title or folderId' }
+  }
+  return { ok: true, value: patch }
+}
+
+/**
+ * Apply a parsed patch. Renaming and filing are the same endpoint because they are the same
+ * operation on the same row, and a client that does both at once should not have to make two
+ * requests that can half-fail.
+ *
+ * The folder is checked to exist before the reference is stored, rather than letting the foreign
+ * key raise: a dangling `folderId` is impossible either way, but a 400 that says which field was
+ * wrong is something the phone can show a person, and a constraint violation is a 500 that it
+ * cannot. The check and the write share a transaction, so the only way to lose that race is for
+ * the folder to be deleted between the two statements — a single-user app, one statement wide —
+ * and the foreign key is still what makes the outcome safe when it happens: the write fails, the
+ * transaction rolls back, and no dangling reference is stored. The same reasoning `enqueueNoteJob`
+ * applies to its own unfenced read-then-write.
+ *
+ * Returns the fields that can have changed rather than the whole capture. A rename must not drag a
+ * 90-minute lecture's transcript back across the wire to confirm itself, and nothing else about
+ * the capture moved — the caller is holding the rest already.
+ */
+export async function updateCapture(
+  db: Database, id: string, patch: CaptureUpdate,
+): Promise<CaptureUpdateResult> {
+  if (!isUuid(id)) return { ok: false, error: 'not_found' }
+
+  return db.transaction(async (tx) => {
+    // `in`, not `??`. See `CaptureUpdate`: `folderId: null` is an instruction, not a missing value.
+    const refiling = 'folderId' in patch
+    const target = patch.folderId ?? null
+
+    if (refiling && target !== null && !await folderExists(tx, target)) {
+      return { ok: false, error: 'unknown_folder' } as const
+    }
+
+    const [row] = await tx.update(captures)
+      .set({
+        ...(patch.title === undefined ? {} : { title: patch.title }),
+        // Spread conditionally rather than passing `folderId: undefined`, so that "leave it alone"
+        // never reaches the query builder as a value it has to be trusted to drop.
+        ...(refiling ? { folderId: target } : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(captures.id, id))
+      .returning({
+        id: captures.id, title: captures.title, folderId: captures.folderId,
+      })
+
+    if (!row) return { ok: false, error: 'not_found' } as const
+    return { ok: true, value: row } as const
+  })
 }
