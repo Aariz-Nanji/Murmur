@@ -5,13 +5,39 @@ import Observation
 // For UIApplication.didBecomeActiveNotification — see observeInterruptions().
 import UIKit
 
-/// Records a lecture to disk as AAC, and survives everything a phone does during one.
+/// Records a lecture to disk as uncompressed LPCM in a CAF, and survives everything a phone does
+/// during one — including being killed.
 ///
 /// Deliberately unclever, because a lecture happens once (§4):
 /// - `AVAudioRecorder` writes continuously to a file, so a crash costs seconds, not the lecture.
 /// - The audio background mode keeps it running through screen lock.
 /// - Interruptions pause and resume; the gap becomes a segment boundary rather than silence
 ///   nobody knows about.
+///
+/// **The first of those was false until this build, and that is what the format change is for.**
+/// The file used to be AAC in an `.m4a`, and an `.m4a`'s index — the `moov` atom — is written by
+/// `stop()` and at no other time. Killing the process eight seconds into a recording left ~40 KB
+/// on disk that `AVAudioFile` refuses to open at all: `kAudioFileInvalidFileError`, no frames, no
+/// transcript, nothing to recover. Not "a crash costs seconds" — a crash cost the lecture, and it
+/// was reproduced twice. LPCM in a CAF is the whole repair, and it is one dictionary value: CAF is
+/// specified so that a reader can determine how much audio a file holds even when the header's
+/// size field has never been finalised (`mChunkSize = -1` is a documented "still recording"
+/// state), so a killed recording reads back as everything written up to the moment it died. WAV
+/// and AAC-in-CAF were both tried and both open with `length == 0`; only LPCM-in-CAF works.
+///
+/// It costs disk — 32 KB/s against AAC's 4 KB/s, so ~173 MB for a 90-minute lecture rather than
+/// ~22 MB. `DiskSpaceGuard.lpcmBytesPerSecond` moved with it, in the same change, because a guard
+/// that promises eighty minutes to a phone with ten left is worse than no guard.
+///
+/// The second thing it buys is that the file can be *read while it is being written*, which is
+/// what `LiveTranscriptionService` does. Nothing about capture changes for that: the live pass is
+/// a separate reader of a file this class never stops writing.
+///
+/// Note what did **not** change. Capture is still `AVAudioRecorder`, not `AVAudioEngine` with a
+/// tap. `AVAudioRecorder` does its work in `mediaserverd` — a separate real-time process — so no
+/// amount of on-device inference in this app can starve it, and route changes are handled for us.
+/// A tap would put capture on a render thread inside this process, next to a 461 MB speech model.
+/// That trade is not worth making on the one path that must never drop a sample.
 ///
 /// Every decision about *what the interruption means* lives in `RecordingSession`, which is pure
 /// and tested. This class is the plumbing that feeds it.
@@ -40,6 +66,17 @@ public final class AudioRecorderService {
     public private(set) var level: Float = 0
     public private(set) var elapsed: TimeInterval = 0
     public private(set) var diskWarning: DiskSpaceGuard.Warning = .none
+
+    /// The transcript-so-far, for the lower half of the recording screen.
+    ///
+    /// Owned here rather than by the recording screen, and that is the difference between a
+    /// preview and a preview that works: the screen can be minimised mid-lecture, and a pass owned
+    /// by a view would stop when the user went back to the library and restart from sample zero
+    /// when they came back. This object's lifetime is the recording's.
+    ///
+    /// Reading it is free and ignoring it is free. Nothing in this class waits on it, branches on
+    /// it, or fails because of it — see `LiveTranscriptionService`.
+    public let live = LiveTranscriptionService()
 
     /// The last few seconds of input level, for the waveform on the recording screen.
     ///
@@ -101,15 +138,36 @@ public final class AudioRecorderService {
         return base
     }
 
-    /// Where a capture's audio lives on this phone.
+    /// Where a capture's audio is written. New recordings are always CAF.
     ///
-    /// The one place that knows the naming rule. It used to be written out inline in `start()`
-    /// alone, which was fine while nothing else ever had to *find* a recording again — and stopped
-    /// being fine the moment something had to delete one. Two copies of "clientId, lowercased,
-    /// dot m4a" is precisely the kind of duplication that leaves a file behind for ever when one
-    /// of them changes.
+    /// The one place that knows the naming rule *used* to be this function, written out inline in
+    /// `start()` — which was fine while nothing else ever had to find a recording again, and
+    /// stopped being fine the moment something had to delete one. The rule itself now lives in
+    /// `RecordingFile`, in MurmurKit, and these three are the directory applied to it.
+    ///
+    /// **It moved because the rule gained a migration.** Recordings were `.m4a` before this build
+    /// and are `.caf` after it, both are on disk on a phone that has been updated, and "which
+    /// names might this recording have?" is the kind of question whose wrong answer leaves a file
+    /// nothing can ever delete. That deserves a test, and nothing in this file can have one:
+    /// neither test runner can reach a `@MainActor` class built on `AVAudioRecorder`. See
+    /// `RecordingFile`.
     public static func recordingURL(for clientId: UUID) -> URL {
-        recordingsDirectory.appendingPathComponent("\(clientId.uuidString.lowercased()).m4a")
+        RecordingFile.url(for: clientId, in: recordingsDirectory)
+    }
+
+    /// Every path this capture's audio could be at, whether or not anything is there.
+    /// What the delete path iterates — see `CaptureCoordinator.discardAudio`.
+    public static func possibleRecordingURLs(for clientId: UUID) -> [URL] {
+        RecordingFile.possibleURLs(for: clientId, in: recordingsDirectory)
+    }
+
+    /// The capture's audio as it actually exists on this phone, or nil if it is gone.
+    ///
+    /// Prefers `.caf`, falls back to `.m4a`. A capture recorded before this build and never synced
+    /// — the one case where the phone still holds a `.m4a` — is found here rather than treated as
+    /// having no audio at all.
+    public static func existingRecordingURL(for clientId: UUID) -> URL? {
+        RecordingFile.existingURL(for: clientId, in: recordingsDirectory)
     }
 
     // MARK: - Lifecycle
@@ -131,7 +189,16 @@ public final class AudioRecorderService {
 
         let audio = AVAudioSession.sharedInstance()
         do {
-            try audio.setCategory(.playAndRecord, mode: .spokenAudio, options: [.allowBluetooth])
+            // **`.default` and not `.spokenAudio`, and it is not a cosmetic choice.**
+            //
+            // The SDK header is explicit: `.spokenAudio` is for apps that *play* continuous spoken
+            // content — audiobooks, podcasts, navigation — and what it asks the system for is to be
+            // **interrupted** rather than ducked when something else starts speaking. On a
+            // `.playAndRecord` session whose entire purpose is capture, that is an app announcing
+            // "please interrupt me whenever anything speaks", which is plausibly a cause of the
+            // interruptions this class works so hard to recover from rather than a defence against
+            // them. `.default` makes no such request.
+            try audio.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth])
             try audio.setActive(true)
         } catch {
             throw RecordingError.engineFailed(error.localizedDescription)
@@ -140,11 +207,29 @@ public final class AudioRecorderService {
         var newSession = RecordingSession(type: type)
         let url = Self.recordingURL(for: newSession.clientId)
 
+        // **Uncompressed, in a CAF. This dictionary is the entire crash-survivability fix.**
+        //
+        // See the note on the type. AAC in an `.m4a` writes its index only on `stop()`, so a
+        // process killed mid-lecture leaves a file that cannot be opened at all. LPCM in a CAF can
+        // be read up to whatever was written, by a reader that does not need the header to have
+        // been finalised — which also makes the live pass possible, since the same property is
+        // what lets a file be read while it is still being written.
+        //
+        // 16 kHz mono 16-bit, because that is exactly what the model wants: `AVAudioFile` hands a
+        // file in this format back as Float32/16 kHz/mono, so the decode path needs no sample-rate
+        // conversion, no channel mixing and no `AVAudioConverter` at all.
+        //
+        // Settings and nothing else — no new capture code, no engine, no tap. That is the point:
+        // the lifecycle, the interruption handling, the pause/resume append behaviour and the
+        // metering all carry on working unchanged, because none of them knows what is in the file.
         let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 16_000,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 32_000,
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: AudioFormat.sampleRate,
+            AVNumberOfChannelsKey: AudioFormat.channelCount,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
         ]
 
         do {
@@ -170,6 +255,12 @@ public final class AudioRecorderService {
         recordableSeconds = guardian.maximumRecordableSeconds
         observeInterruptions()
         startTicking()
+
+        // **Last, and after the recording is definitely running.** Everything above this line can
+        // throw, and a preview started before the microphone was open would be tailing a file that
+        // may never exist. Nothing below depends on it: `start` has already returned successfully
+        // as far as the recording is concerned, and this call cannot throw.
+        live.start(recordingAt: url, clientId: newSession.clientId)
     }
 
     public func stop() -> URL? {
@@ -178,6 +269,10 @@ public final class AudioRecorderService {
         session?.finish(at: ProcessInfo.processInfo.systemUptime)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         stopObserving()
+        // Does not wait. The preview is cancelled and this returns; a chunk already inside the
+        // model finishes on its own and its result goes nowhere. Awaiting it would make Stop as
+        // slow as the slowest inference, on the one button that must feel immediate.
+        live.stop()
         level = 0
         envelope.reset()
         waveform.reset()
@@ -194,10 +289,11 @@ public final class AudioRecorderService {
     ///
     /// Three things happen and each one is load-bearing:
     ///
-    /// - `AVAudioRecorder.pause()` rather than `stop()`. `stop()` finalises the `.m4a` and closes
-    ///   it; a later `record()` on the same URL starts a *new* file and the first half of the
-    ///   lecture is overwritten. `pause()` leaves the file open and `record()` appends to it, which
-    ///   is what "resume must append to the same recording" means at the AVFoundation level.
+    /// - `AVAudioRecorder.pause()` rather than `stop()`. `stop()` closes the file; a later
+    ///   `record()` on the same URL starts a *new* one and the first half of the lecture is
+    ///   overwritten. `pause()` leaves the file open and `record()` appends to it, which is what
+    ///   "resume must append to the same recording" means at the AVFoundation level. Unchanged by
+    ///   the move to CAF — this is recorder lifecycle, not container behaviour.
     /// - The session banks its time and records a segment boundary — the same mechanism a phone
     ///   call goes through. See `RecordingSession.pause(at:)`.
     /// - The 20 Hz ticker is invalidated. Nothing it computes can change while paused: `elapsed`
@@ -285,11 +381,18 @@ public final class AudioRecorderService {
         // pocket for the rest of the lecture — and iOS will suspend the app and, under memory
         // pressure, terminate it outright. There is no notification for that.
         //
-        // What terminating costs here is not "the pause is forgotten". `AVAudioRecorder` writes an
-        // `.m4a`, and an `.m4a` is only playable once `stop()` has written its index — a file whose
-        // recorder was killed mid-recording has no `moov` atom, so `AVAudioFile` cannot open it and
-        // the lecture cannot be transcribed. That is the whole lecture, not the paused part of it,
-        // and §4 says a lecture happens once.
+        // What terminating costs here used to be the whole lecture: the file was an `.m4a`, which
+        // is only readable once `stop()` has written its `moov` atom, so a recorder killed while
+        // paused left a file `AVAudioFile` could not open at all. **The CAF change removes that
+        // half of the argument** — a terminated recording now reads back as everything written up
+        // to the kill.
+        //
+        // This behaviour stays anyway, and the remaining half is enough on its own: a suspended
+        // app is not recording, so a user who pauses, locks the phone and pockets it for forty
+        // minutes gets forty minutes of *nothing*, and no notification tells the app it was
+        // suspended. Losing audio the user meant to skip is the cheaper mistake than losing the
+        // rest of the lecture. What has changed is the consequence of being wrong about it, which
+        // is now bounded rather than total.
         //
         // So: **leaving the foreground while paused resumes the recording.** Capture restarts, the
         // audio background mode applies again, and the app stays alive through lock and through the
@@ -359,9 +462,9 @@ public final class AudioRecorderService {
     /// The app is going into the background with the recording paused — get capturing again.
     ///
     /// See the note in `observeInterruptions()` for why this is not optional. In short: a paused
-    /// recorder does not hold the audio background mode, a suspended app can be terminated without
-    /// warning, and an `.m4a` whose recorder was terminated has no index and cannot be read back at
-    /// all. Resuming trades audio the user wanted to skip for a lecture that survives.
+    /// recorder does not hold the audio background mode, so a suspended app is an app recording
+    /// nothing, and the user is not told. Resuming trades audio they wanted to skip for the rest
+    /// of the lecture.
     ///
     /// A failure here is not a dead end. `resumeFromPause` hands the session to the interruption
     /// machinery when the microphone is genuinely unavailable, and that path retries on `.ended`

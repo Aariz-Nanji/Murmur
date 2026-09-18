@@ -405,22 +405,49 @@ public struct MurmurAPIClient: CaptureSyncing {
         }
     }
 
-    /// Make a folder.
+    /// Make a folder, optionally with a colour the user picked.
     ///
     /// Not idempotent on the name, deliberately, and this must not paper over that: two folders
     /// called "Week 3" are the user's business, and returning an existing one instead would file
     /// the next recording somewhere they did not choose.
-    public func createFolder(name: String) async throws -> Folder {
-        try await sendFolderName(
-            name, method: "POST", path: "api/folders", failure: "unreadable new folder"
+    ///
+    /// `tint: nil` omits the key, which is what every build before colours sent and what the server
+    /// reads as "the user did not choose" — so the folder comes back with a null tint and the phone
+    /// derives it. On a create, absent and null mean the same thing; see `FolderCreation`.
+    public func createFolder(name: String, tint: FolderTint? = nil) async throws -> Folder {
+        try await sendFolderBody(
+            try FolderCreation(name: name, tint: tint),
+            method: "POST", path: "api/folders", failure: "unreadable new folder"
         )
     }
 
-    /// Rename a folder. Nothing filed in it is rewritten — the name lives on the folder row alone.
-    public func renameFolder(id: String, name: String) async throws -> Folder {
-        try await sendFolderName(
-            name, method: "PATCH", path: "api/folders/\(id)", failure: "unreadable renamed folder"
+    /// Rename a folder, recolour it, or both.
+    ///
+    /// The body is `FolderUpdate`'s hand-written encoding, which is the only thing standing between
+    /// a rename and a silently reset colour: the server distinguishes an absent `tint` from
+    /// `tint: null`, and a synthesised `Encodable` cannot. Read the comment on that type before
+    /// touching this.
+    @discardableResult
+    public func updateFolder(id: String, _ update: FolderUpdate) async throws -> Folder {
+        // Refused here rather than sent and rejected: the server's `400 body must contain name or
+        // tint` says the same thing a round trip later, by which point the user is on a spinner.
+        guard update.changesSomething else { throw CaptureEditError.nothingToChange }
+
+        return try await sendFolderBody(
+            update, method: "PATCH", path: "api/folders/\(id)",
+            failure: "unreadable edited folder"
         )
+    }
+
+    /// Rename a folder and say nothing about its colour. Nothing filed in it is rewritten — the
+    /// name lives on the folder row alone.
+    ///
+    /// Kept as its own call, on top of `updateFolder`, because "rename" is what three call sites
+    /// actually mean and `FolderUpdate.rename(to:)` is the thing that guarantees no `tint` key goes
+    /// out with it. A call site building its own `FolderUpdate` from a sheet's state is the one
+    /// that resets a colour it never meant to touch.
+    public func renameFolder(id: String, name: String) async throws -> Folder {
+        try await updateFolder(id: id, FolderUpdate.rename(to: name))
     }
 
     /// Delete a folder. **Every recording in it survives, unfiled.**
@@ -445,22 +472,23 @@ public struct MurmurAPIClient: CaptureSyncing {
         }
     }
 
-    /// The shared body of `createFolder` and `renameFolder`, which differ only in verb and path.
+    /// The shared plumbing of `createFolder` and `updateFolder`, which differ only in verb, path
+    /// and body.
     ///
-    /// Shared so the two cannot drift on what a name is — the backend keeps them together in
-    /// `parseFolderName` for the same reason.
-    private func sendFolderName(
-        _ name: String, method: String, path: String, failure: String
+    /// Shared down to the request and no further. The *bodies* are deliberately two types with two
+    /// encoders — see `FolderCreation` and `FolderUpdate` — because the two endpoints disagree
+    /// about what an absent `tint` means, and one body type shared between them is how that
+    /// disagreement gets flattened into a bug. What is genuinely common is the envelope: the
+    /// authorisation header, the timeout, and what an unreadable response means.
+    private func sendFolderBody(
+        _ body: some Encodable, method: String, path: String, failure: String
     ) async throws -> Folder {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw CaptureEditError.blankFolderName }
-
         var request = authorised(URLRequest(url: baseURL.appendingPathComponent(path)))
         request.httpMethod = method
         // One insert or one update. See `standard`.
         request.timeoutInterval = timeouts.standard
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONEncoder().encode(["name": trimmed])
+        request.httpBody = try JSONEncoder().encode(body)
 
         let (data, status) = try await Self.send(request, using: session)
         try Self.throwIfFailure(status: status, data: data)

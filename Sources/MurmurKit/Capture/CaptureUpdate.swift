@@ -14,6 +14,10 @@ public enum CaptureEditError: LocalizedError, Equatable, Sendable {
     /// A `PATCH` that asks for neither a title nor a filing. The server answers `400`; this is
     /// the same refusal without the trip.
     case nothingToChange
+    /// A folder was asked to wear `FolderTint.none`, which is the unfiled neutral rather than a
+    /// colour. The Postgres enum has no such member, so the server answers `400 invalid_payload`;
+    /// this is that refusal made unreachable instead. See `FolderUpdate.Tinting`.
+    case unassignableTint
 
     public var errorDescription: String? {
         switch self {
@@ -23,19 +27,28 @@ public enum CaptureEditError: LocalizedError, Equatable, Sendable {
             return "A folder needs a name. Type one, or cancel."
         case .nothingToChange:
             return "Nothing was changed."
+        case .unassignableTint:
+            return "That is not a colour a folder can be given."
         }
     }
 }
 
 /// What a `PATCH /api/captures/{id}` asks the server to change.
 ///
-/// **Absent and `null` are different requests, and an `Optional` field cannot express the
+/// **Absent and `null` are different requests, and an `Optional` field is the wrong shape for the
 /// difference.** Omitting `folderId` means "I am not saying anything about the filing"; sending
-/// `folderId: null` means "take this out of its folder". `Encodable` synthesis collapses the two:
-/// a `var folderId: String?` encodes `nil` as JSON `null`, so a plain struct with an optional
-/// field turns *every rename into an unfiling* — silently, with nothing on screen to say a term's
-/// worth of lectures just left their folder. The backend spells this out on its own `CaptureUpdate`
-/// and tests both directions; this is the client half of the same contract.
+/// `folderId: null` means "take this out of its folder". An optional has two states for three
+/// meanings, so one of them has to be lost — and the one that gets lost is "say nothing", which
+/// turns *every rename into an unfiling*: silently, with nothing on screen to say a term's worth of
+/// lectures just left their folder. The backend spells this out on its own `CaptureUpdate` and
+/// tests both directions; this is the client half of the same contract.
+///
+/// This comment used to say that `Encodable` synthesis is what writes the `null`. **It is not**, and
+/// the correction is worth keeping because the wrong version sends people looking in the wrong
+/// place: synthesis emits `encodeIfPresent` for an `Optional` stored property, so a plain struct
+/// *omits* the key. Measured rather than assumed — `FolderEditingTests` pins it. What does write a
+/// null is `container.encode(optional, forKey:)`, one character away from the `encodeIfPresent`
+/// below, and a `[String: String?]` dictionary literal. See `FolderUpdate`, which lists both.
 ///
 /// So filing is an enum with three cases rather than an optional with two, `encode(to:)` is
 /// written by hand, and `Tests/MurmurTests/CaptureEditingTests.swift` asserts on the actual bytes

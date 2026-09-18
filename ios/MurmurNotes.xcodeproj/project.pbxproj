@@ -13,6 +13,9 @@
 		A1001008 /* FrostedBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001007 /* FrostedBackdrop.swift */; };
 		A1001018 /* LibraryCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001017 /* LibraryCards.swift */; };
 		A100101E /* MoveToFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100101D /* MoveToFolderSheet.swift */; };
+		A1001031 /* SheetChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001030 /* SheetChrome.swift */; };
+		A1001033 /* FoldersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001032 /* FoldersView.swift */; };
+		A1001035 /* FolderEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001034 /* FolderEditSheet.swift */; };
 		A100100A /* Figtree-Black.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001009 /* Figtree-Black.ttf */; };
 		A100100C /* Figtree-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100B /* Figtree-ExtraBold.ttf */; };
 		A100100E /* Inter-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100D /* Inter-Medium.ttf */; };
@@ -24,6 +27,8 @@
 		A1000002 /* MurmurNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* MurmurNotesApp.swift */; };
 		A1000006 /* MurmurKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000005 /* MurmurKit */; };
 		A1000008 /* AudioRecorderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000007 /* AudioRecorderService.swift */; };
+		A1001021 /* GrowingAudioFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001020 /* GrowingAudioFile.swift */; };
+		A1001023 /* LiveTranscriptionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001022 /* LiveTranscriptionService.swift */; };
 		A1000012 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000011 /* KeychainStore.swift */; };
 		A1000014 /* DeviceEnrolment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000013 /* DeviceEnrolment.swift */; };
 		A1000016 /* CaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000015 /* CaptureCoordinator.swift */; };
@@ -50,10 +55,15 @@
 		A1001015 /* OFL-Inter.txt */ = {isa = PBXFileReference; lastKnownFileType = file; path = OFL-Inter.txt; sourceTree = "<group>"; };
 		A1001017 /* LibraryCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCards.swift; sourceTree = "<group>"; };
 		A100101D /* MoveToFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveToFolderSheet.swift; sourceTree = "<group>"; };
+		A1001030 /* SheetChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetChrome.swift; sourceTree = "<group>"; };
+		A1001032 /* FoldersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoldersView.swift; sourceTree = "<group>"; };
+		A1001034 /* FolderEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderEditSheet.swift; sourceTree = "<group>"; };
 		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
 		A1000900 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A1000007 /* AudioRecorderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderService.swift; sourceTree = "<group>"; };
+		A1001020 /* GrowingAudioFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrowingAudioFile.swift; sourceTree = "<group>"; };
+		A1001022 /* LiveTranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTranscriptionService.swift; sourceTree = "<group>"; };
 		A1000010 /* MurmurNotes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MurmurNotes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000011 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		A1000013 /* DeviceEnrolment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceEnrolment.swift; sourceTree = "<group>"; };
@@ -110,6 +120,7 @@
 				A1001003 /* MurmurTheme.swift */,
 				A1001005 /* MurmurTypography.swift */,
 				A1001007 /* FrostedBackdrop.swift */,
+				A1001030 /* SheetChrome.swift */,
 			);
 			path = Design;
 			sourceTree = "<group>";
@@ -148,6 +159,8 @@
 			isa = PBXGroup;
 			children = (
 				A1000007 /* AudioRecorderService.swift */,
+				A1001020 /* GrowingAudioFile.swift */,
+				A1001022 /* LiveTranscriptionService.swift */,
 			);
 			path = Recording;
 			sourceTree = "<group>";
@@ -181,6 +194,8 @@
 				A1000109 /* SettingsView.swift */,
 				A1001017 /* LibraryCards.swift */,
 				A100101D /* MoveToFolderSheet.swift */,
+				A1001032 /* FoldersView.swift */,
+				A1001034 /* FolderEditSheet.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -269,6 +284,8 @@
 			files = (
 				A1000002 /* MurmurNotesApp.swift in Sources */,
 				A1000008 /* AudioRecorderService.swift in Sources */,
+				A1001021 /* GrowingAudioFile.swift in Sources */,
+				A1001023 /* LiveTranscriptionService.swift in Sources */,
 				A1000012 /* KeychainStore.swift in Sources */,
 				A1000014 /* DeviceEnrolment.swift in Sources */,
 				A1000016 /* CaptureCoordinator.swift in Sources */,
@@ -284,6 +301,9 @@
 				A1001008 /* FrostedBackdrop.swift in Sources */,
 				A1001018 /* LibraryCards.swift in Sources */,
 				A100101E /* MoveToFolderSheet.swift in Sources */,
+				A1001031 /* SheetChrome.swift in Sources */,
+				A1001033 /* FoldersView.swift in Sources */,
+				A1001035 /* FolderEditSheet.swift in Sources */,
 				A1000202 /* QuickActions.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

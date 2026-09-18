@@ -35,6 +35,13 @@ struct CaptureCard: View {
 
     let capture: CaptureSummary
     let size: CaptureCardSize
+    /// What colour this card is, worked out by the screen that owns the folder list.
+    ///
+    /// Passed in rather than derived here, and that is a change of ownership rather than a
+    /// convenience: a folder's colour can now be one the user *chose*, which lives on the `Folder`
+    /// and not in the capture's id — so the answer needs the folder list, and a card has no
+    /// business holding one. See `MurmurTheme.tint(forFolder:in:)`.
+    let tint: FolderTint
     /// Which folder this is filed in, when the library is not already showing one folder's worth.
     /// Nil both for an unfiled recording and for a single-folder view, where repeating the name on
     /// every card says nothing.
@@ -50,8 +57,6 @@ struct CaptureCard: View {
     @Environment(\.murmurTheme) private var theme
 
     var body: some View {
-        let tint = theme.tint(forFolder: capture.folderId)
-
         ZStack(alignment: .topTrailing) {
             NavigationLink {
                 CaptureDetailView(summary: capture)

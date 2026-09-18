@@ -183,6 +183,22 @@ extension MurmurTextStyle {
         metrics: .largeTitle, maxSize: 96
     )
 
+    /// "Folders", "Settings" — a screen that is presented over another one.
+    ///
+    /// 46 rather than the library's 64, from the design file, and the difference is doing a job: a
+    /// sheet sits over the library, so a title at the library's size would read as the same screen
+    /// rather than as something laid on top of it. Same face and the same tight tracking, so it is
+    /// recognisably the same family of screen.
+    ///
+    /// `maxSize: 72` against the display style's 96 for the same reason the display style is capped
+    /// at all — see there. These screens have less below the fold to lose: Settings' first group
+    /// would be off the bottom of an iPhone at `accessibility5` if this scaled unbounded, and the
+    /// views that use it pair the cap with `minimumScaleFactor`.
+    static let screenTitle = MurmurTextStyle(
+        face: .displayBlack, size: 46, lineHeight: 46, tracking: -0.035,
+        metrics: .largeTitle, maxSize: 72
+    )
+
     /// The empty state's heading, and anything else that has to carry a screen on its own.
     static let title = MurmurTextStyle(
         face: .displayExtraBold, size: 28, lineHeight: 33, tracking: -0.025,

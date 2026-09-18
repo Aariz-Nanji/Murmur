@@ -164,8 +164,10 @@ struct RecordingView: View {
             // when there is nothing to say, a padding modifier is a gap with nothing in it.
             pausedNotice
 
-            // The gap the transcript will fill. Uncapped, so it takes whatever is left over.
-            Spacer(minLength: 24)
+            // **The gap the transcript was left for, now filled.** Uncapped, so it takes whatever
+            // is left over — and when there is nothing to show it collapses to the `Spacer` this
+            // used to be, so a lecture with no preview looks exactly as it did before.
+            LiveTranscriptPanel(live: recorder.live, gutter: theme.metrics.gutter)
         }
         .frame(maxWidth: .infinity)
     }
@@ -517,6 +519,172 @@ private struct RecordingStatePill: View {
         case .finished: return "STOPPED"
         case .idle, .recording: return "RECORDING"
         }
+    }
+}
+
+// MARK: - "HEARING"
+
+/// The transcript so far, in the lower half of the screen that was left empty for it.
+///
+/// ### What it is, said on the screen rather than in a comment
+///
+/// This is a **preview**. The transcript that gets kept is made after Stop, from the finished
+/// file, and it is the one that is sent and stored. So this panel is allowed to be behind, to have
+/// a gap in it, or to stop entirely — and when it does, it says so in a sentence that also says
+/// the recording is fine. A blank panel with no explanation is the failure mode to avoid: on a
+/// screen whose whole job is answering "is this working?", silence reads as breakage.
+///
+/// ### Why newest at the bottom
+///
+/// Older lines sit above, faded, and the newest is at the foot of the column nearest the
+/// controls. Text therefore arrives where the eye already is and pushes the rest up, which is how
+/// every live-captioning surface behaves; newest-at-top would mean the line a person is reading
+/// jumps down the screen every thirty seconds.
+///
+/// The fade is `ink` at decreasing opacity rather than `inkMuted` — a token would have given two
+/// steps, and what this needs is a ramp. It is a recency cue and nothing is *identified* by it:
+/// the newest line, the one that has to be readable, is `ink` at full strength (13.21:1), and the
+/// faded ones are context a person is finished with.
+///
+/// ### Cost
+///
+/// Three `Text` views that change once every thirty seconds, inside a screen that is lit for
+/// ninety minutes. No animation, no timer, and no `ScrollView`: a scroll view here would be a
+/// gesture target over the lower half of the recording screen, competing with nothing the user
+/// wants and capable of leaving the transcript scrolled away from the live end.
+private struct LiveTranscriptPanel: View {
+
+    let live: LiveTranscriptionService
+    let gutter: CGFloat
+
+    @Environment(\.murmurTheme) private var theme
+
+    /// How many lines back are kept on screen. Three at 30 s a chunk is the last ninety seconds,
+    /// which is about as far back as anyone glances — and the cap is what stops a ninety-minute
+    /// lecture handing SwiftUI a column of 180 `Text` views to lay out.
+    private static let visibleLines = 3
+
+    @ViewBuilder
+    var body: some View {
+        // Nothing to say: collapse to exactly the spacer that was here before the preview
+        // existed, so a build with no model, or a lecture before the first chunk lands, lays out
+        // identically to the screen that shipped without this.
+        if case .off = live.state {
+            Spacer(minLength: 24)
+        } else {
+            content
+                .padding(.horizontal, gutter)
+                .padding(.top, 28)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+
+    private var content: some View {
+        let palette = theme.palette
+        let lines = live.transcript.recent(Self.visibleLines)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            header
+
+            if lines.isEmpty {
+                if let note {
+                    Text(note)
+                        .murmurText(.body)
+                        .foregroundStyle(palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                // Oldest first, so the array order is the visual order and the newest ends up at
+                // the bottom without a `reversed()` anywhere. `enumerated` gives the distance from
+                // the newest, which is what the opacity ramp is keyed on.
+                ForEach(lines) { line in
+                    Text(line.text)
+                        .murmurText(.body)
+                        .foregroundStyle(palette.ink)
+                        .opacity(opacity(forLineAt: line, in: lines))
+                        .lineLimit(line.id == lines.last?.id ? 3 : 2)
+                        .truncationMode(.head)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // One element, read as one sentence. VoiceOver stepping through three separate
+        // partial-transcript paragraphs on a recording screen is noise; what a person wants to
+        // know is what was heard, and that it is a preview.
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var header: some View {
+        let palette = theme.palette
+
+        return HStack(spacing: 8) {
+            Circle()
+                // The same grammar as the status pill at the top: `recording` means "this is
+                // running", `inkMuted` means it is not. Deliberately not `accent` — nothing here
+                // is pressable.
+                .fill(isRunning ? palette.recording : palette.inkMuted)
+                .frame(width: 7, height: 7)
+
+            Text(label)
+                .murmurText(.caption)
+                .foregroundStyle(palette.inkMuted)
+                .lineLimit(1)
+        }
+    }
+
+    private var isRunning: Bool {
+        if case .listening = live.state { return true }
+        return false
+    }
+
+    private var label: String {
+        switch live.state {
+        case .listening: return "HEARING"
+        case .starting: return "GETTING READY"
+        case .resting: return "PAUSED FOR NOW"
+        case .unavailable: return "NOT LISTENING"
+        case .off: return ""
+        }
+    }
+
+    /// The sentence shown before any text has arrived, and whenever there will not be any.
+    ///
+    /// Every branch says what happens to the *recording*, because that is the only question a
+    /// person has when a panel on the recording screen stops producing text.
+    private var note: String? {
+        switch live.state {
+        case .starting:
+            return "Getting the transcriber ready. The recording is already running."
+        case .listening:
+            return "Words will appear here about half a minute behind you."
+        case .resting(.heat):
+            return "Your phone is warm, so this preview has stood down. The recording carries on, and the full transcript is made after you stop."
+        case .resting(.memory):
+            return "Paused the preview to keep memory free for the recording. The full transcript is made after you stop."
+        case .unavailable:
+            return "No live preview this time. The recording is fine, and the transcript is made after you stop."
+        case .off:
+            return nil
+        }
+    }
+
+    /// Full strength for the newest line, then down the ramp.
+    private func opacity(forLineAt line: LiveTranscript.Line, in lines: [LiveTranscript.Line]) -> Double {
+        guard let index = lines.firstIndex(where: { $0.id == line.id }) else { return 1 }
+        let fromNewest = lines.count - 1 - index
+        switch fromNewest {
+        case 0: return 1
+        case 1: return 0.45
+        default: return 0.25
+        }
+    }
+
+    private var accessibilityLabel: String {
+        let heard = live.transcript.recent(Self.visibleLines).map(\.text).joined(separator: " ")
+        if heard.isEmpty { return note ?? label }
+        return "Heard so far, a preview. \(heard)"
     }
 }
 

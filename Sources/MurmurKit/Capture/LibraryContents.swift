@@ -123,15 +123,40 @@ public enum LibraryAction: CaseIterable, Equatable, Sendable {
     /// which slice is on screen, which is exactly the sort of thing not to work out locally.
     case fileCapture
 
+    /// A folder was made. No recording moved, so no row is added or removed — but the folder list
+    /// changed, and rows and folders come back from the server together in one fetch. See
+    /// `LibraryRefresh.rows`.
+    case createFolder
+
+    /// A folder was renamed, recoloured, or both.
+    ///
+    /// This looks like it should not touch the rows at all, and it does. A card's footer names the
+    /// folder it is filed in, and — since folders can carry a colour the user chose — a card's
+    /// *fill* is that folder's tint. Recolouring a folder repaints every recording in it. Nothing
+    /// is added or removed, so the row count is untouched, which is why this is a re-read rather
+    /// than a local edit.
+    case editFolder
+
+    /// A folder was deleted. **Every recording in it survives, unfiled** — so if the library is
+    /// showing that folder, every row on screen moves; if it is showing All, every row that was in
+    /// it changes colour and loses its footer. Neither is something to work out locally.
+    case deleteFolder
+
     /// Whether the screen puts the rows right itself, on the spot, the moment the server confirms.
     ///
     /// True for exactly one case, and it should stay that way unless there is a reason as good as
     /// delete's. Every local edit is a second opinion about what the server holds, and a second
     /// opinion is a thing that can be wrong.
+    ///
+    /// **Note what this means for the folder screens.** Renaming or recolouring a folder from the
+    /// edit sheet is `false` here, so the sheet must not also poke the rows itself: the only thing
+    /// it does is publish, the library reloads once, and `show(_:)` is called once. The delete
+    /// crash came from a screen doing both halves, and a sheet is exactly where the second half
+    /// gets added by somebody who cannot see the first.
     public var rewritesRowsOnTheSpot: Bool {
         switch self {
         case .deleteCapture: return true
-        case .renameCapture, .fileCapture: return false
+        case .renameCapture, .fileCapture, .createFolder, .editFolder, .deleteFolder: return false
         }
     }
 
@@ -145,6 +170,15 @@ public enum LibraryAction: CaseIterable, Equatable, Sendable {
         case .deleteCapture: return LibraryRefresh(rows: false, folders: true)
         case .renameCapture: return LibraryRefresh(rows: true, folders: true)
         case .fileCapture: return LibraryRefresh(rows: true, folders: true)
+        // All three folder actions re-read both, and `rows: true` is not padding on the first of
+        // them: the library fetches rows and folders in one request, so "re-read the folders" after
+        // a create is *spelled* `rows: true`. See `LibraryRefresh.rows`. The alternative —
+        // `rows: false, folders: true` — routes through `reloadFolders()`, which is the path that
+        // exists to be safe during a row-removal animation, and using it where no row was removed
+        // buys nothing and hides which actions genuinely need it.
+        case .createFolder: return LibraryRefresh(rows: true, folders: true)
+        case .editFolder: return LibraryRefresh(rows: true, folders: true)
+        case .deleteFolder: return LibraryRefresh(rows: true, folders: true)
         }
     }
 }

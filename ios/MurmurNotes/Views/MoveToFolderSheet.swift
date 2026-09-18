@@ -46,7 +46,7 @@ struct MoveToFolderSheet: View {
         let palette = theme.palette
 
         VStack(spacing: 0) {
-            grabHandle
+            SheetGrabHandle()
             heading
 
             ScrollView {
@@ -103,15 +103,6 @@ struct MoveToFolderSheet: View {
 
     // MARK: - Pieces
 
-    private var grabHandle: some View {
-        Capsule()
-            .fill(theme.palette.hairline)
-            .frame(width: 40, height: 5)
-            .padding(.top, 10)
-            .padding(.bottom, 18)
-            .accessibilityHidden(true)
-    }
-
     private var heading: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text("Move to folder")
@@ -149,7 +140,9 @@ struct MoveToFolderSheet: View {
     /// notices first.
     private func folderRow(_ folder: Folder) -> some View {
         let palette = theme.palette
-        let tint = FolderTint.forFolder(id: folder.id)
+        // `displayTint`, not the derivation: this row has to be the colour the recording's card
+        // will turn, and for a folder the user has coloured those are two different answers.
+        let tint = folder.displayTint
         let isCurrent = folder.id == currentFolderId
 
         return Button {

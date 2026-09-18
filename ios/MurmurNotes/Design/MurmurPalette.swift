@@ -185,6 +185,31 @@ struct MurmurPalette: Equatable {
     }
 
 
+    /// Secondary text that sits **in one of the backdrop's glows** rather than on flat `ground`.
+    ///
+    /// A measurement, not a preference. `inkMuted` is 5.77:1 on flat `ground` and that is what it
+    /// was chosen for — but `FrostedBackdrop` puts an accent glow at up to 42% opacity behind the
+    /// top-left of every screen, and over the brightest point of it the same token measures
+    /// **3.51:1**, under the 4.5:1 AA needs for body text. The crossing point is around 22% glow,
+    /// which in practice is the first two inches of a screen: a 46pt title's subtitle lands in it.
+    ///
+    /// So this is the same construction `mutedInk(on:)` uses for tinted cards — the *primary* ink
+    /// held back with opacity, at the strongest setting that still reads as secondary — sized
+    /// against the worst point of each of the three glows rather than against the flat colour:
+    ///
+    /// | over                  | warmDark | coldSlate |
+    /// |-----------------------|----------|-----------|
+    /// | flat `ground`         | 7.53:1   | 7.84:1    |
+    /// | accent glow at 42%    | 5.07:1   | 5.34:1    |
+    /// | clay glow at 26%      | 4.84:1   | 4.83:1    |
+    /// | sage glow at 20%      | 5.35:1   | 5.52:1    |
+    ///
+    /// Opacity over `ink` rather than a new hex, so a theme that changes `ink` changes this with
+    /// it. **Not a replacement for `inkMuted`**, which is still right everywhere the glow is weak —
+    /// using this for every piece of secondary text would lift all of it to within a shade of the
+    /// primary and flatten the hierarchy the two exist to make.
+    var inkMutedOverGlow: Color { ink.opacity(0.72) }
+
     /// A control drawn directly on `ground` — the round overflow button, the chip row's outline.
     ///
     /// `ink` held right back rather than `groundRaised`, and the difference is that this composites
@@ -337,6 +362,27 @@ private struct PaletteGallery: View {
                 FolderChip(title: "Physics", tint: .sage, isActive: false) {}
             }
 
+            // The presented screens' furniture, so a literal written into the Folders or Settings
+            // screen shows up here as the piece that failed to change colour. Both swatch forms,
+            // both buttons, and the group surface a settings row sits on.
+            HStack(spacing: 10) {
+                ForEach(FolderTint.assignable, id: \.self) { tint in
+                    TintSwatch(tint: tint, isSelected: tint == .clay)
+                }
+                AutomaticSwatch(preview: .sage, isSelected: false)
+                AutomaticSwatch(preview: nil, isSelected: false)
+            }
+            GroupLabel("ON THIS PHONE")
+            GroupSurface {
+                Text("Recordings waiting to upload")
+                    .murmurText(.row)
+                    .foregroundStyle(palette.ink)
+                    .padding(14)
+            }
+            DonePill {}
+            WideAccentButton(title: "New folder", systemImage: "folder.badge.plus") {}
+            OutlinedDestructiveButton(title: "Forget this device", systemImage: "key.slash") {}
+
             // The recording screen's two states, in the one place a leaked literal would show up
             // as "the thing that failed to change colour". `recording` is the token this gallery
             // could not previously exercise at all, because nothing drew it.
@@ -383,6 +429,8 @@ private struct PaletteGallery: View {
                 folderId: folderId
             ),
             size: size,
+            // Both branches of every `on tint:` decision: a real tint and the unfiled neutral.
+            tint: FolderTint.forFolder(id: folderId),
             folderName: folderId == nil ? nil : "Physics",
             queueNote: nil,
             onRename: {},

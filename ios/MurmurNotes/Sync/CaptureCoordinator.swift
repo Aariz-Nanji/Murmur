@@ -32,7 +32,15 @@ final class CaptureCoordinator {
         return built
     }
 
-    private let transcriber = ParakeetTranscriber()
+    /// **Shared, not owned.** This used to be `ParakeetTranscriber()` — a private instance, which
+    /// was correct while this was the only thing in the app that transcribed. The live pass is a
+    /// second caller and the model is ~461 MB resident, so a second instance would be a second
+    /// copy of the weights and an app iOS would kill rather than background. See `SpeechEngine`.
+    ///
+    /// The sharing also pays: by the time Stop is pressed the live pass has usually already loaded
+    /// and warmed the model, so `prepare()` below returns immediately instead of costing the user
+    /// a cold load they watch a progress bar for.
+    private let transcriber = SpeechEngine.shared
 
     /// Takes the whole plan rather than a title.
     ///
@@ -52,6 +60,23 @@ final class CaptureCoordinator {
         let samples = try Self.decode(url)
         let chunked = ChunkedTranscriber(transcriber: transcriber)
         let transcript = try await chunked.transcribe(samples, progress: progress)
+
+        // **The measurement that would justify deleting the wait the user just sat through.**
+        //
+        // The live pass transcribed most of this recording while it was being made, on the same
+        // chunk boundaries, with a fresh decoder state per chunk — so its text *should* be
+        // identical to what has just been produced above, and if it reliably is then the
+        // authoritative pass is doing work that was already done and Stop could return straight to
+        // the library. "Should" is an argument; this is the counter that turns it into evidence, a
+        // term of real lectures at a time.
+        //
+        // Log-only, deliberately. Nothing branches on it, nothing is shown, and the payload below
+        // is the post-stop result whatever this says — promoting the live result is a decision to
+        // be made from the numbers, not one to be slipped in by the code that gathers them.
+        if let liveTranscript = await LiveTranscriptLog.shared.take(session.clientId) {
+            let audit = LiveTranscriptAudit.compare(live: liveTranscript, against: transcript.segments)
+            murmurLog(.info, Log.asr, "live", audit.summary)
+        }
 
         let payload = CapturePayload(
             clientId: session.clientId,
@@ -173,40 +198,65 @@ final class CaptureCoordinator {
     /// directory. A sweep looks equivalent and is not: a file with no queue entry is *also* what a
     /// recording looks like between Stop and the end of transcription, so a sweep after a crash
     /// mid-transcription would delete a lecture that happened once and was never sent.
+    ///
+    /// **Every extension, not the current one.** The recorder writes `.caf` as of this build and
+    /// wrote `.m4a` before it, and an install that is being *updated* has both on disk. A delete
+    /// that rebuilt only the new path would walk past every pre-update recording and leave it
+    /// there for good — the unreachable-file failure this function's own comment is about,
+    /// reintroduced by the fix for something else. `possibleRecordingURLs` is the single list of
+    /// names a recording can have; removing a path that does not exist costs a failed syscall.
     private static func discardAudio(for clientIds: some Sequence<UUID>) {
         for id in clientIds {
-            try? FileManager.default.removeItem(at: AudioRecorderService.recordingURL(for: id))
+            for url in AudioRecorderService.possibleRecordingURLs(for: id) {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 
-    /// Read the AAC file back as 16 kHz mono Float32 — the format the model wants.
+    /// Read the recording back as 16 kHz mono Float32 — the format the model wants.
     ///
-    /// Note this loads the entire recording into memory: ~344 MB for a 90-minute lecture at
-    /// 16 kHz, alongside a ~471 MB model. `ChunkedTranscriber` bounds what the *model* sees, not
-    /// what the process holds. Streaming chunk-by-chunk from the file would fix that and belongs
-    /// here rather than in MurmurKit, which cannot import AVFoundation.
+    /// **This used to drive an `AVAudioConverter` and no longer needs to.** The recorder now writes
+    /// 16 kHz mono 16-bit LPCM (see `AudioRecorderService.start`), and `AVAudioFile` hands a file
+    /// like that back in its `processingFormat`, which for that file *is* Float32 / 16 kHz / mono
+    /// non-interleaved — the target the converter was being built to reach. The whole apparatus was
+    /// converting a format to itself: a second buffer, a `@Sendable` input block, an object invented
+    /// purely to hold one pointer across it, and an `OSStatus` error path. All of it deleted, which
+    /// is the one kind of change that cannot introduce a bug in what it removes.
+    ///
+    /// The old code is not merely redundant, it was the wrong shape for the new file: an AAC frame
+    /// decodes to whatever the codec says, so the converter had to cope with a resample. LPCM does
+    /// not. What replaces it is a read loop and nothing else.
+    ///
+    /// `processingFormat` is asserted rather than assumed. A pre-CAF `.m4a` left on disk by an
+    /// older install decodes at 16 kHz mono too — the recorder asked for that — but if a file ever
+    /// arrives that does not, failing with a sentence beats feeding the model interleaved 48 kHz
+    /// audio, which produces a chipmunk transcript rather than an error.
+    ///
+    /// Note this still loads the entire recording into memory: ~344 MB for a 90-minute lecture at
+    /// 16 kHz, alongside a ~461 MB model. `ChunkedTranscriber` bounds what the *model* sees, not
+    /// what the process holds. Streaming chunk-by-chunk from the file would fix that; the live pass
+    /// does exactly that and is proof it is possible here too, but this is the authoritative path
+    /// and changing it is not this build's business.
     private static func decode(_ url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
-        guard let target = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: AudioFormat.sampleRate,
-            channels: AVAudioChannelCount(AudioFormat.channelCount),
-            interleaved: false
-        ) else { throw TranscriptionError.engineFailed("could not build the target audio format") }
+        let format = file.processingFormat
+
+        guard format.commonFormat == .pcmFormatFloat32,
+              format.channelCount == AVAudioChannelCount(AudioFormat.channelCount),
+              format.sampleRate == AudioFormat.sampleRate
+        else {
+            throw TranscriptionError.engineFailed(
+                "recording is \(format.sampleRate) Hz / \(format.channelCount) ch, expected "
+                + "\(AudioFormat.sampleRate) Hz mono"
+            )
+        }
 
         let accumulator = SampleAccumulator(sampleRate: AudioFormat.sampleRate)
-        accumulator.prepare(forSeconds: Double(file.length) / file.fileFormat.sampleRate + 1)
+        accumulator.prepare(forSeconds: Double(file.length) / format.sampleRate + 1)
 
-        guard let converter = AVAudioConverter(from: file.processingFormat, to: target),
-              let input = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16384),
-              let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: 16384)
-        else { throw TranscriptionError.engineFailed("could not build the audio converter") }
-
-        // The converter's input block is typed `@Sendable` by the SDK even though it is invoked
-        // synchronously on this thread, so a mutable local captured inside it is a data race as
-        // far as the compiler is concerned. `Sources/MurmurCore/Audio/AudioRecorder.swift` hit
-        // exactly this and solved it the same way: confine the state to an object.
-        let feed = ConverterFeed()
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384) else {
+            throw TranscriptionError.engineFailed("could not allocate a read buffer")
+        }
 
         // Driven by `framePosition` against `length`, NOT by waiting for a zero-length read.
         //
@@ -216,37 +266,15 @@ final class CaptureCoordinator {
         // surfaced as "OSStatus error -39" (eofErr) on every single recording, which looked like
         // a corrupt-file problem and was really an off-by-one-read.
         while file.framePosition < file.length {
-            try file.read(into: input)
+            try file.read(into: buffer)
             // Belt and braces: if a future SDK does return an empty buffer at EOF, stop rather
             // than spinning forever against a `framePosition` that no longer advances.
-            if input.frameLength == 0 { break }
-
-            feed.pending = input
-            var error: NSError?
-            converter.convert(to: output, error: &error) { _, status in
-                guard let next = feed.pending else {
-                    status.pointee = .noDataNow
-                    return nil
-                }
-                feed.pending = nil
-                status.pointee = .haveData
-                return next
-            }
-            if let error { throw TranscriptionError.engineFailed(error.localizedDescription) }
-            if let channel = output.floatChannelData?[0], output.frameLength > 0 {
-                accumulator.append(channel, count: Int(output.frameLength))
+            if buffer.frameLength == 0 { break }
+            if let channel = buffer.floatChannelData?[0] {
+                accumulator.append(channel, count: Int(buffer.frameLength))
             }
         }
 
         return accumulator.takeSamples()
     }
-}
-
-/// Holds the buffer the converter's input block should hand over next.
-///
-/// Exists only so that state is not a mutable local captured by a `@Sendable` closure. Confined
-/// to one synchronous decode loop on one thread, which is why `@unchecked` is honest here rather
-/// than a shrug.
-private final class ConverterFeed: @unchecked Sendable {
-    var pending: AVAudioPCMBuffer?
 }

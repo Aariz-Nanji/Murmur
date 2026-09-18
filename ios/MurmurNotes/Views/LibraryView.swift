@@ -80,6 +80,9 @@ struct LibraryView: View {
     /// Set by the move sheet's "New folder…" row, acted on once that sheet has actually gone. See
     /// the `onDismiss` on its presentation.
     @State private var wantsNewFolder = false
+    /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
+    /// one route that has already asked for a new folder; cleared when that screen closes.
+    @State private var foldersOpenToCreate = false
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -102,7 +105,10 @@ struct LibraryView: View {
                 // `recorder.isCapturing` — see there.
                 onMinimise: { isRecording = false },
                 folderName: folderName(recordingFolderId),
-                folderTint: FolderTint.forFolder(id: recordingFolderId),
+                // Through the folder list, so the chip over a live recording is the colour the
+                // folder actually wears — including one the user chose. Deriving here would show a
+                // different colour from the card the same recording lands on ten seconds later.
+                folderTint: theme.tint(forFolder: recordingFolderId, in: folders),
                 isNaming: $isNamingRecording,
                 proposedName: $proposedName,
                 onName: { name in applyName(name) }
@@ -120,6 +126,10 @@ struct LibraryView: View {
         .sheet(item: $moving, onDismiss: {
             guard wantsNewFolder else { return }
             wantsNewFolder = false
+            // Straight into the name field, because that row is the user saying what they want.
+            // Cleared again when the folders screen closes, or the *next* time they open it from
+            // the chip row it would jump into a create sheet they did not ask for.
+            foldersOpenToCreate = true
             isManagingFolders = true
         }) { capture in
             MoveToFolderSheet(
@@ -132,8 +142,16 @@ struct LibraryView: View {
                 onNewFolder: { wantsNewFolder = true }
             )
         }
-        .sheet(isPresented: $isManagingFolders) {
-            FolderManagerView(folders: folders)
+        .sheet(isPresented: $isManagingFolders, onDismiss: { foldersOpenToCreate = false }) {
+            // `settle(after:)` handed down rather than the sheet publishing for itself. It is the
+            // one place that decides what a change owes this screen, driven by the table in
+            // `LibraryAction` — and that table is what the row-write invariant is checked against.
+            // A sheet that published directly would be outside it. See `LibraryContents`.
+            FoldersView(
+                folders: folders,
+                startsCreating: foldersOpenToCreate,
+                settle: { await settle(after: $0) }
+            )
         }
         .sheet(isPresented: $isShowingSettings) {
             SettingsView()
@@ -390,7 +408,10 @@ struct LibraryView: View {
                 ForEach(folders) { folder in
                     FolderChip(
                         title: folder.name,
-                        tint: FolderTint.forFolder(id: folder.id),
+                        // `displayTint`, not the derivation: a folder the user has coloured wears
+                        // that colour here as well as on its cards, or the chip and the cards it
+                        // filters for stop agreeing — which is the one thing the dot is for.
+                        tint: folder.displayTint,
                         isActive: filter == .folder(folder.id)
                     ) {
                         filter = .folder(folder.id)
@@ -496,6 +517,10 @@ struct LibraryView: View {
         CaptureCard(
             capture: capture,
             size: size,
+            // Resolved here rather than inside the card, because the answer needs the folder list
+            // and a card has no business holding one. See `MurmurTheme.tint(forFolder:in:)`, which
+            // is also where the cold-launch case is explained.
+            tint: theme.tint(forFolder: capture.folderId, in: folders),
             // Only worth saying when the library is not already one folder's worth.
             folderName: filter.folderId == nil ? folderName(capture.folderId) : nil,
             queueNote: queueNote,
@@ -1112,208 +1137,5 @@ private struct DiscardWaitingDialog: ViewModifier {
     private var title: String {
         guard let item else { return "Discard this recording?" }
         return "Discard “\(item.payload.title)”?"
-    }
-}
-
-/// Making, renaming and deleting folders.
-///
-/// Its own screen rather than more swipe actions in the library, because a folder is a thing the
-/// user made rather than a thing the app found, and because deleting one needs room for a sentence
-/// explaining that the recordings inside it are kept.
-private struct FolderManagerView: View {
-    /// A snapshot, refreshed by the library through `SyncActivity` rather than re-fetched here.
-    ///
-    /// Passed by value and the parent owns the truth: every mutation below publishes
-    /// `.capturesChanged`, the library reloads, and this sheet is rebuilt with the new list. One
-    /// fetch path, the same one the rest of the app uses, rather than a second copy of the folder
-    /// list that can disagree with the menu behind this sheet.
-    let folders: [Folder]
-
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var newName = ""
-    @State private var renaming: Folder?
-    @State private var renamedName = ""
-    @State private var deleting: Folder?
-    @State private var notice: String?
-    @State private var error: String?
-    @State private var isWorking = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                SwiftUI.Section {
-                    HStack {
-                        TextField("New folder", text: $newName)
-                            .submitLabel(.done)
-                            .onSubmit { Task { await create() } }
-                        Button("Add") { Task { await create() } }
-                            .disabled(isBlank(newName) || isWorking)
-                    }
-                } footer: {
-                    // Said out loud because the server allows it deliberately and a user who
-                    // expected a merge should find out here rather than by ending up with two
-                    // "Week 3"s and no idea which one the next recording went into.
-                    Text("Two folders may share a name. They stay separate folders.")
-                }
-
-                SwiftUI.Section {
-                    if folders.isEmpty {
-                        Text("No folders yet.").foregroundStyle(.secondary)
-                    }
-                    ForEach(folders) { folder in
-                        HStack {
-                            Text(folder.name)
-                            Spacer(minLength: 8)
-                            Text(Self.countText(folder.captureCount))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button { beginRename(folder) } label: {
-                                Label("Rename", systemImage: "pencil")
-                            }
-                            .tint(.blue)
-
-                            Button(role: .destructive) { deleting = folder } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Folders")
-                } footer: {
-                    Text(notice ?? "Deleting a folder keeps the recordings in it. They move to Unfiled.")
-                }
-            }
-            .navigationTitle("Folders")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-            .alert(
-                "Rename folder",
-                isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
-            ) {
-                TextField("Name", text: $renamedName)
-                Button("Cancel", role: .cancel) { renaming = nil }
-                Button("Save") { Task { await commitRename() } }
-                    .disabled(isBlank(renamedName))
-            } message: {
-                // Worth saying: a folder rename looks like it might rewrite everything inside it,
-                // and it does not — the name lives on the folder row alone.
-                Text("The recordings in it are not changed.")
-            }
-            .confirmationDialog(
-                deleting.map { "Delete “\($0.name)”?" } ?? "Delete this folder?",
-                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                titleVisibility: .visible,
-                presenting: deleting
-            ) { folder in
-                Button("Delete folder", role: .destructive) {
-                    Task { await remove(folder) }
-                }
-                Button("Keep it", role: .cancel) { deleting = nil }
-            } message: { folder in
-                Text(Self.folderDeletionWarning(for: folder))
-            }
-            // The same fix as the library's, for the same reason — see there.
-            .alert(
-                "Something went wrong",
-                isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
-            ) {
-                Button("OK") { error = nil }
-            } message: {
-                Text(error ?? "")
-            }
-        }
-    }
-
-    // MARK: - Wording
-
-    private static func countText(_ count: Int) -> String {
-        count == 1 ? "1 recording" : "\(count) recordings"
-    }
-
-    /// What deleting this folder will do, said **before** it happens.
-    ///
-    /// Built on `captureCount` from `GET /api/folders` rather than on the `unfiled` count the
-    /// delete comes back with, because a warning that arrives with the result is not a warning.
-    /// The emphasis is on what survives: a cascade here would take a term of lectures with their
-    /// transcripts and notes, the schema deliberately does not do that, and the one thing the user
-    /// needs to know is that this is tidying rather than a statement about the recordings.
-    private static func folderDeletionWarning(for folder: Folder) -> String {
-        switch folder.captureCount {
-        case 0:
-            return "This folder is empty, so nothing else changes."
-        case 1:
-            return "The recording in it is kept — it moves to Unfiled. Only the folder is deleted."
-        default:
-            return "The \(folder.captureCount) recordings in it are kept — they move to Unfiled. Only the folder is deleted."
-        }
-    }
-
-    // MARK: - Actions
-
-    private func isBlank(_ text: String) -> Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func makeClient() -> MurmurAPIClient? {
-        guard let key = DeviceEnrolment.deviceKey else { return nil }
-        return MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
-    }
-
-    private func create() async {
-        guard !isBlank(newName), !isWorking, let client = makeClient() else { return }
-        isWorking = true
-        defer { isWorking = false }
-
-        do {
-            let folder = try await client.createFolder(name: newName)
-            newName = ""
-            notice = "Made “\(folder.name)”. Move recordings into it from the library."
-            await SyncActivity.shared.publish(.capturesChanged)
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func beginRename(_ folder: Folder) {
-        renamedName = folder.name
-        renaming = folder
-    }
-
-    private func commitRename() async {
-        guard let folder = renaming else { return }
-        let wanted = renamedName
-        renaming = nil
-
-        guard let client = makeClient() else { return }
-        do {
-            _ = try await client.renameFolder(id: folder.id, name: wanted)
-            notice = nil
-            await SyncActivity.shared.publish(.capturesChanged)
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func remove(_ folder: Folder) async {
-        deleting = nil
-        guard let client = makeClient() else { return }
-        do {
-            let result = try await client.deleteFolder(id: folder.id)
-            // Says where they went, not how many were destroyed. The count comes from the server
-            // so it is the number that actually moved, and it confirms the promise the dialog
-            // made a moment ago rather than restating it.
-            notice = result.unfiled == 0
-                ? "Deleted “\(folder.name)”."
-                : "Deleted “\(folder.name)”. \(Self.countText(result.unfiled)) moved to Unfiled."
-            await SyncActivity.shared.publish(.capturesChanged)
-        } catch {
-            self.error = error.localizedDescription
-        }
     }
 }

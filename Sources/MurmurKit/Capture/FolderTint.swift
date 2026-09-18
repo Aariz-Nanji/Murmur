@@ -31,6 +31,22 @@ public enum FolderTint: String, CaseIterable, Sendable, Hashable {
     /// surprise on somebody's home screen.
     public static let assignable: [FolderTint] = [.sage, .tan, .clay, .slate, .moss, .rose]
 
+    /// The tint a *server* named, or nil when that name is not one a folder may wear.
+    ///
+    /// The lenient half of the wire contract, and the leniency is deliberate in both directions.
+    /// An unknown string — a seventh tint added to the backend's enum after this app shipped —
+    /// answers nil rather than throwing, so one colour this build cannot draw costs a colour
+    /// rather than the whole folder list. `"none"` answers nil too, and that is the more
+    /// important case: `none` is the unfiled neutral, the database refuses it as a folder's
+    /// colour, and honouring it would paint a real folder in a colour that means "no folder" and
+    /// measures 1.57:1 against the ground.
+    ///
+    /// Nil means "derive it" at every call site, which is exactly what a null `tint` means.
+    public static func assignableNamed(_ raw: String) -> FolderTint? {
+        guard let tint = FolderTint(rawValue: raw), tint != .none else { return nil }
+        return tint
+    }
+
     /// The tint for a folder, or `none` for the unfiled slice.
     ///
     /// Keyed on the folder's **id** rather than its name, and the difference shows up the first

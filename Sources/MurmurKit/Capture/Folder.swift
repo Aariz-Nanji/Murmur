@@ -14,16 +14,96 @@ import Foundation
 public struct Folder: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
+
+    /// The tint the user picked, or **nil for "derive it"**.
+    ///
+    /// Nil is not "no colour" and it is not a decoding failure — it is the instruction that puts
+    /// `FolderTint.derived(from:)` in charge, which is why Physics is sage today without anybody
+    /// having chosen anything. A non-nil value is a choice and is honoured verbatim. Read
+    /// `displayTint` rather than this: a view that reaches for the optional has to remember the
+    /// fallback, and the one that forgets paints a coloured folder as unfiled.
+    public let tint: FolderTint?
+
     public let captureCount: Int
     public let createdAt: Date
     public let updatedAt: Date
 
-    public init(id: String, name: String, captureCount: Int, createdAt: Date, updatedAt: Date) {
+    /// The colour to actually draw this folder, and everything filed in it.
+    ///
+    /// `derived(from: id)` and not `forFolder(id:)`, and the difference is `.none`: `forFolder`
+    /// answers `.none` for a nil or empty id because it is asked about *captures*, which may be
+    /// unfiled. A `Folder` is never unfiled — it is the folder — so `.none` is not one of the
+    /// answers here, and it must not be: `folderNone` measures 1.57:1 on the ground and is
+    /// invisible as a swatch.
+    public var displayTint: FolderTint { tint ?? FolderTint.derived(from: id) }
+
+    /// Whether this folder's colour was chosen rather than derived. What the edit sheet ticks.
+    public var hasChosenTint: Bool { tint != nil }
+
+    public init(
+        id: String,
+        name: String,
+        tint: FolderTint? = nil,
+        captureCount: Int,
+        createdAt: Date,
+        updatedAt: Date
+    ) {
         self.id = id
         self.name = name
+        self.tint = tint
         self.captureCount = captureCount
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    // MARK: - Coding
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, tint, captureCount, createdAt, updatedAt
+    }
+
+    /// Hand-written for one field, and only because the synthesised version would throw.
+    ///
+    /// Synthesis decodes `tint` as `FolderTint?` through `RawRepresentable`, which means a value
+    /// this build has never heard of — a seventh tint added to the backend's enum after this app
+    /// shipped — fails the decode of the whole `Folder`, and `listFolders` turns that into
+    /// `unreadable folder list`. One unknown colour would empty the folder list, take the chip
+    /// row and the move sheet with it, and leave the user unable to file anything. Falling back
+    /// to the derived colour loses a colour; throwing loses the folders.
+    ///
+    /// `none` is treated the same way. The database refuses it and the server never sends it, so
+    /// this is a value that cannot arrive — but if it ever did, honouring it would draw a folder
+    /// in `folderNone`, which is the "unfiled" neutral at 1.57:1 against the ground: an invisible
+    /// swatch and a card that lies about being filed. Derived is the safe answer to both.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        captureCount = try container.decode(Int.self, forKey: .captureCount)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+
+        // `try?` rather than `try`: a `tint` that is neither a string nor null is as unusable as
+        // one naming a colour we do not have, and both mean "derive it" rather than "lose the
+        // folder". Absent and null land here identically and that is correct — on a *response*
+        // they mean the same thing. It is only on `PATCH` that they differ; see `FolderUpdate`.
+        let raw = try? container.decodeIfPresent(String.self, forKey: .tint)
+        tint = raw.flatMap(FolderTint.assignableNamed)
+    }
+
+    /// Present, because `Folder` is `Codable` and half a conformance is a trap of its own.
+    ///
+    /// Nothing sends a `Folder` to the server — the wire format for an edit is `FolderUpdate`,
+    /// whose encoder is the one that has to be careful about absent versus null. This one writes
+    /// `tint` only when there is one, which makes it round-trip with the decoder above.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encodeIfPresent(tint?.rawValue, forKey: .tint)
+        try container.encode(captureCount, forKey: .captureCount)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(updatedAt, forKey: .updatedAt)
     }
 }
 
