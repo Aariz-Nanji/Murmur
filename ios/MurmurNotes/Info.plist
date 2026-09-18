@@ -32,5 +32,33 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!--
+	  The one quick action that is the same for every user for ever, and therefore the only one
+	  that can live here. The folders below it are set at runtime — see QuickActions.publish —
+	  because they are things the user made this morning and may delete this afternoon.
+
+	  It is here rather than in that dynamic list for a reason worth writing down: dynamic items
+	  do not exist until the app has been launched once, so a long-press on a freshly installed
+	  icon would show an empty menu. This also fixes the ordering for free, since iOS always draws
+	  static items above dynamic ones, and it is why only three folders are offered: the menu
+	  holds four items and this is one of them.
+
+	  The type string is duplicated in RecordingIntent.recordNowType, where a test asserts the two
+	  still match. Nothing else checks it — a typo here is a menu item that launches the app and
+	  does nothing at all.
+	-->
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>com.aariznanji.murmurnotes.record</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>Record now</string>
+			<key>UIApplicationShortcutItemSubtitle</key>
+			<string>Start a lecture straight away</string>
+			<key>UIApplicationShortcutItemIconType</key>
+			<string>UIApplicationShortcutIconTypeAudio</string>
+		</dict>
+	</array>
 </dict>
 </plist>

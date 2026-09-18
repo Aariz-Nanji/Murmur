@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1000901 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000900 /* Assets.xcassets */; };
 		A1000002 /* MurmurNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* MurmurNotesApp.swift */; };
 		A1000006 /* MurmurKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000005 /* MurmurKit */; };
 		A1000008 /* AudioRecorderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000007 /* AudioRecorderService.swift */; };
@@ -18,10 +19,13 @@
 		A1000104 /* RecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000103 /* RecordingView.swift */; };
 		A1000106 /* CaptureDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000105 /* CaptureDetailView.swift */; };
 		A1000108 /* EnrolmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000107 /* EnrolmentView.swift */; };
+		A1000110 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000109 /* SettingsView.swift */; };
+		A1000202 /* QuickActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000201 /* QuickActions.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
+		A1000900 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A1000007 /* AudioRecorderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderService.swift; sourceTree = "<group>"; };
 		A1000010 /* MurmurNotes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MurmurNotes.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -33,6 +37,8 @@
 		A1000103 /* RecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingView.swift; sourceTree = "<group>"; };
 		A1000105 /* CaptureDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDetailView.swift; sourceTree = "<group>"; };
 		A1000107 /* EnrolmentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnrolmentView.swift; sourceTree = "<group>"; };
+		A1000109 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A1000201 /* QuickActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActions.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -60,7 +66,9 @@
 			children = (
 				A1000001 /* MurmurNotesApp.swift */,
 				A1000003 /* Info.plist */,
+				A1000900 /* Assets.xcassets */,
 				A1000033 /* Recording */,
+				A1000200 /* Shortcuts */,
 				A1000034 /* Sync */,
 				A1000100 /* Views */,
 			);
@@ -83,6 +91,14 @@
 			path = Recording;
 			sourceTree = "<group>";
 		};
+		A1000200 /* Shortcuts */ = {
+			isa = PBXGroup;
+			children = (
+				A1000201 /* QuickActions.swift */,
+			);
+			path = Shortcuts;
+			sourceTree = "<group>";
+		};
 		A1000034 /* Sync */ = {
 			isa = PBXGroup;
 			children = (
@@ -101,6 +117,7 @@
 				A1000103 /* RecordingView.swift */,
 				A1000105 /* CaptureDetailView.swift */,
 				A1000107 /* EnrolmentView.swift */,
+				A1000109 /* SettingsView.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -169,6 +186,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A1000901 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -189,6 +207,8 @@
 				A1000104 /* RecordingView.swift in Sources */,
 				A1000106 /* CaptureDetailView.swift in Sources */,
 				A1000108 /* EnrolmentView.swift in Sources */,
+				A1000110 /* SettingsView.swift in Sources */,
+				A1000202 /* QuickActions.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -244,7 +264,7 @@
 		A1000061 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
@@ -268,7 +288,7 @@
 		A1000062 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;

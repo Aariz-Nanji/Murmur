@@ -78,7 +78,16 @@ public final class AudioRecorderService {
 
     // MARK: - Lifecycle
 
-    public func start(type: CaptureType, title: String) throws {
+    /// Takes no title, and used to.
+    ///
+    /// The parameter was accepted and never read — nothing in this file ever touched it — and the
+    /// name a recording ended up with was computed a second time, from a second `Date()`, at
+    /// Stop. A ninety-minute lecture was therefore named for the moment it *finished*: "Lecture —
+    /// 17 Sep 2025 at 16:00" over a two-thirty lecture. Removing the parameter rather than wiring
+    /// it up is the right repair, because this class has no business holding a title: it records
+    /// audio. What the recording is called is decided once, before the microphone opens, and
+    /// carried in a `CapturePlan`.
+    public func start(type: CaptureType) throws {
         // Refuse before recording rather than dying at minute 70.
         guard guardian.canRecord(forSeconds: 3600) else {
             throw RecordingError.notEnoughSpace(minutesAvailable: guardian.maximumRecordableSeconds / 60)

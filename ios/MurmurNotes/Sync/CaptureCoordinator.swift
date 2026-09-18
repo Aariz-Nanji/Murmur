@@ -34,10 +34,17 @@ final class CaptureCoordinator {
 
     private let transcriber = ParakeetTranscriber()
 
+    /// Takes the whole plan rather than a title.
+    ///
+    /// The folder has to travel with the title because it has the same problem and a worse
+    /// deadline: it was decided when Record was tapped, and the capture it applies to does not
+    /// exist on the server until the line below has run and a drain has succeeded. Passing it as
+    /// far as the `enqueue` — into the same atomic write as the transcript — is what makes it
+    /// survive the app dying anywhere in between. See `QueuedCapture.filing`.
     func finish(
         recording url: URL,
         session: RecordingSession,
-        title: String,
+        plan: CapturePlan,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         try await transcriber.prepare()
@@ -49,7 +56,7 @@ final class CaptureCoordinator {
         let payload = CapturePayload(
             clientId: session.clientId,
             type: session.type,
-            title: title,
+            title: plan.title,
             startedAt: session.startedAt,
             durationSeconds: session.durationSeconds,
             transcript: transcript,
@@ -57,8 +64,8 @@ final class CaptureCoordinator {
         )
 
         // Enqueue first, drain second. If the app dies between the two, the lecture is safely on
-        // disk and the next drain sends it.
-        try await queue?.enqueue(payload)
+        // disk — and now so is where it belongs — and the next drain sends both.
+        try await queue?.enqueue(payload, filing: plan.filing)
         await drainPending()
 
         // Then push the note queue. The server does start a job when the transcript lands, but its
@@ -104,8 +111,14 @@ final class CaptureCoordinator {
     /// appear in the library at all, because the library lists what the *server* has. A lecture
     /// recorded in a basement therefore vanished from the user's point of view while being
     /// perfectly safe on disk, which is the worst possible combination of true and reassuring.
+    /// `unsent()` and not `pending()`, and the difference is one state that only exists now that
+    /// a capture can owe the server a filing as well as a transcript. An item whose transcript
+    /// landed but whose folder has not been set is still in the outbox — the queue owes it a
+    /// `PATCH` — and is also already a row in the library, fetched from the server. Listing it
+    /// here as well would show one lecture in two sections, under a footer promising it is not on
+    /// the server yet.
     func pendingUploads() async -> [QueuedCapture] {
-        await queue?.pending() ?? []
+        await queue?.unsent() ?? []
     }
 
     /// Un-park everything and try it immediately — the "try again" button's action.

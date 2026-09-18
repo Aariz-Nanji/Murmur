@@ -128,8 +128,23 @@ public struct RegenerationRequest: Codable, Equatable, Sendable {
 }
 
 /// The seam the sync queue depends on, so the queue's tests need no network at all.
+///
+/// Two methods rather than one since a recording can be started from inside a folder. The filing
+/// cannot ride along with `sync`: `POST /api/captures` does not read `folderId` — it is not in
+/// the server's `parseCapturePayload` and not in the row `syncCapture` writes — so a capture is
+/// born unfiled whatever the phone sends, and the only way to file it is the `PATCH` that
+/// `updateCapture` performs once the capture exists and has an id. Putting the second call behind
+/// the same protocol is what lets `SyncQueue` own both halves, which is what makes the folder
+/// durable; see `QueuedCapture.filing`.
+///
+/// Deliberately *not* given a default implementation in an extension. A default would let a
+/// conformer — a test double especially — silently answer "filed" without filing anything, and
+/// the assertion that matters most in this suite is that the filing actually went out.
 public protocol CaptureSyncing: Sendable {
     func sync(_ payload: CapturePayload) async throws -> SyncOutcome
+
+    @discardableResult
+    func updateCapture(id: String, _ update: CaptureUpdate) async throws -> CaptureEdited
 }
 
 public struct MurmurAPIClient: CaptureSyncing {

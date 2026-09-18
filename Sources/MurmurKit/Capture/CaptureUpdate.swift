@@ -120,6 +120,74 @@ public struct CaptureUpdate: Equatable, Sendable, Encodable {
     }
 }
 
+/// How a filing is written **to disk**, which is not how it is written to the server.
+///
+/// Two different jobs, and giving them one representation is how the absent-versus-null bug gets
+/// back in. The wire format above is defined by the API: the *presence* of the `folderId` key is
+/// the instruction, so "unchanged" is spelled by writing nothing, which is only expressible from
+/// inside a `CaptureUpdate` that is choosing what to write. On disk there is no such thing as an
+/// absent key with a meaning — a `QueuedCapture` either records a filing or it does not, and the
+/// thing being recorded is which of three cases the user chose.
+///
+/// So this is a discriminated shape, `{"kind": "folder", "folderId": "…"}`, and the discriminator
+/// is there precisely so that nobody can mistake this for the PATCH body: it is a different set of
+/// keys, and anything that tried to send it would be rejected by the server rather than quietly
+/// unfiling something. `CaptureUpdate.encode(to:)` remains the only encoding that ever leaves the
+/// phone.
+///
+/// Written out by hand rather than synthesised for the same reason as everything else in this
+/// file. Synthesis for an enum with an associated value produces `{"folder": {"_0": "…"}}`, whose
+/// key is the *case's* name and whose payload key is a compiler-generated positional label —
+/// both of which change if the case is renamed or gains a second value, and neither of which is
+/// anywhere in this source file. That is a format that silently stops decoding lectures already
+/// queued on a user's phone.
+extension CaptureUpdate.Filing: Codable {
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, folderId
+    }
+
+    private enum Kind: String, Codable {
+        case unchanged, unfiled, folder
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .unchanged:
+            try container.encode(Kind.unchanged, forKey: .kind)
+        case .unfiled:
+            try container.encode(Kind.unfiled, forKey: .kind)
+        case .folder(let id):
+            try container.encode(Kind.folder, forKey: .kind)
+            try container.encode(id, forKey: .folderId)
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .kind) {
+        case .unchanged:
+            self = .unchanged
+        case .unfiled:
+            self = .unfiled
+        case .folder:
+            // A `folder` with no id is not a filing anyone can act on. Decoded as "say nothing"
+            // rather than thrown, because throwing here fails the decode of the whole
+            // `QueuedCapture` and takes a lecture's transcript with it — and the queue's reader
+            // treats an undecodable file as an item that does not exist. Losing the folder is a
+            // tap to repair; losing the lecture is not.
+            guard let id = try container.decodeIfPresent(String.self, forKey: .folderId),
+                  !id.isEmpty
+            else {
+                self = .unchanged
+                return
+            }
+            self = .folder(id)
+        }
+    }
+}
+
 /// What `PATCH /api/captures/{id}` answers with: the fields that can have changed, not the whole
 /// capture.
 ///

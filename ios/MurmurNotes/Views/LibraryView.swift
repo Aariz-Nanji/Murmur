@@ -29,9 +29,28 @@ struct LibraryView: View {
     /// launch does not flash an empty-library message before the first request returns.
     @State private var hasLoadedOnce = false
 
+    /// What the recording in flight is called and where it goes, decided before the microphone
+    /// opened and carried until the transcript is queued. See `CapturePlan` — both halves used to
+    /// be worked out at Stop, and the title one was wrong because of it.
+    @State private var plan: CapturePlan?
+    /// Whether the name field is on screen **over a recording that is already running**. It never
+    /// gates the microphone; see `startRecording`.
+    @State private var isNamingRecording = false
+    @State private var proposedName = ""
+
+    @State private var isShowingSettings = false
+
+    /// Where a tapped quick action waits. A plain `let` and not `@State`: it is a singleton with
+    /// a process lifetime, and reading its `pending` inside `body` is what registers the
+    /// observation.
+    private let shortcuts = ShortcutInbox.shared
+
     /// Every folder the user has made, with its count. Re-read on every reload alongside the
     /// captures, because the count is what the warning before deleting a folder is built on and a
     /// stale one would promise the wrong thing.
+    ///
+    /// Also what the home screen's long-press menu is drawn from — see the `onChange` below,
+    /// which is the one place the two are kept in step.
     @State private var folders: [Folder] = []
     /// Which slice is on screen. Held as a `FolderFilter` rather than an optional id so that
     /// "everything" and "the unfiled ones" stay two different things all the way to the query —
@@ -56,10 +75,19 @@ struct LibraryView: View {
             screen
         }
         .fullScreenCover(isPresented: $isRecording) {
-            RecordingView(recorder: recorder) { finishRecording() }
+            RecordingView(
+                recorder: recorder,
+                onStop: { finishRecording() },
+                isNaming: $isNamingRecording,
+                proposedName: $proposedName,
+                onName: { name in applyName(name) }
+            )
         }
         .sheet(isPresented: $isManagingFolders) {
             FolderManagerView(folders: folders)
+        }
+        .sheet(isPresented: $isShowingSettings) {
+            SettingsView()
         }
         .modifier(RenameAlert(
             capture: $renaming, title: $renamedTitle, commit: { await commitRename() }
@@ -102,6 +130,7 @@ struct LibraryView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 if isLoading { ProgressView() }
             }
+            ToolbarItem(placement: .topBarTrailing) { overflowMenu }
         }
         .safeAreaInset(edge: .bottom) { recordBar }
         .refreshable { await refresh() }
@@ -131,6 +160,24 @@ struct LibraryView: View {
         // page's worth of a folder and call it the folder.
         .onChange(of: filter) { _, _ in
             Task { await reload() }
+        }
+        // A quick action tapped while the app was in the background: the intent arrives while
+        // this view is already on screen, so only a change can carry it.
+        .onChange(of: shortcuts.pending) { _, intent in
+            guard intent != nil else { return }
+            handleShortcut()
+        }
+        // The other arrival: a cold launch, where the scene delegate posted the intent before
+        // this view existed and there is no change to observe — the value was already there.
+        // Both are wired because neither alone covers both launches, and having only one is the
+        // usual way this feature ships half-working.
+        .task { handleShortcut() }
+        // One place, rather than a call beside each of the three assignments to `folders`. The
+        // home-screen menu has to agree with the folder list, and the way to guarantee that is to
+        // hang it off the list changing rather than off each thing that changes it — a fourth
+        // assignment added later would otherwise leave a deleted folder on the icon.
+        .onChange(of: folders) { _, current in
+            QuickActions.publish(folders: current)
         }
     }
 
@@ -264,6 +311,19 @@ struct LibraryView: View {
         }
     }
 
+    /// The library's overflow. One item today, and it is here rather than as a second toolbar
+    /// button because a gear next to a folder picker in a four-point-wide navigation bar reads as
+    /// another way to filter.
+    private var overflowMenu: some View {
+        Menu {
+            Button { isShowingSettings = true } label: {
+                Label("Settings…", systemImage: "gearshape")
+            }
+        } label: {
+            Label("More", systemImage: "ellipsis.circle")
+        }
+    }
+
     private var filterName: String {
         switch filter {
         case .all: return "All"
@@ -331,7 +391,11 @@ struct LibraryView: View {
             Button {
                 startRecording()
             } label: {
-                Label("Record a lecture", systemImage: "record.circle")
+                // Names the folder when the library is showing one, because that is the whole of
+                // how "record from inside a folder" is discoverable: the filing is implied by
+                // where the user already is, and a button that said "Record a lecture" while
+                // filing it into Physics would be doing something it did not say.
+                Label(recordButtonTitle, systemImage: "record.circle")
                     .font(.title3.weight(.medium))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -342,6 +406,13 @@ struct LibraryView: View {
         .padding(.horizontal)
         .padding(.vertical, 12)
         .background(.bar)
+    }
+
+    /// Falls back to the plain wording when the filter names a folder whose name has not loaded
+    /// yet — "Record into Folder" would be worse than saying nothing about it.
+    private var recordButtonTitle: String {
+        guard let name = folderName(filter.folderId) else { return "Record a lecture" }
+        return "Record into \(name)"
     }
 
     // MARK: - Actions
@@ -579,13 +650,103 @@ struct LibraryView: View {
         await reload()
     }
 
-    private func startRecording() {
+    // MARK: - Recording
+
+    /// Act on a quick action, if one is waiting.
+    ///
+    /// Reached from two places — `.task`, which covers a cold launch where the intent was posted
+    /// before this view existed, and `.onChange`, which covers a tap while the app was in the
+    /// background. `ShortcutInbox.take()` empties the box, so whichever gets there first is the
+    /// only one that does anything.
+    ///
+    /// Note what it does *not* do: it does not change `filter`. Switching the library to the
+    /// folder that was tapped would look helpful and is two mistakes. The user long-pressed the
+    /// icon to record, not to browse, and the recording screen covers this one immediately
+    /// anyway; and a filter change re-queries the server and rewrites the list's rows, which is a
+    /// second write to the rows for one user action. See `LibraryContents` for what that costs.
+    private func handleShortcut() {
+        guard shortcuts.pending != nil else { return }
+
+        // A lecture that is already running is not interruptible by a menu. Discarding rather
+        // than queueing, because "record into Physics" was a thing the user wanted some seconds
+        // ago, and starting it whenever the current recording happens to end is not that.
+        guard !isRecording, transcribingProgress == nil else {
+            shortcuts.discard()
+            return
+        }
+        guard let intent = shortcuts.take() else { return }
+
+        switch intent {
+        case .recordNow: startRecording(into: nil)
+        case .recordInto(let folderId): startRecording(into: folderId)
+        }
+    }
+
+    /// Open the microphone, and only then consider asking anything.
+    ///
+    /// **The order of the lines in this function is the feature.** A lecture happens once, and
+    /// the failure this is arranged to prevent is the one where a text field has focus while the
+    /// lecturer says what the lecture is about. So the recorder starts first, unconditionally, on
+    /// the same run-loop turn as the tap; the name prompt — if it is switched on at all — is
+    /// raised afterwards, over a recording that is already writing to disk. Nothing in this
+    /// function can delay `recorder.start`, and nothing may be added that does.
+    ///
+    /// That also settles what the prompt is allowed to be. It cannot be a modal the recording
+    /// waits on, because the recording is not waiting; it is a field over a running timer, and
+    /// ignoring it leaves the suggested name in place. See `RecordingView`.
+    ///
+    /// `folderId` is where this recording belongs, and it comes from one of two places: the slice
+    /// of the library on screen (recording from inside a folder), or the folder a quick action
+    /// named. Nil for the library at large, which becomes `.unchanged` rather than `.unfiled` —
+    /// those are different requests and only one of them is true.
+    private func startRecording(into folderId: String? = nil) {
+        let target = folderId ?? filter.folderId
+        let plan = CapturePlan(
+            title: CaptureNaming.suggestedTitle(folderName: folderName(target), at: Date()),
+            filing: target.map(CaptureUpdate.Filing.folder) ?? .unchanged
+        )
+
         do {
-            try recorder.start(type: .lecture, title: defaultTitle())
-            isRecording = true
+            try recorder.start(type: .lecture)
         } catch {
             self.error = error.localizedDescription
+            return
         }
+
+        self.plan = plan
+        isRecording = true
+
+        if let target {
+            // The home-screen menu learns where this phone actually records, which is the only
+            // signal any of the three orderings could be built on that is about the *next*
+            // recording rather than the last term's. Noted at the start rather than at the sync,
+            // because the user's intent is expressed here and a lecture takes an hour.
+            MurmurPreferences.noteFolderUsed(target, in: .standard)
+            // Guarded, and not defensively. A quick action on a cold launch gets here before the
+            // first fetch has returned, so `folders` is still empty — and publishing an empty
+            // list would wipe the very menu the user just tapped. The load that follows changes
+            // `folders` and republishes through `onChange`, which is where the new ordering
+            // actually lands.
+            if !folders.isEmpty { QuickActions.publish(folders: folders) }
+        }
+
+        // Read at the moment of the tap rather than held in view state, so a change made in
+        // Settings takes effect on the very next recording with nothing to keep in step.
+        if MurmurPreferences.asksForNameBeforeRecording(in: .standard) {
+            proposedName = plan.title
+            isNamingRecording = true
+        }
+    }
+
+    /// Replace the planned name with what was typed.
+    ///
+    /// A blank name keeps the suggestion instead of failing, and the refusal is
+    /// `CaptureUpdate.rename(to:)`'s rather than a second one written here. There is no useful
+    /// error to show: the recording is running, the user has a perfectly good name already, and
+    /// an alert over a lecture in progress is worse than quietly keeping it.
+    private func applyName(_ typed: String) {
+        guard let current = plan else { return }
+        plan = (try? current.named(typed)) ?? current
     }
 
     /// Stop, then transcribe and queue what was recorded.
@@ -596,15 +757,21 @@ struct LibraryView: View {
     private func finishRecording() {
         let url = recorder.stop()
         let session = recorder.session
+        // Taken before the state is cleared. The plan was decided when Record was tapped — see
+        // `startRecording` — and reading it here rather than rebuilding a title from `Date()` is
+        // what stops a ninety-minute lecture being named for the moment it ended.
+        let finished = plan
         isRecording = false
+        isNamingRecording = false
+        plan = nil
 
-        guard let url, let session else { return }
+        guard let url, let session, let finished else { return }
 
         transcribingProgress = 0
         Task {
             do {
                 try await CaptureCoordinator.shared.finish(
-                    recording: url, session: session, title: defaultTitle()
+                    recording: url, session: session, plan: finished
                 ) { fraction in
                     Task { @MainActor in transcribingProgress = fraction }
                 }
@@ -616,13 +783,6 @@ struct LibraryView: View {
             }
             transcribingProgress = nil
         }
-    }
-
-    /// Minute precision, so two lectures recorded in the same minute get the same name. That is
-    /// survivable now in a way it was not before: the row can be renamed from the library or the
-    /// detail screen, so a duplicate name is a thing the user can fix rather than live with.
-    private func defaultTitle() -> String {
-        "Lecture — " + Date().formatted(date: .abbreviated, time: .shortened)
     }
 }
 
