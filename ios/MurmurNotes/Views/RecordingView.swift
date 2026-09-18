@@ -9,9 +9,10 @@ import UIKit
 /// user-supplied themes promised later a small feature rather than a rewrite. See `MurmurPalette`.
 ///
 /// Every decision here is made against one fact: **this view is on screen, lit, for ninety
-/// minutes.** That is why the waveform is a single `Canvas` rather than forty-four animated views,
-/// why nothing on it uses `repeatForever` unless it is the one-pixel recording dot, and why the
-/// controls are laid out by consequence rather than by symmetry.
+/// minutes.** That is why the waveform is a single `Canvas` rather than seventy-two animated views,
+/// why the timer only writes itself when the second it displays changes, why nothing on it uses
+/// `repeatForever` unless it is the one-pixel recording dot, and why the controls are laid out by
+/// consequence rather than by symmetry.
 struct RecordingView: View {
 
     @Bindable var recorder: AudioRecorderService
@@ -119,7 +120,24 @@ struct RecordingView: View {
     /// reasonable time".
     private var middle: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 12)
+            // **The balance of this column, which is the whole of the second change.**
+            //
+            // It used to be three equal `Spacer`s — above the timer, between timer and waveform,
+            // below the waveform — so the slack was shared three ways and the block floated in the
+            // middle of the screen with the waveform sitting low, just above the controls. On a
+            // real phone that reads as bottom-heavy, and it leaves nowhere for the live transcript
+            // that lands here next.
+            //
+            // Now the two gaps above the waveform are *capped* and the one below is not, so all the
+            // slack collects underneath. The timer and the waveform settle into the upper middle
+            // and roughly the lower half of the column is deliberately empty — not stretched
+            // furniture, just the space the transcript will occupy.
+            //
+            // Capped with `frame(maxHeight:)` rather than written as fixed padding because the
+            // `minLength` has to survive: at the largest Dynamic Type sizes these collapse back to
+            // 12 pt and 20 pt so the column can shrink into the scroll rather than squeezing the
+            // pinned Stop button off the screen. See the note in `body`.
+            Spacer(minLength: 12).frame(maxHeight: 56)
 
             timerBlock
 
@@ -133,18 +151,21 @@ struct RecordingView: View {
                 .padding(.top, 26)
             }
 
-            Spacer(minLength: 16)
+            Spacer(minLength: 20).frame(maxHeight: 34)
 
-            RecordingWaveform(
-                trace: recorder.waveform,
-                isCapturing: recorder.session?.state == .recording
-            )
-            .frame(height: 96)
-            .padding(.horizontal, theme.metrics.gutter)
+            RecordingWaveform(recorder: recorder)
+                .frame(height: 96)
+                .padding(.horizontal, theme.metrics.gutter)
 
-            Spacer(minLength: 16)
-
+            // Directly under the waveform rather than floated off it, because it is a caption on
+            // the frozen bars above — the bars stopping and the sentence explaining why are one
+            // statement, and a spacer between them would make it two. Its own top padding lives
+            // inside the branches rather than out here: applied to the `EmptyView` this resolves to
+            // when there is nothing to say, a padding modifier is a gap with nothing in it.
             pausedNotice
+
+            // The gap the transcript will fill. Uncapped, so it takes whatever is left over.
+            Spacer(minLength: 24)
         }
         .frame(maxWidth: .infinity)
     }
@@ -321,6 +342,7 @@ struct RecordingView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, theme.metrics.gutter + 8)
+                .padding(.top, 22)
         } else if recorder.session?.state == .interrupted {
             // Kept from the behaviour this screen already had, which never said anything out loud:
             // an interrupted recording resumes itself, and the user was left watching a stopped
@@ -331,6 +353,7 @@ struct RecordingView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, theme.metrics.gutter + 8)
+                .padding(.top, 22)
         }
     }
 
@@ -499,79 +522,188 @@ private struct RecordingStatePill: View {
 
 // MARK: - The waveform
 
-/// The live input level, as a row of bars scrolling right to left.
+/// The live input level, as a comb of bars travelling right to left.
 ///
-/// **A `Canvas`, and that is a performance decision rather than a drawing one.** Forty-four bars as
-/// forty-four `Capsule` views is forty-four pieces of view identity for SwiftUI to diff ten times a
-/// second for ninety minutes, and if any of them carries an `.animation` it is forty-four animations
-/// in flight at all times. A `Canvas` is one view: the trace changes, `Canvas` redraws once, and
-/// nothing is diffed. Reading the trace through its subscript rather than its `bars` array keeps
-/// the draw allocation-free — see `WaveformTrace`.
+/// **What was wrong with it, because the fix only makes sense against that.** The bars were drawn
+/// straight from the trace with no interpolation of any kind, and the trace gained a bar ten times
+/// a second. So the entire waveform jumped one bar-width — about 8 pt — every 100 ms and sat
+/// perfectly still in between. On a 60 Hz screen that is five identical frames and then a lurch,
+/// which is precisely what "choppy" describes. The old comment here argued that 10 Hz was "smooth
+/// enough to read as movement"; on a real device it is not, and it was wrong in a way no simulator
+/// makes obvious.
 ///
-/// There is no implicit animation anywhere in here on purpose. The motion is the data arriving at
-/// 10 Hz, which is smooth enough to read as movement, and an interpolation on top of it would be a
-/// second animation chasing the first.
+/// Three things changed, and they are independent:
+///
+/// 1. **The travel is continuous.** A `TimelineView` drives the `Canvas` at up to 60 fps, and the
+///    whole comb is translated left by a fraction of one slot — the fraction of the way through the
+///    current 50 ms window that we are. When the next bar lands, the ring rotates by one index and
+///    the phase resets to zero, which lands every bar exactly where it already was. The motion is
+///    therefore unbroken across the append rather than paused by it.
+/// 2. **The bars settle instead of snapping**, which is `InputLevel`'s asymmetric filter upstream.
+/// 3. **The heights mean something**, which is `InputLevel`'s loudness curve upstream.
+///
+/// **What it costs, which is the constraint this screen is shaped by.** Building the comb is the
+/// only part that allocates, and it happens in `body` — so at the *data* rate, 20 times a second,
+/// not the frame rate. The per-frame work is a translate, a clip and two `fill`s of already-built
+/// paths: no allocation, no view identity, nothing diffed. Against the code it replaces, which
+/// built 44 `Path`s and issued 44 `fill`s on each of its 10 redraws a second, that is 120 draw
+/// calls a second instead of 440 — cheaper per second at six times the frame rate.
+///
+/// No `.drawingGroup()`, for the reason it never had one: a `Canvas` already rasterises through a
+/// single `GraphicsContext`, and wrapping one adds an offscreen pass per frame.
 private struct RecordingWaveform: View {
 
-    let trace: WaveformTrace
-    /// False while paused or interrupted — the bars freeze and go monochrome, which is the whole
-    /// signal that nothing is being captured.
-    let isCapturing: Bool
+    /// The service rather than the trace, deliberately.
+    ///
+    /// `@Observable` records which properties a `body` actually read, and invalidates only the
+    /// views that read them. Taking `trace` as a parameter meant `RecordingView.body` did the
+    /// reading, so every appended bar rebuilt the whole recording screen — the folder chip, the
+    /// disk warning, the three controls — twenty times a second to redraw one `Canvas`. Read here,
+    /// the invalidation stops at this view.
+    let recorder: AudioRecorderService
 
     @Environment(\.murmurTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// When the newest bar landed, so the travel can be placed within the current window.
+    ///
+    /// A wall-clock stamp taken when the trace changes, rather than a free-running clock read at
+    /// draw time. The two differ by exactly the thing that matters: `Timer` fires *no earlier* than
+    /// its interval and is routinely late under load, so a free-running phase would drift out of
+    /// step with the appends and periodically catch up in a jump — reintroducing the stutter this
+    /// view exists to remove. Stamped, the phase is re-anchored by every bar and cannot drift.
+    @State private var arrived = Date.distantPast
+
     var body: some View {
-        // Under Reduce Motion the scrolling history is replaced by a single level bar. The setting
-        // is about movement, and forty-four bars marching leftwards for ninety minutes is the
+        let trace = recorder.waveform
+        // False while paused or interrupted — the bars freeze and go monochrome, which is the
+        // whole signal that nothing is being captured.
+        let isCapturing = recorder.session?.state == .recording
+
+        // Under Reduce Motion the travelling history is replaced by a single level bar. The setting
+        // is about movement, and seventy-two bars marching leftwards for ninety minutes is the
         // clearest possible case of it — but the *information* must not go, because a live meter is
         // the only honest proof the microphone is working, and a spinner is not. So the reading
-        // stays and the travel goes.
+        // stays and the travel goes. Note this branch builds no `TimelineView` at all: under Reduce
+        // Motion there is no per-frame work on this screen whatsoever.
         if reduceMotion {
             ReducedLevelMeter(level: trace.newest, isCapturing: isCapturing)
         } else {
-            // No `.drawingGroup()`. A `Canvas` already rasterises through a single
-            // `GraphicsContext`; wrapping one adds a second offscreen pass per frame, which at
-            // 10 Hz for ninety minutes is the exact cost this view is shaped to avoid.
-            Canvas(opaque: false, rendersAsynchronously: false) { context, size in
-                draw(in: context, size: size)
+            GeometryReader { proxy in
+                // Built here, in `body`, so it is rebuilt when the trace changes and *not* when the
+                // clock ticks. This is the line that keeps the frame loop allocation-free.
+                let comb = Comb(trace: trace, size: proxy.size)
+
+                TimelineView(
+                    // Capped at 60 fps rather than left to run at ProMotion's 120. The comb travels
+                    // about 100 pt per second, so 60 fps is a 1.7 pt step — already below what an
+                    // eye resolves on a 2.8 pt bar — and halving the frame count over ninety
+                    // minutes is exactly the kind of saving this screen is shaped around.
+                    //
+                    // `paused` while not capturing: a frozen waveform needs no frames at all, so a
+                    // lecture left paused costs nothing here rather than 60 fps of redrawing the
+                    // same picture.
+                    .animation(minimumInterval: 1.0 / 60.0, paused: !isCapturing)
+                ) { timeline in
+                    Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
+                        draw(comb, in: &context, phase: phase(at: timeline.date), hot: isCapturing)
+                    }
+                }
+                // The leading bar travels off the left edge and the newest arrives from beyond the
+                // right, so both need trimming. `.clipped()` is a clip on the layer — it is set
+                // once, not per frame, and unlike `.drawingGroup()` it does not rasterise offscreen.
+                .clipped()
             }
             .accessibilityHidden(true)
+            // Twenty comparisons a second of seventy-two floats, which is nothing, and it buys the
+            // re-anchoring described on `arrived`. It also stops by itself: once the room is quiet
+            // the filter snaps to exactly zero, the trace stops changing, and the phase pins at the
+            // end of its window rather than sliding a static picture back and forth.
+            .onChange(of: trace) { arrived = .now }
         }
     }
 
-    private func draw(in context: GraphicsContext, size: CGSize) {
-        let palette = theme.palette
-        let count = trace.barCount
-        guard count > 0, size.width > 0 else { return }
+    /// How far through the current sample window we are, in 0…1.
+    ///
+    /// Clamped at both ends. Past 1 means the next bar is late — the waveform waits at the end of
+    /// its travel rather than running on into a bar that has not arrived, which would tear a gap in
+    /// the right-hand edge.
+    private func phase(at now: Date) -> CGFloat {
+        let elapsed = now.timeIntervalSince(arrived) / WaveformTrace.sampleInterval
+        return CGFloat(min(1, max(0, elapsed)))
+    }
 
-        let slot = size.width / CGFloat(count)
+    private func draw(_ comb: Comb, in context: inout GraphicsContext, phase: CGFloat, hot: Bool) {
+        let palette = theme.palette
+        // The whole comb, one path, one fill. `inkMuted` measures 5.77:1 against `ground`, well
+        // clear of the 3:1 a non-text element needs.
+        let travel = -phase * comb.slot
+        context.translateBy(x: travel, y: 0)
+        context.fill(comb.bars, with: .color(palette.inkMuted))
+
+        guard hot else { return }
+        // The centre third in `recording` (4.21:1 on `ground`), which is the approved design's
+        // live band. Drawn as a clip in *screen* space rather than by colouring a range of bar
+        // indices, and that is not a refactor — it is the fix for a bug the translation would
+        // otherwise have introduced. Coloured by index, the band would travel left with the comb
+        // and snap back one slot on every append: a 5 pt flicker at each edge of the band, twenty
+        // times a second, which is the same stutter in a smaller place.
+        //
+        // A bar straddling an edge is now half-coloured, which is if anything better: it gains its
+        // colour as it enters the live band instead of taking it all at once.
+        context.translateBy(x: -travel, y: 0)
+        context.clip(to: comb.liveBand)
+        context.translateBy(x: travel, y: 0)
+        context.fill(comb.bars, with: .color(palette.recording))
+    }
+}
+
+/// The bars as geometry, built once per appended sample and translated thereafter.
+///
+/// A value type holding two finished `Path`s. Everything here is a pure function of the trace and
+/// the frame, which is what makes it safe to build in `body` and read from a `Canvas` closure.
+private struct Comb {
+
+    let bars: Path
+    /// The centre third, in screen coordinates. Precomputed for the same reason as the bars: the
+    /// frame loop must not allocate.
+    let liveBand: Path
+    let slot: CGFloat
+
+    init(trace: WaveformTrace, size: CGSize) {
+        let count = trace.barCount
+
+        // Divided by `count - 1`, not `count`, so that the newest bar starts exactly off the right
+        // edge and slides fully into view over one sample window. Divided by `count` it would
+        // appear already one slot inside the frame, which is a bar popping into existence — the
+        // single most visible kind of stutter, and at the end of the comb the eye is drawn to.
+        let slot = count > 1 && size.width > 0 ? size.width / CGFloat(count - 1) : 0
         let width = max(2, slot * 0.55)
         let midY = size.height / 2
         // Never zero: a bar of no height is a gap in the waveform, and a row with holes in it reads
         // as a rendering fault rather than as silence. Silence is a dot on the centre line.
         let minHeight = width
+        let corner = CGSize(width: width / 2, height: width / 2)
 
-        // The centre third is the live edge — the bars nearest the middle are the most recent few
-        // hundred milliseconds — and the design colours those in `recording` with the rest in muted
-        // ink. Both clear the 3:1 a non-text element needs against `ground`: `recording` at 4.21:1
-        // and `inkMuted` at 5.77:1.
-        let hotFrom = Int(Double(count) * 0.34)
-        let hotTo = Int(Double(count) * 0.66)
-
-        for index in 0..<count {
-            let level = CGFloat(trace[index])
-            let height = max(minHeight, level * size.height)
-            let x = CGFloat(index) * slot + (slot - width) / 2
-
-            let bar = Path(
-                roundedRect: CGRect(x: x, y: midY - height / 2, width: width, height: height),
-                cornerRadius: width / 2
-            )
-
-            let isHot = isCapturing && index >= hotFrom && index <= hotTo
-            context.fill(bar, with: .color(isHot ? palette.recording : palette.inkMuted))
+        var bars = Path()
+        if slot > 0 {
+            for index in 0..<count {
+                // The subscript rather than `bars`, which would build an array of seventy-two
+                // floats twenty times a second to avoid one modulo. See `WaveformTrace`.
+                let height = max(minHeight, CGFloat(trace[index]) * size.height)
+                let x = CGFloat(index) * slot + (slot - width) / 2
+                bars.addRoundedRect(
+                    in: CGRect(x: x, y: midY - height / 2, width: width, height: height),
+                    cornerSize: corner
+                )
+            }
         }
+
+        self.bars = bars
+        self.slot = slot
+        self.liveBand = Path(
+            CGRect(x: size.width * 0.34, y: 0, width: size.width * 0.32, height: size.height)
+        )
     }
 }
 
@@ -869,9 +1001,9 @@ private struct SelectedTextField: UIViewRepresentable {
     }
 
     func updateUIView(_ field: SelectingTextField, context: Context) {
-        // Guarded, because writing `text` back unconditionally on every redraw — and the timer
-        // above redraws this ten times a second — would move the caret to the end after every
-        // single keystroke.
+        // Guarded, because writing `text` back unconditionally on every redraw — and this card
+        // sits inside a screen that redraws on every tick of the timer — would move the caret to
+        // the end after every single keystroke.
         if field.text != text { field.text = text }
         apply(placeholder: placeholder, to: field)
     }

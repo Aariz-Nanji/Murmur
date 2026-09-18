@@ -45,7 +45,7 @@ public final class AudioRecorderService {
     ///
     /// Fed from the same tick as `level` rather than from a second timer. Two clocks sampling one
     /// meter is two things to stop on pause, and the one that gets forgotten is the one that keeps
-    /// a 10 Hz timer alive for ninety minutes of paused lecture.
+    /// a 20 Hz timer alive for ninety minutes of paused lecture.
     public private(set) var waveform = WaveformTrace()
 
     /// How long this phone could still record, in seconds, as of the last tick.
@@ -53,7 +53,7 @@ public final class AudioRecorderService {
     /// Shown under the timer, so the user finds out about a full disk while there is still
     /// something they can do about it rather than at minute seventy. Read from the same guard that
     /// produces `diskWarning`, one tick at a time, because `maximumRecordableSeconds` hits the
-    /// filesystem and doing it per redraw would be ten stats a second.
+    /// filesystem and doing it per tick would be twenty stats a second.
     public private(set) var recordableSeconds: Int = 0
 
     /// Whether a lecture is in progress — recording, paused, or interrupted.
@@ -70,6 +70,14 @@ public final class AudioRecorderService {
     private var recorder: AVAudioRecorder?
     private var fileURL: URL?
     private var ticker: Timer?
+
+    /// The dBFS-to-bar-height mapping and its smoothing filter.
+    ///
+    /// Stateful — it holds the last smoothed value — so it is reset wherever `waveform` is, and for
+    /// the same reason: a filter carried across recordings would open the next lecture part-way up
+    /// from the end of the last one, which on a screen whose entire job is "is the microphone
+    /// live?" is a lie in the one direction that matters.
+    private var envelope = InputLevel()
     /// Counts ticks between filesystem reads — see `tick()`.
     private var ticksSinceDiskRead = 0
     private let guardian: DiskSpaceGuard
@@ -157,6 +165,7 @@ public final class AudioRecorderService {
         session = newSession
         level = 0
         elapsed = 0
+        envelope.reset()
         waveform.reset()
         recordableSeconds = guardian.maximumRecordableSeconds
         observeInterruptions()
@@ -170,6 +179,7 @@ public final class AudioRecorderService {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         stopObserving()
         level = 0
+        envelope.reset()
         waveform.reset()
         return fileURL
     }
@@ -190,10 +200,10 @@ public final class AudioRecorderService {
     ///   is what "resume must append to the same recording" means at the AVFoundation level.
     /// - The session banks its time and records a segment boundary — the same mechanism a phone
     ///   call goes through. See `RecordingSession.pause(at:)`.
-    /// - The 10 Hz ticker is invalidated. Nothing it computes can change while paused: `elapsed`
-    ///   is frozen by the banking, the meter reads a paused recorder, and a timer that fires six
-    ///   thousand times an hour to write the same three values is exactly the cost this screen
-    ///   cannot afford.
+    /// - The 20 Hz ticker is invalidated. Nothing it computes can change while paused: `elapsed`
+    ///   is frozen by the banking, the meter reads a paused recorder, and a timer that fires
+    ///   seventy-two thousand times an hour to write the same three values is exactly the cost this
+    ///   screen cannot afford.
     ///
     /// `elapsed` is written once here rather than left where the last tick put it, so the number
     /// the user is looking at when they press Pause is the number it freezes on — up to 100 ms out
@@ -208,6 +218,10 @@ public final class AudioRecorderService {
 
         if let session { elapsed = session.elapsed(at: now) }
         level = 0
+        // The trace itself is deliberately *not* reset — the frozen bars are the signal that
+        // nothing is being captured. The filter behind them is, so that resuming rises out of
+        // silence rather than picking up wherever the last syllable before the pause left it.
+        envelope.reset()
     }
 
     /// Carry on with the same recording.
@@ -380,9 +394,21 @@ public final class AudioRecorderService {
 
     // MARK: - Metering
 
+    /// Ticks per second, and therefore how often the meter is read and a bar is appended.
+    ///
+    /// Taken from `WaveformTrace` rather than written here, because the recording screen scrolls
+    /// the waveform by exactly one bar-width per interval. Two copies of this number would mean a
+    /// waveform that travelled at a different speed from the data filling it, drifting further out
+    /// of step for as long as the lecture ran.
+    private static var ticksPerSecond: Int {
+        Int((1 / WaveformTrace.sampleInterval).rounded())
+    }
+
     private func startTicking() {
         ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        ticker = Timer.scheduledTimer(
+            withTimeInterval: WaveformTrace.sampleInterval, repeats: true
+        ) { [weak self] _ in
             Task { @MainActor in self?.tick() }
         }
     }
@@ -390,29 +416,40 @@ public final class AudioRecorderService {
     private func tick() {
         guard let recorder, let session else { return }
         recorder.updateMeters()
-        // dBFS is logarithmic and mostly negative; map the useful -50...0 band onto 0...1.
-        let db = recorder.averagePower(forChannel: 0)
-        level = max(0, min(1, (db + 50) / 50))
 
-        // The waveform's own reading, shaped rather than the meter's straight value. `level` is
-        // linear in decibels, and speech spends most of its time in the top third of that band —
-        // drawn directly, every bar is tall and the waveform is a solid block. The square root
-        // lifts the quiet end away from the floor so the gaps between words are visible, which is
-        // the thing the user is actually looking at it for.
-        waveform.append(level.squareRoot())
+        // dBFS in, bar height out. All of the judgement — where silence is, where the top of the
+        // frame is, and the loudness curve between them — lives in `InputLevel`, where it can be
+        // tested against numbers instead of squinted at on a phone. `follow` also smooths, which
+        // is what stops each bar snapping to its new height every 50 ms.
+        //
+        // This used to be `max(0, min(1, (db + 50) / 50))` with a square root on top, which is a
+        // compressing curve applied to an already-compressed one: an empty lecture theatre drew at
+        // 0.40 and normal speech at 0.78, so the waveform lived permanently in the middle of its
+        // own frame and most of its visible movement was metering noise. See `InputLevel`.
+        level = envelope.follow(dBFS: recorder.averagePower(forChannel: 0))
+        waveform.append(level)
 
-        elapsed = session.elapsed(at: ProcessInfo.processInfo.systemUptime)
+        // **Written only when the second it displays changes, which is once a second.**
+        //
+        // `elapsed` is an `@Observable` property read by `RecordingView.body`, and the only things
+        // that read it — the "00:42:13" timer, its spoken equivalent, and the disk guard — all
+        // truncate it to whole seconds. Writing it every tick therefore invalidated and rebuilt the
+        // entire recording screen twenty times a second to produce the same nine characters. This
+        // is the change that pays for the faster meter: body evaluations drop from ten a second to
+        // one, while the waveform gets twice the data it had.
+        let seconds = session.elapsed(at: ProcessInfo.processInfo.systemUptime)
+        if Int(seconds) != Int(elapsed) { elapsed = seconds }
 
-        // Free space once a second, not ten times a second.
+        // Free space once a second, not on every tick.
         //
         // `maximumRecordableSeconds` stats the filesystem, and `warning(afterSeconds:)` calls it
-        // again — so the old tick did two volume reads every 100 ms for the length of a lecture,
-        // and the screen now wants a third figure from the same place. Throttling to every tenth
-        // tick makes this cheaper than it was before rather than three times dearer, and costs
-        // nothing a person can see: free space moves in megabytes over minutes, and the sentence
-        // it produces is "about 3 h 20 min of space".
+        // again — so this would otherwise be two volume reads every 50 ms for the length of a
+        // lecture. Counted in ticks rather than hard-coded, so raising the meter rate again does
+        // not quietly turn one filesystem read per second into two. Costs nothing a person can
+        // see: free space moves in megabytes over minutes, and the sentence it produces is
+        // "about 3 h 20 min of space".
         ticksSinceDiskRead += 1
-        guard ticksSinceDiskRead >= 10 else { return }
+        guard ticksSinceDiskRead >= Self.ticksPerSecond else { return }
         ticksSinceDiskRead = 0
         recordableSeconds = guardian.maximumRecordableSeconds
         diskWarning = guardian.warning(afterSeconds: Int(elapsed))

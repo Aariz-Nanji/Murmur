@@ -98,4 +98,22 @@ final class WaveformTraceTests: XCTestCase {
         XCTAssertEqual(WaveformTrace().barCount, WaveformTrace.defaultBarCount)
         XCTAssertEqual(WaveformTrace().bars.count, WaveformTrace.defaultBarCount)
     }
+
+    func testTheScreenIsShowingSeveralSecondsOfHistory() {
+        // The reason the bar count and the sample interval are not independently tweakable: their
+        // product is how far back the waveform reaches, and the whole justification for drawing a
+        // history rather than a single meter is that a pause in speech shows up as a flat stretch.
+        // A sentence gap is about a second, so anything under two seconds would stop being a
+        // waveform and start being a wide level bar.
+        XCTAssertEqual(WaveformTrace.historyDuration, 3.6, accuracy: 0.001)
+        XCTAssertGreaterThan(WaveformTrace.historyDuration, 2)
+    }
+
+    func testTheSampleIntervalIsFastEnoughToResolveSyllables() {
+        // Syllables run 150–250 ms. At the 0.1 s this started at, a syllable was one or two bars
+        // and the waveform showed the outline of speech rather than its shape — and, drawn without
+        // interpolation, one bar per 100 ms is a visible step on a 60 Hz screen.
+        XCTAssertLessThanOrEqual(WaveformTrace.sampleInterval, 0.05)
+        XCTAssertGreaterThan(WaveformTrace.sampleInterval, 0)
+    }
 }

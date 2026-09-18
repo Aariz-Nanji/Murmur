@@ -2,11 +2,12 @@ import Foundation
 
 /// The last few seconds of input level, as a fixed number of bars.
 ///
-/// The recording screen draws this ten times a second for as long as a lecture lasts, so the shape
-/// of this type is decided by that one fact rather than by what is convenient to write. Ninety
-/// minutes at 10 Hz is fifty-four thousand samples; a growing array would be fifty-four thousand
-/// samples held in memory to draw forty-four of them, and every append past the first few thousand
-/// would be a reallocation the user pays for while a lecture is running.
+/// The recording screen fills this twenty times a second for as long as a lecture lasts, so the
+/// shape of this type is decided by that one fact rather than by what is convenient to write.
+/// Ninety minutes at 20 Hz is a hundred and eight thousand samples; a growing array would be a
+/// hundred and eight thousand samples held in memory to draw seventy-two of them, and every append
+/// past the first few thousand would be a reallocation the user pays for while a lecture is
+/// running.
 ///
 /// So it is a ring of fixed size, written in place. Appending is one store and one increment,
 /// allocates nothing, and costs the same at minute ninety as at minute one.
@@ -15,12 +16,40 @@ import Foundation
 /// — see `MurmurFonts.audit()` for the same problem — and "does the oldest bar fall off the end in
 /// the right order?" is exactly the kind of off-by-one that is invisible on screen (it looks like
 /// noise, and noise is what it is drawing) and obvious in a test.
+///
+/// The *smoothing* is deliberately not here. This is a ring buffer; a bar arrives, an old one
+/// falls off. Filtering the readings on their way in is `InputLevel`'s job, and keeping the two
+/// apart is what lets each be tested for one thing.
 public struct WaveformTrace: Equatable, Sendable {
 
-    /// How many bars the recording screen draws. Enough to read as a waveform at phone width with
-    /// bars wide enough to see, and at 10 Hz it is a little over four seconds of history — long
-    /// enough that a pause in speech is visible as a flat stretch.
-    public static let defaultBarCount = 44
+    /// How long one bar represents, and therefore how often the recording screen appends one.
+    ///
+    /// **Owned here rather than by the recorder**, because two things need to agree on it and they
+    /// live in different files: `AudioRecorderService` schedules its meter ticker on it, and the
+    /// waveform scrolls by exactly one bar-width per interval — a view that guessed 0.1 while the
+    /// recorder ticked at 0.05 would scroll at half the speed the data arrived and fall further
+    /// behind for ninety minutes.
+    ///
+    /// 20 Hz rather than the 10 Hz this started at. A syllable is 150–250 ms, so 10 Hz gave one or
+    /// two bars per syllable and the waveform showed the outline of speech rather than its shape;
+    /// 20 Hz gives three to five. The cost is one extra `updateMeters()` per 50 ms, which is a call
+    /// into the audio unit that is already running.
+    public static let sampleInterval: TimeInterval = 0.05
+
+    /// How many bars the recording screen draws.
+    ///
+    /// Seventy-two at 20 Hz is 3.6 seconds of history — still long enough that a pause in speech
+    /// is visible as a flat stretch, which is what this number is for. Widened from forty-four
+    /// along with the rate: at phone width seventy-two bars are about 2.8 pt wide, and a finer comb
+    /// reads as the *shape* of the sound rather than as a row of blocks. Discrete bars that are
+    /// wide relative to their travel are steppy however smoothly they are scrolled.
+    public static let defaultBarCount = 72
+
+    /// How much history the screen is showing, in seconds. Derived so the two constants above
+    /// cannot drift apart silently.
+    public static var historyDuration: TimeInterval {
+        Double(defaultBarCount) * sampleInterval
+    }
 
     /// Oldest first, in ring order rather than draw order — use `subscript(_:)` or `bars`.
     private var samples: [Float]
@@ -32,7 +61,7 @@ public struct WaveformTrace: Equatable, Sendable {
     /// A silent trace of `barCount` bars.
     ///
     /// Starts full of zeroes rather than empty, so the waveform is its final size from the first
-    /// frame. The alternative — growing to full width over the first four seconds — is an
+    /// frame. The alternative — growing to full width over the first few seconds — is an
     /// animation nobody asked for at the exact moment the user is looking for reassurance that the
     /// microphone is on.
     public init(barCount: Int = WaveformTrace.defaultBarCount) {
