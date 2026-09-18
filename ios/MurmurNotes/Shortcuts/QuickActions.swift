@@ -126,6 +126,13 @@ final class MurmurAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        // Here rather than in `MurmurNotesApp.init()`, and the difference is ordering: `UIAppFonts`
+        // are registered by UIKit as part of application startup, and the `App` struct is
+        // initialised before that has necessarily happened. Audited too early, every face reports
+        // missing and the warning is noise that trains the next person to ignore it. By this
+        // callback registration is done, so a complaint here is a real one. See `MurmurFonts`.
+        MurmurFonts.audit()
+
         if let item = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem,
            let intent = QuickActions.intent(from: item) {
             ShortcutInbox.shared.offer(intent)

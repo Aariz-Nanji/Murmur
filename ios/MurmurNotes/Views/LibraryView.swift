@@ -8,6 +8,13 @@ struct LibraryView: View {
     /// was tapped, and an outbox item that failed its one attempt waited indefinitely.
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Every colour, radius and gutter on this screen. Read once here and passed down through the
+    /// environment rather than named at each call site — see `MurmurTheme`.
+    @Environment(\.murmurTheme) private var theme
+    /// Read so the grid can drop to one column at accessibility sizes. A `@State` mirror of this
+    /// would be a second source of truth for something the system already owns.
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     @State private var recorder = AudioRecorderService()
     @State private var isRecording = false
     @State private var error: String?
@@ -74,6 +81,10 @@ struct LibraryView: View {
         NavigationStack {
             screen
         }
+        // **The one place the app's look is chosen.** A second theme ships by handing a different
+        // `MurmurPalette` to this line; no view below it is edited, because no view below it names
+        // a colour. See `MurmurTheme`.
+        .environment(\.murmurTheme, .warmDark)
         .fullScreenCover(isPresented: $isRecording) {
             RecordingView(
                 recorder: recorder,
@@ -117,22 +128,29 @@ struct LibraryView: View {
     }
 
     private var screen: some View {
-        Group {
-            if contents.isEmpty && hasLoadedOnce && !isLoading {
-                emptyState
-            } else {
-                list
+        ZStack {
+            FrostedBackdrop()
+
+            scrollingLibrary
+
+            // The fade and the record button, over the scroll and outside it. Both are pinned to
+            // the screen rather than to the content, which is the only way the button stays under
+            // the thumb through a long list.
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                BottomFade()
             }
+            .ignoresSafeArea(edges: .bottom)
+            .allowsHitTesting(false)
+
+            floatingControls
         }
-        .navigationTitle("Library")
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) { folderFilterMenu }
-            ToolbarItem(placement: .topBarTrailing) {
-                if isLoading { ProgressView() }
-            }
-            ToolbarItem(placement: .topBarTrailing) { overflowMenu }
-        }
-        .safeAreaInset(edge: .bottom) { recordBar }
+        // Over everything, cards and record button included. Grain *behind* the cards would make
+        // textured wallpaper with clean rectangles on it; over them it is one frosted surface.
+        .frostedGrain()
+        // The screen draws its own header, so the system bar would be a second, empty one above
+        // it. Only the library's — the detail screen pushed from here keeps its back button.
+        .toolbar(.hidden, for: .navigationBar)
         .refreshable { await refresh() }
         .task { await refresh() }
         // The other half of the missing signal. `NoteJobDriver` and `SyncQueue` publish when
@@ -183,85 +201,96 @@ struct LibraryView: View {
 
     // MARK: - Pieces
 
-    private var list: some View {
-        List {
-            if !contents.waiting.isEmpty {
-                SwiftUI.Section {
-                    ForEach(contents.waiting, id: \.payload.clientId) { item in
-                        WaitingRow(item: item)
-                            // Not `onDelete`, here or anywhere below. `onDelete` gives a row
-                            // swipe-all-the-way-to-destroy with no confirmation, which is the
-                            // single easiest way to lose a lecture by accident.
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) { discarding = item } label: {
-                                    Label("Discard", systemImage: "trash")
-                                }
-                            }
-                    }
-                    if contents.waiting.contains(where: { $0.isParked }) {
-                        Button("Try uploading again") {
-                            Task { await retryUploads() }
-                        }
-                    }
-                } header: {
-                    Text("Waiting to upload")
-                } footer: {
-                    Text("These are saved on this phone. They appear above once they reach the server.")
-                }
-            }
+    /// The whole scrolling screen: header, title, filter chips, then the recordings.
+    ///
+    /// A `ScrollView` and a `LazyVGrid`, not a `List`, and that is worth stating plainly because
+    /// of what `LibraryContents` exists for. The `UICollectionView` batch-update abort that type
+    /// was written against is unreachable from here — a `LazyVGrid` is not a `UICollectionView`
+    /// and does not batch-update anything. **That is not licence to relax the invariant.** The
+    /// grid is exactly the layout that tempts a second `@State` array (one for the big card, one
+    /// for the rest), and two arrays written on either side of an `await` is how the rows came to
+    /// be written twice in the first place. So the split is `contents.featured` and
+    /// `contents.gridded` — computed off the one stored value, never stored — and `show(_:)` is
+    /// still the only place the rows change.
+    private var scrollingLibrary: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                header
+                displayTitle
+                chipRow
 
-            // Not navigable, on purpose: a waiting capture has no server id, so a detail screen
-            // for one would fetch a capture that does not exist yet and render an error.
-            // The queue-wide blockage, if there is one, read here rather than inside the row so
-            // that the observation registers once per redraw instead of once per capture.
-            let queueAlert = NoteQueueStatus.shared.alert
-            ForEach(contents.captures) { capture in
-                NavigationLink {
-                    CaptureDetailView(summary: capture)
-                } label: {
-                    CaptureRow(
-                        capture: capture,
-                        queueAlert: queueAlert,
-                        // Only worth saying when the list is not already one folder's worth.
-                        folderName: filter.folderId == nil ? folderName(capture.folderId) : nil
-                    )
+                if contents.isEmpty && hasLoadedOnce && !isLoading {
+                    emptyState
+                } else {
+                    waitingSection
+                    captureSection
                 }
-                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                    // Rename first, so the button a short swipe puts under the thumb is the one
-                    // that cannot lose anything. Delete is further in and, with the full swipe
-                    // turned off, can only be reached deliberately — and then still asks.
-                    Button { beginRename(capture) } label: {
-                        Label("Rename", systemImage: "pencil")
-                    }
-                    .tint(.blue)
 
-                    Button(role: .destructive) { deleting = capture } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                }
-                .contextMenu {
-                    Button { beginRename(capture) } label: {
-                        Label("Rename", systemImage: "pencil")
-                    }
-                    filingMenu(for: capture.folderId) { folderId in
-                        Task { await file(capture, into: folderId) }
-                    }
-                    Divider()
-                    Button(role: .destructive) { deleting = capture } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                }
+                // Room for the record button and the fade to sit over, so the last card is
+                // reachable rather than permanently half-hidden.
+                Color.clear.frame(height: theme.metrics.bottomFade + 20)
             }
         }
-        .listStyle(.plain)
+        .scrollIndicators(.hidden)
+    }
+
+    /// The overflow button. The design puts a search circle beside it; there is no search in the
+    /// app, and a button that does nothing is worse than a gap, so the slot is left empty until
+    /// there is something to put in it.
+    private var header: some View {
+        HStack(spacing: 12) {
+            Spacer(minLength: 0)
+            // Only once something has been shown. On a cold launch the whole screen is a spinner
+            // already, and a second one in the corner reads as two things loading.
+            if isLoading && hasLoadedOnce {
+                ProgressView().tint(theme.palette.inkMuted)
+            }
+            overflowMenu
+        }
+        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.top, 18)
+    }
+
+    /// "Your Lectures", set as large as the design allows.
+    ///
+    /// The line break is written in rather than left to the layout, because the design's two lines
+    /// are a composition — "Your" over "Lectures", centred, with the leading tight enough that
+    /// they read as one block. Allowed to shrink as well as wrap: at `accessibility5` the style
+    /// caps at 96pt and `minimumScaleFactor` takes it the rest of the way, so the title stays two
+    /// lines and the chips below it stay on screen. Without both, 64pt scaled by the system is
+    /// about 160pt and "Lectures" alone is wider than the phone.
+    private var displayTitle: some View {
+        Text("Your\nLectures")
+            .murmurText(.display)
+            .foregroundStyle(theme.palette.ink)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .minimumScaleFactor(0.5)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, theme.metrics.gutter)
+            .padding(.top, 26)
+            // One heading for the screen, so VoiceOver's rotor has something to land on now that
+            // there is no navigation bar title.
+            .accessibilityAddTraits(.isHeader)
     }
 
     private var emptyState: some View {
-        ContentUnavailableView {
-            Label(emptyStateTitle, systemImage: "waveform")
-        } description: {
+        VStack(spacing: 12) {
+            Image(systemName: "waveform")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(theme.palette.inkMuted)
+                .padding(.bottom, 4)
+            Text(emptyStateTitle)
+                .murmurText(.title)
+                .foregroundStyle(theme.palette.ink)
             Text(emptyStateMessage)
+                .murmurText(.body)
+                .foregroundStyle(theme.palette.inkMuted)
+                .multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, theme.metrics.gutter + 8)
+        .padding(.top, 56)
     }
 
     private var emptyStateTitle: String {
@@ -282,54 +311,171 @@ struct LibraryView: View {
             // Said rather than left to be guessed, because an unknown folder id also answers with
             // an empty list — there is no way for the screen to tell the two apart, and "put
             // something in it" is true of both.
-            return "Swipe a recording in All recordings and use Move to folder to file it here."
+            //
+            // Names the `⋯` rather than a swipe. The swipe went with the `List`; the sentence had
+            // to go with it, or the empty state would be teaching a gesture the screen no longer
+            // has.
+            return "Tap ⋯ on a recording in All and use Move to folder to file it here."
         }
     }
 
-    /// Which slice of the library is on screen, and the way into folder management.
-    private var folderFilterMenu: some View {
-        Menu {
-            Picker("Folder", selection: $filter) {
-                Label("All recordings", systemImage: "tray.full").tag(FolderFilter.all)
-                Label("Unfiled", systemImage: "tray").tag(FolderFilter.unfiled)
+    /// Which slice of the library is on screen.
+    ///
+    /// The toolbar's folder picker, turned into the thing the user actually looks at. It is the
+    /// same `FolderFilter` and the same three kinds of choice — All, Unfiled, one folder — but a
+    /// chip carries the folder's tint as a dot, which is what ties the filter to the colour of the
+    /// cards it produces. A menu could never do that.
+    ///
+    /// Scrolls horizontally and bleeds past the gutter on the right, so a row of five folders
+    /// shows a cut-off chip rather than a neat edge: the cut edge is the only thing that says
+    /// there is more to the side.
+    private var chipRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 9) {
+                FolderChip(title: "All", tint: nil, isActive: filter == .all) {
+                    filter = .all
+                }
+                FolderChip(title: "Unfiled", tint: nil, isActive: filter == .unfiled) {
+                    filter = .unfiled
+                }
                 ForEach(folders) { folder in
-                    // The count is the server's, not a count of what is on screen: the list is
-                    // paged, so counting rows would report a folder of 500 lectures as holding
-                    // however many made this page.
-                    Text("\(folder.name) (\(folder.captureCount))")
-                        .tag(FolderFilter.folder(folder.id))
+                    FolderChip(
+                        title: folder.name,
+                        tint: FolderTint.forFolder(id: folder.id),
+                        isActive: filter == .folder(folder.id)
+                    ) {
+                        filter = .folder(folder.id)
+                    }
+                }
+                // The way into folder management, at the end of the row it is about. The old
+                // "Edit folders…" lived under the picker this row replaced; it is also still in
+                // the overflow and in every card's Move-to-folder submenu, because that is where
+                // somebody who wants a *new* folder is standing when they want one.
+                FolderChip(title: "Edit…", tint: nil, isActive: false) {
+                    isManagingFolders = true
+                }
+                .accessibilityLabel("Edit folders")
+            }
+            .padding(.horizontal, theme.metrics.gutter)
+        }
+        .scrollIndicators(.hidden)
+        .padding(.top, 28)
+    }
+
+    /// Recordings that are on this phone and have not reached the server.
+    ///
+    /// Above the library rather than below it, and labelled, because they are the only things on
+    /// the screen that can still be lost — a phone that is wiped loses them and nothing else.
+    @ViewBuilder
+    private var waitingSection: some View {
+        if !contents.waiting.isEmpty {
+            VStack(alignment: .leading, spacing: theme.metrics.cardGap) {
+                Text("WAITING TO UPLOAD")
+                    .murmurText(.caption)
+                    .foregroundStyle(theme.palette.inkMuted)
+
+                ForEach(contents.waiting, id: \.payload.clientId) { item in
+                    WaitingCard(item: item) { discarding = item }
+                }
+
+                if contents.waiting.contains(where: { $0.isParked }) {
+                    Button("Try uploading again") {
+                        Task { await retryUploads() }
+                    }
+                    .murmurText(.chip)
+                    .foregroundStyle(theme.palette.accent)
+                }
+
+                Text("These are saved on this phone. They join the library once they reach the server.")
+                    .murmurText(.microMuted)
+                    .foregroundStyle(theme.palette.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, theme.metrics.gutter)
+            .padding(.top, 24)
+        }
+    }
+
+    /// One full-width card for the newest recording, then everything else in two columns.
+    ///
+    /// `featured` and `gridded` are computed off `contents` — see `LibraryContents`. There is no
+    /// second array here and there must never be one.
+    @ViewBuilder
+    private var captureSection: some View {
+        // Read once per redraw rather than once per card: this registers an observation, and
+        // doing it inside the loop would register one for every recording on screen.
+        let queueNote = NoteQueueStatus.shared.alert?.rowNote
+
+        VStack(spacing: theme.metrics.cardGap) {
+            if let featured = contents.featured {
+                card(for: featured, size: .full, queueNote: queueNote)
+            }
+
+            LazyVGrid(columns: gridColumns, spacing: theme.metrics.cardGap) {
+                ForEach(contents.gridded) { capture in
+                    card(for: capture, size: .grid, queueNote: queueNote)
                 }
             }
+        }
+        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.top, 24)
 
-            Divider()
-
-            Button { isManagingFolders = true } label: {
-                Label("Edit folders…", systemImage: "folder.badge.gearshape")
-            }
-        } label: {
-            Label(filterName, systemImage: "folder")
+        if isLoading && !hasLoadedOnce {
+            ProgressView()
+                .tint(theme.palette.inkMuted)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 60)
         }
     }
 
-    /// The library's overflow. One item today, and it is here rather than as a second toolbar
-    /// button because a gear next to a folder picker in a four-point-wide navigation bar reads as
-    /// another way to filter.
+    /// Two columns normally, one at accessibility text sizes.
+    ///
+    /// A half-width card at `accessibility3` fits about two words per line, so the grid stops
+    /// being a grid and becomes two columns of hyphenated fragments. One column is the same
+    /// information at a readable measure — and it is the size signal that gives way rather than
+    /// the colour one, because colour costs no room.
+    private var gridColumns: [GridItem] {
+        let gap = theme.metrics.cardGap
+        return dynamicTypeSize.isAccessibilitySize
+            ? [GridItem(.flexible(), spacing: gap)]
+            : [GridItem(.flexible(), spacing: gap), GridItem(.flexible(), spacing: gap)]
+    }
+
+    private func card(
+        for capture: CaptureSummary, size: CaptureCardSize, queueNote: String?
+    ) -> some View {
+        CaptureCard(
+            capture: capture,
+            size: size,
+            // Only worth saying when the library is not already one folder's worth.
+            folderName: filter.folderId == nil ? folderName(capture.folderId) : nil,
+            queueNote: queueNote,
+            onRename: { beginRename(capture) },
+            onDelete: { deleting = capture },
+            filingMenu: {
+                filingMenu(for: capture.folderId) { folderId in
+                    Task { await file(capture, into: folderId) }
+                }
+            }
+        )
+    }
+
+    /// The library's overflow: Settings, and the second way into folder management.
     private var overflowMenu: some View {
         Menu {
+            Button { isManagingFolders = true } label: {
+                Label("Folders…", systemImage: "folder.badge.gearshape")
+            }
             Button { isShowingSettings = true } label: {
                 Label("Settings…", systemImage: "gearshape")
             }
         } label: {
-            Label("More", systemImage: "ellipsis.circle")
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .rotationEffect(.degrees(90))
+                .roundControl()
         }
-    }
-
-    private var filterName: String {
-        switch filter {
-        case .all: return "All"
-        case .unfiled: return "Unfiled"
-        case .folder(let id): return folderName(id) ?? "Folder"
-        }
+        .accessibilityLabel("More")
     }
 
     private func folderName(_ id: String?) -> String? {
@@ -378,34 +524,53 @@ struct LibraryView: View {
         }
     }
 
-    private var recordBar: some View {
-        VStack(spacing: 10) {
+    /// The record button, and the transcription progress that has to appear somewhere.
+    ///
+    /// Outside the scroll and pinned to the screen. The old full-width bar sat in a
+    /// `safeAreaInset`, which reserved room for itself at the bottom of the list; a floating
+    /// circle does not, which is why `scrollingLibrary` ends with a spacer the height of the fade.
+    private var floatingControls: some View {
+        VStack(alignment: .trailing, spacing: 12) {
+            Spacer(minLength: 0)
+
+            // Design §4: a stop button that appears to do nothing for two minutes reads as a
+            // crash, so transcription progress has to be visible. It keeps the room it needs by
+            // sitting above the button rather than over it.
             if let progress = transcribingProgress {
-                VStack(spacing: 6) {
-                    ProgressView(value: progress).frame(maxWidth: 260)
-                    Text("Transcribing… \(Int(progress * 100))%")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+                transcribingPill(progress)
             }
 
-            Button {
+            RecordButton(
+                // The wording the old bar carried, kept as the accessibility label. A circle with
+                // a microphone in it cannot say "Record into Physics" out loud, but VoiceOver can,
+                // and for everyone else the chip row already says which folder is on screen — the
+                // active chip is the one filled in accent.
+                title: recordButtonTitle,
+                isDisabled: transcribingProgress != nil
+            ) {
                 startRecording()
-            } label: {
-                // Names the folder when the library is showing one, because that is the whole of
-                // how "record from inside a folder" is discoverable: the filing is implied by
-                // where the user already is, and a button that said "Record a lecture" while
-                // filing it into Physics would be doing something it did not say.
-                Label(recordButtonTitle, systemImage: "record.circle")
-                    .font(.title3.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(transcribingProgress != nil)
         }
-        .padding(.horizontal)
-        .padding(.vertical, 12)
-        .background(.bar)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.bottom, 8)
+    }
+
+    private func transcribingPill(_ progress: Double) -> some View {
+        HStack(spacing: 10) {
+            ProgressView(value: progress)
+                .progressViewStyle(.linear)
+                .tint(theme.palette.accent)
+                .frame(width: 90)
+            Text("Transcribing… \(Int(progress * 100))%")
+                .murmurText(.captionMuted)
+                .foregroundStyle(theme.palette.ink)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+        .background(theme.palette.groundRaised, in: Capsule())
+        .overlay(Capsule().strokeBorder(theme.palette.hairline, lineWidth: 1))
     }
 
     /// Falls back to the plain wording when the filter names a folder whose name has not loaded
@@ -1094,122 +1259,5 @@ private struct FolderManagerView: View {
         } catch {
             self.error = error.localizedDescription
         }
-    }
-}
-
-/// A recording that is on this phone and not yet on the server.
-///
-/// Says which of the two waiting states it is in, because they call for different things from
-/// the user: one needs patience, the other needs the button underneath this list.
-private struct WaitingRow: View {
-    let item: QueuedCapture
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(item.payload.title).font(.headline).lineLimit(2)
-            HStack(spacing: 6) {
-                Image(systemName: item.isParked
-                      ? "exclamationmark.arrow.triangle.2.circlepath"
-                      : "arrow.up.circle")
-                Text(item.isParked
-                     ? "Upload did not succeed — saved on this phone"
-                     : "Waiting to upload")
-            }
-            .font(.caption)
-            .foregroundStyle(item.isParked ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-        }
-        .padding(.vertical, 2)
-    }
-}
-
-private struct CaptureRow: View {
-    let capture: CaptureSummary
-    /// Why the note queue is not moving, when it is not moving for a reason a person can fix.
-    /// Nil for every transient failure, which is most of them — see `NoteQueueHealth`.
-    let queueAlert: NoteQueueAlert?
-    /// Which folder this is filed in, when the list is not already one folder's worth. Nil both
-    /// for an unfiled recording and for a list that is showing a single folder, where repeating
-    /// the folder's name on every row says nothing.
-    let folderName: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(capture.title).font(.headline).lineLimit(2)
-
-            HStack(spacing: 6) {
-                Text(capture.startedAt.formatted(date: .abbreviated, time: .shortened))
-                Text("·")
-                Text(durationText)
-                if capture.hasNotes {
-                    Text("·")
-                    Label("Notes", systemImage: "sparkles").labelStyle(.titleAndIcon)
-                }
-                if let folderName {
-                    Text("·")
-                    Label(folderName, systemImage: "folder").labelStyle(.titleAndIcon)
-                }
-                if let note = statusNote {
-                    Text("·")
-                    Text(note)
-                }
-            }
-            .font(.caption)
-            .lineLimit(1)
-            // Orange for the one case that is asking for something, matching `WaitingRow`'s
-            // parked state and the failure line on the detail screen. Not red: nothing is broken
-            // and nothing has been lost, and a red row on a library of lectures reads as one.
-            .foregroundStyle(blockedNote != nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-        }
-        .padding(.vertical, 2)
-    }
-
-    /// The queue-wide blockage, but only for a capture that is actually waiting on the queue.
-    ///
-    /// A capture that is `ready` is not waiting for anything, so a missing API key is not its
-    /// problem and putting the line on its row would make the whole library look broken over one
-    /// lecture that cannot generate.
-    private var blockedNote: String? {
-        guard capture.status == "generating", capture.noteFailure == nil else { return nil }
-        return queueAlert?.rowNote
-    }
-
-    /// What, if anything, to say about this capture's progress beyond the Notes badge.
-    ///
-    /// `status` is a plain string because the server owns the vocabulary, so the only branch that
-    /// really matters is the last one: a value this build has never seen is not an error and must
-    /// not render as one. It says nothing extra and the row stays perfectly usable.
-    ///
-    /// `noteFailure` is checked before the status, and that order is the fix for a regeneration
-    /// that failed leaving no trace anywhere: a capture that already had notes ends up back at
-    /// `ready` with its notes intact, so every status-derived label says exactly what it said
-    /// before the button was pressed. The failure is the only thing that changed, so it is the
-    /// thing the row leads with.
-    private var statusNote: String? {
-        if capture.noteFailure != nil {
-            return capture.hasNotes ? "New version failed" : "Notes did not generate"
-        }
-        // Ahead of the status, because "Notes pending" is true and useless when the server has
-        // no key: it is what the row said for a whole session while every nudge was refused, and
-        // it is what made the problem take a debugging session to find. This says why.
-        if let blockedNote { return blockedNote }
-        switch capture.status {
-        case "generating":
-            // With notes already present this is a regeneration, and saying so matters — the
-            // existing notes are not about to vanish, a second version is on its way.
-            return capture.hasNotes ? "New version coming" : "Notes pending"
-        case "transcribing": return "Transcribing"
-        case "syncing": return "Syncing"
-        case "transcript_only": return capture.hasNotes ? nil : "Transcript only"
-        case "failed": return "Did not finish"
-        case "ready": return nil
-        default: return nil
-        }
-    }
-
-    private var durationText: String {
-        let total = capture.durationSeconds
-        if total < 60 { return "\(total)s" }
-        let minutes = total / 60
-        return minutes < 60 ? "\(minutes) min" : String(format: "%dh %02dm", minutes / 60, minutes % 60)
     }
 }

@@ -7,6 +7,18 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1001002 /* MurmurPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001001 /* MurmurPalette.swift */; };
+		A1001004 /* MurmurTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001003 /* MurmurTheme.swift */; };
+		A1001006 /* MurmurTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001005 /* MurmurTypography.swift */; };
+		A1001008 /* FrostedBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001007 /* FrostedBackdrop.swift */; };
+		A1001018 /* LibraryCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001017 /* LibraryCards.swift */; };
+		A100100A /* Figtree-Black.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001009 /* Figtree-Black.ttf */; };
+		A100100C /* Figtree-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100B /* Figtree-ExtraBold.ttf */; };
+		A100100E /* Inter-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100D /* Inter-Medium.ttf */; };
+		A1001010 /* Inter-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100F /* Inter-Regular.ttf */; };
+		A1001012 /* Inter-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001011 /* Inter-SemiBold.ttf */; };
+		A1001014 /* OFL-Figtree.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1001013 /* OFL-Figtree.txt */; };
+		A1001016 /* OFL-Inter.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1001015 /* OFL-Inter.txt */; };
 		A1000901 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000900 /* Assets.xcassets */; };
 		A1000002 /* MurmurNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* MurmurNotesApp.swift */; };
 		A1000006 /* MurmurKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000005 /* MurmurKit */; };
@@ -24,6 +36,18 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A1001001 /* MurmurPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurPalette.swift; sourceTree = "<group>"; };
+		A1001003 /* MurmurTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurTheme.swift; sourceTree = "<group>"; };
+		A1001005 /* MurmurTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurTypography.swift; sourceTree = "<group>"; };
+		A1001007 /* FrostedBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrostedBackdrop.swift; sourceTree = "<group>"; };
+		A1001009 /* Figtree-Black.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Figtree-Black.ttf; sourceTree = "<group>"; };
+		A100100B /* Figtree-ExtraBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Figtree-ExtraBold.ttf; sourceTree = "<group>"; };
+		A100100D /* Inter-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Inter-Medium.ttf; sourceTree = "<group>"; };
+		A100100F /* Inter-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Inter-Regular.ttf; sourceTree = "<group>"; };
+		A1001011 /* Inter-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = Inter-SemiBold.ttf; sourceTree = "<group>"; };
+		A1001013 /* OFL-Figtree.txt */ = {isa = PBXFileReference; lastKnownFileType = file; path = OFL-Figtree.txt; sourceTree = "<group>"; };
+		A1001015 /* OFL-Inter.txt */ = {isa = PBXFileReference; lastKnownFileType = file; path = OFL-Inter.txt; sourceTree = "<group>"; };
+		A1001017 /* LibraryCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCards.swift; sourceTree = "<group>"; };
 		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
 		A1000900 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -67,12 +91,47 @@
 				A1000001 /* MurmurNotesApp.swift */,
 				A1000003 /* Info.plist */,
 				A1000900 /* Assets.xcassets */,
+				A1001019 /* Design */,
 				A1000033 /* Recording */,
+				A100101A /* Resources */,
 				A1000200 /* Shortcuts */,
 				A1000034 /* Sync */,
 				A1000100 /* Views */,
 			);
 			path = MurmurNotes;
+			sourceTree = "<group>";
+		};
+		A1001019 /* Design */ = {
+			isa = PBXGroup;
+			children = (
+				A1001001 /* MurmurPalette.swift */,
+				A1001003 /* MurmurTheme.swift */,
+				A1001005 /* MurmurTypography.swift */,
+				A1001007 /* FrostedBackdrop.swift */,
+			);
+			path = Design;
+			sourceTree = "<group>";
+		};
+		A100101B /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				A1001009 /* Figtree-Black.ttf */,
+				A100100B /* Figtree-ExtraBold.ttf */,
+				A100100D /* Inter-Medium.ttf */,
+				A100100F /* Inter-Regular.ttf */,
+				A1001011 /* Inter-SemiBold.ttf */,
+				A1001013 /* OFL-Figtree.txt */,
+				A1001015 /* OFL-Inter.txt */,
+			);
+			path = Fonts;
+			sourceTree = "<group>";
+		};
+		A100101A /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				A100101B /* Fonts */,
+			);
+			path = Resources;
 			sourceTree = "<group>";
 		};
 		A1000032 /* Products */ = {
@@ -118,6 +177,7 @@
 				A1000105 /* CaptureDetailView.swift */,
 				A1000107 /* EnrolmentView.swift */,
 				A1000109 /* SettingsView.swift */,
+				A1001017 /* LibraryCards.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -187,6 +247,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000901 /* Assets.xcassets in Resources */,
+				A100100A /* Figtree-Black.ttf in Resources */,
+				A100100C /* Figtree-ExtraBold.ttf in Resources */,
+				A100100E /* Inter-Medium.ttf in Resources */,
+				A1001010 /* Inter-Regular.ttf in Resources */,
+				A1001012 /* Inter-SemiBold.ttf in Resources */,
+				A1001014 /* OFL-Figtree.txt in Resources */,
+				A1001016 /* OFL-Inter.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -208,6 +275,11 @@
 				A1000106 /* CaptureDetailView.swift in Sources */,
 				A1000108 /* EnrolmentView.swift in Sources */,
 				A1000110 /* SettingsView.swift in Sources */,
+				A1001002 /* MurmurPalette.swift in Sources */,
+				A1001004 /* MurmurTheme.swift in Sources */,
+				A1001006 /* MurmurTypography.swift in Sources */,
+				A1001008 /* FrostedBackdrop.swift in Sources */,
+				A1001018 /* LibraryCards.swift in Sources */,
 				A1000202 /* QuickActions.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

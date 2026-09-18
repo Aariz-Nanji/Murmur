@@ -171,6 +171,109 @@ final class LibraryContentsTests: XCTestCase {
         XCTAssertEqual(onScreen, fetched)
     }
 
+    // MARK: - The split the redesigned library draws through
+
+    /// The library now draws one full-width card above a two-column grid, which means the rows
+    /// are read in two pieces. The dangerous way to build that is two `@State` arrays — which is
+    /// how the rows came to be written twice for one action in the first place — so the pieces
+    /// are computed off the one stored value. These tests are what says they stayed computed:
+    /// a stored pair could pass "featured is the first one" once and then drift, and a partition
+    /// check over the whole list is what notices.
+
+    /// The hero card is the head of the list, not a re-derived "newest". `captures` is never
+    /// re-sorted here (the server pages by its own ordering), so the head is the answer.
+    func testTheFeaturedCaptureIsTheHeadOfTheList() {
+        let contents = LibraryContents(captures: [
+            summary(id: "a"), summary(id: "b"), summary(id: "c"),
+        ])
+
+        XCTAssertEqual(contents.featured?.id, "a")
+        XCTAssertEqual(contents.gridded.map(\.id), ["b", "c"])
+    }
+
+    /// The property that a stored pair loses and a computed pair cannot: the two halves put
+    /// together are the list, in order, with nothing dropped and nothing counted twice.
+    ///
+    /// Run over several shapes rather than one, because an off-by-one in the split shows up at a
+    /// particular length — `dropFirst()` written as `dropFirst(2)` still looks right at length 3.
+    func testTheTwoHalvesPartitionTheCapturesExactly() {
+        for length in 0...6 {
+            let ids = (0..<length).map { "c\($0)" }
+            let contents = LibraryContents(captures: ids.map { summary(id: $0) })
+
+            let rejoined = [contents.featured].compactMap { $0 } + contents.gridded
+            XCTAssertEqual(
+                rejoined.map(\.id), ids,
+                "the hero card and the grid do not add back up to the list at length \(length)"
+            )
+        }
+    }
+
+    /// A library of exactly one recording is all hero and no grid. The case that decides whether
+    /// the grid needs an empty state of its own — it does not.
+    func testOneCaptureIsAllHeroAndNoGrid() {
+        let contents = LibraryContents(captures: [summary(id: "only")])
+
+        XCTAssertEqual(contents.featured?.id, "only")
+        XCTAssertTrue(contents.gridded.isEmpty)
+    }
+
+    /// Nothing from the server is no hero, whatever the outbox holds. A phone with one unsynced
+    /// lecture and no server captures must not promote the waiting row into the hero card — it
+    /// has no server id, so the card would link to a detail screen for a capture that does not
+    /// exist. That is why `featured` reads `captures` and not the rows as a whole.
+    func testAnEmptyServerListHasNoHeroEvenWithSomethingWaiting() {
+        let contents = LibraryContents(waiting: [waitingItem()], captures: [])
+
+        XCTAssertNil(contents.featured)
+        XCTAssertTrue(contents.gridded.isEmpty)
+        XCTAssertFalse(contents.isEmpty, "there is still a row to draw")
+        XCTAssertEqual(contents.rowCount, 1)
+    }
+
+    /// Splitting the list for the layout must not change how many rows there are. `rowCount` is
+    /// the number UIKit counts and the reason this type exists; a split that quietly dropped or
+    /// duplicated a capture would show up here before it showed up as an abort.
+    func testTheSplitDoesNotChangeTheRowCount() {
+        let contents = LibraryContents(
+            waiting: [waitingItem(), waitingItem()],
+            captures: [summary(id: "a"), summary(id: "b"), summary(id: "c")]
+        )
+
+        let drawn = contents.waiting.count
+            + (contents.featured == nil ? 0 : 1)
+            + contents.gridded.count
+        XCTAssertEqual(drawn, contents.rowCount)
+        XCTAssertEqual(drawn, 5)
+    }
+
+    /// The hero is not also in the grid. Stated on its own because "the grid is everything else"
+    /// is precisely what `dropFirst()` can stop being — `captures` instead of `captures.dropFirst()`
+    /// is a one-word slip that draws the newest lecture twice, and the partition test above
+    /// catches it only because this is what it means.
+    func testTheHeroIsNotRepeatedInTheGrid() {
+        let contents = LibraryContents(captures: [
+            summary(id: "a"), summary(id: "b"),
+        ])
+
+        XCTAssertFalse(contents.gridded.contains { $0.id == contents.featured?.id })
+    }
+
+    /// Removing the hero promotes the next one, with no separate state to keep in step. This is
+    /// the delete path: `removingCapture` returns a whole new value and the split follows it,
+    /// which is the entire argument for computing rather than storing the two halves.
+    func testDeletingTheHeroPromotesTheNextCapture() {
+        let contents = LibraryContents(captures: [
+            summary(id: "a"), summary(id: "b"), summary(id: "c"),
+        ])
+
+        let after = contents.removingCapture(id: "a")
+
+        XCTAssertEqual(after.featured?.id, "b")
+        XCTAssertEqual(after.gridded.map(\.id), ["c"])
+        XCTAssertEqual(after.rowCount, 2)
+    }
+
     // MARK: - Fixtures
 
     /// A fixed date, so two summaries built in the same test are equal for the reasons the test

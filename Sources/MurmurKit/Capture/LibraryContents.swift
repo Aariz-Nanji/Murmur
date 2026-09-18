@@ -51,6 +51,29 @@ public struct LibraryContents: Equatable, Sendable {
     /// is shaped the way it is.
     public var rowCount: Int { waiting.count + captures.count }
 
+    /// The recording that gets the full-width card, or nil when the server has none.
+    ///
+    /// **Computed, never stored.** The library draws its captures as one large card above a
+    /// two-column grid, and the obvious way to build that — a `@State` array for the hero and
+    /// another for the grid — is the exact shape this whole type exists to forbid. Two arrays is
+    /// how the rows came to be written twice for one user action in the first place. A derived
+    /// property cannot drift from `captures` because there is nothing to drift: it *is*
+    /// `captures`, read a second way.
+    ///
+    /// `first` and not "the newest by `startedAt`", for the same reason the list is never
+    /// re-sorted: the server pages by its own ordering, and a second opinion about which is
+    /// newest eventually disagrees with the page boundary and promotes a row that is not the top
+    /// of the list.
+    public var featured: CaptureSummary? { captures.first }
+
+    /// Everything the featured card does not cover, in the order the server gave.
+    ///
+    /// A slice rather than an `Array`, so reading it in a view body costs nothing — this is read
+    /// on every redraw. Together with `featured` it partitions `captures` exactly; see
+    /// `LibraryContentsTests`, which checks the partition rather than trusting the two
+    /// definitions to stay in step.
+    public var gridded: ArraySlice<CaptureSummary> { captures.dropFirst() }
+
     /// The same list with one recording gone.
     ///
     /// Returns a value rather than mutating in place, because the caller has to be able to ask
