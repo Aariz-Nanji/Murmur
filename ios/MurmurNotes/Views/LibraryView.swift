@@ -104,6 +104,9 @@ struct LibraryView: View {
                 // `floatingControls` replaces the record button with a way back in while
                 // `recorder.isCapturing` — see there.
                 onMinimise: { isRecording = false },
+                // Already confirmed on the recording screen — see `DiscardRecordingDialog`. This
+                // side does the irreversible half.
+                onDiscard: { discardRecording() },
                 folderName: folderName(recordingFolderId),
                 // Through the folder list, so the chip over a live recording is the colour the
                 // folder actually wears — including one the user chose. Deriving here would show a
@@ -993,6 +996,46 @@ struct LibraryView: View {
     private func applyName(_ typed: String) {
         guard let current = plan else { return }
         plan = (try? current.named(typed)) ?? current
+    }
+
+    /// Throw away the recording in progress. Confirmed already; this is the irreversible half.
+    ///
+    /// **Read against `finishRecording` below, which is the same function with the opposite
+    /// meaning, and every line that differs is the feature.** There is no `transcribingProgress`,
+    /// because nothing is transcribed. There is no `CaptureCoordinator.finish`, because that is the
+    /// only thing in the app that writes a queue entry — so the capture is never enqueued, there is
+    /// nothing for the outbox to drain on the next launch, and no "Waiting to upload" row to clean
+    /// up later. And there is no `refresh()`: the library's rows are unchanged, because a recording
+    /// in progress was never one of them.
+    ///
+    /// `plan` is dropped without being read. It was the title and the folder this recording was
+    /// going to get, and both are now facts about nothing.
+    ///
+    /// **`isRecording = false` is what releases the idle-timer hold**, through the recording
+    /// screen's own `onDisappear`, exactly as Stop does. The audio session and the metering ticker
+    /// are released inside `recorder.discard()`; leaving any of the three held would leave the next
+    /// recording unable to start, which is the one way this button could do more damage than it
+    /// promises.
+    ///
+    /// The delete is fired into a `Task` rather than awaited, and the screen goes first. A user who
+    /// has just confirmed destroying a lecture should not be made to watch a spinner over it while
+    /// two `unlink` calls return — and nothing downstream depends on the file being gone: the
+    /// session is already `.discarded`, so nothing can enqueue it whether the bytes have gone yet
+    /// or not.
+    private func discardRecording() {
+        let clientId = recorder.discard()
+
+        // Unconditionally, and *before* the guard. `discard()` answers nil when there is nothing
+        // live, which on this path means the recording ended some other way between the tap and
+        // the confirmation — and leaving the cover up would strand the user on a recording screen
+        // with no recording behind it. Putting the screen away is right in both cases; only the
+        // deletion below is conditional on there having been something to delete.
+        isRecording = false
+        isNamingRecording = false
+        plan = nil
+
+        guard let clientId else { return }
+        Task { await CaptureCoordinator.shared.discardInProgress(clientId) }
     }
 
     /// Stop, then transcribe and queue what was recorded.

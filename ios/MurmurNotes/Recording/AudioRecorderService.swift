@@ -156,7 +156,11 @@ public final class AudioRecorderService {
     }
 
     /// Every path this capture's audio could be at, whether or not anything is there.
-    /// What the delete path iterates — see `CaptureCoordinator.discardAudio`.
+    ///
+    /// The same list `RecordingFile.removeAll` walks when a recording is deleted, exposed here for
+    /// anything that wants to *look* at the set rather than act on it. The delete path no longer
+    /// goes through this accessor — it calls `RecordingFile.removeAll` directly, so that the loop
+    /// and the list are one testable thing rather than a list here and a loop in the coordinator.
     public static func possibleRecordingURLs(for clientId: UUID) -> [URL] {
         RecordingFile.possibleURLs(for: clientId, in: recordingsDirectory)
     }
@@ -277,6 +281,59 @@ public final class AudioRecorderService {
         envelope.reset()
         waveform.reset()
         return fileURL
+    }
+
+    /// Abandon the recording in progress. Returns the `clientId` whose audio must now be deleted.
+    ///
+    /// **The counterpart to `stop()`, and everything that differs is deliberate.** Line for line it
+    /// releases exactly what `stop()` releases — the ticker, the recorder, the audio session, the
+    /// observers and the live pass — because a discard that left any of those held would block the
+    /// *next* recording, and "I threw one away and now it will not record" is a worse bug than the
+    /// one this button exists to solve. Three things differ:
+    ///
+    /// - The session goes to `.discarded` rather than `.finished`, which is what makes it
+    ///   impossible for anything downstream to enqueue it. See `RecordingSession.discard(at:)`.
+    /// - `fileURL` is cleared, so `stop()` called afterwards — a queued tap, a second call site
+    ///   written later — returns nil and `LibraryView.finishRecording` falls out at its `guard`
+    ///   rather than handing a deleted path to the transcriber.
+    /// - The live pass is *discarded* rather than stopped, so its text goes with the audio.
+    ///
+    /// **Returns the id instead of deleting the file here.** This class writes audio; what happens
+    /// to a recording afterwards is `CaptureCoordinator`'s, which is where the only other delete
+    /// path already lives and where the `.caf`/`.m4a` migration is handled once. Splitting it would
+    /// give the app two answers to "which files belong to a capture?".
+    ///
+    /// Works from `.recording`, `.paused` and `.interrupted`. All three are reachable with a
+    /// lecture on screen, and the interrupted one is arguably the likeliest moment to want this.
+    /// Returns nil if there is nothing live, so a double tap costs nothing.
+    @discardableResult
+    public func discard() -> UUID? {
+        guard let session, session.isLive else { return nil }
+        let clientId = session.clientId
+
+        ticker?.invalidate(); ticker = nil
+        // `stop()` and not `deleteRecording()`. `AVAudioRecorder.deleteRecording` refuses while the
+        // recorder is running and, worse, is a second deletion path that knows only the URL this
+        // object happens to hold — it would walk past a `.m4a` from a pre-CAF install every time.
+        // Close the file here; `RecordingFile.removeAll` removes every name it could have.
+        recorder?.stop(); recorder = nil
+        self.session?.discard(at: ProcessInfo.processInfo.systemUptime)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        stopObserving()
+        live.discard()
+
+        fileURL = nil
+        level = 0
+        elapsed = 0
+        envelope.reset()
+        waveform.reset()
+        // Reset, unlike on `stop()`, because this is the one exit that does not take the user
+        // through a transcription. A "storage almost full" capsule left set here would reappear
+        // over the *next* recording's first tick, describing a disk reading the discard just made
+        // wrong by freeing the file.
+        diskWarning = .none
+
+        return clientId
     }
 
     public func addBookmark(label: String? = nil) {

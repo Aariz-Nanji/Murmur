@@ -178,6 +178,41 @@ final class CaptureCoordinator {
         await SyncActivity.shared.publish(.capturesChanged)
     }
 
+    /// Throw away a recording the user abandoned while it was still being made.
+    ///
+    /// **Its own function rather than a call to `discardWaiting`, because the two differ in what
+    /// there is to clean up, and the difference is the whole feature.** A waiting capture has been
+    /// through `finish` — it has a transcript, a queue entry on disk and a place in the library's
+    /// "Waiting to upload" list — so discarding one is a removal from the outbox. This one has been
+    /// through none of that. It was never transcribed, so it was **never enqueued**, so there is no
+    /// outbox entry to remove, nothing for `drainPending` to pick up on the next launch, and
+    /// nothing the server will ever hear about. That is the guarantee the button promises, and it
+    /// is kept by not writing the entry rather than by writing it and deleting it afterwards.
+    ///
+    /// Two things do exist and both go:
+    ///
+    /// - The audio, at whichever extension this install wrote it with.
+    /// - The live pass's preview text, which is about a file that no longer exists. Small, and
+    ///   evicted after two more lectures anyway — but "the transcript of a recording I deleted" is
+    ///   exactly the thing that must not be sitting in memory afterwards.
+    ///
+    /// The live pass has already been stood down by `AudioRecorderService.discard()` before this
+    /// runs, but it does not have to have *finished*: a chunk can still be inside the model when
+    /// the file is unlinked. That is safe rather than merely unlikely — the pass is a pure reader
+    /// holding its own descriptor, and unlinking a file that is open leaves the reader with a valid
+    /// inode until it closes. Its result is then dropped by the cancellation check before `append`,
+    /// so a late chunk cannot publish text about a recording that no longer exists.
+    ///
+    /// **No `SyncActivity.publish`, unlike `discardWaiting`.** Nothing the library lists has
+    /// changed: a recording in progress has never been a row, so a reload would re-fetch the same
+    /// captures and re-read the same outbox to draw the identical screen. The one thing that does
+    /// change — the record button coming back where the "return to recording" button was — is
+    /// `recorder.isCapturing`, which is `@Observable` and updates itself.
+    func discardInProgress(_ clientId: UUID) async {
+        Self.discardAudio(for: [clientId])
+        await LiveTranscriptLog.shared.forget(clientId)
+    }
+
     /// Delete the audio for captures that no longer need it.
     ///
     /// **This is the app's only local copy of a recording, and until now it was never deleted.**
@@ -205,11 +240,15 @@ final class CaptureCoordinator {
     /// there for good — the unreachable-file failure this function's own comment is about,
     /// reintroduced by the fix for something else. `possibleRecordingURLs` is the single list of
     /// names a recording can have; removing a path that does not exist costs a failed syscall.
+    ///
+    /// The loop that used to be written out here is now `RecordingFile.removeAll`, in MurmurKit,
+    /// and it moved for the same reason the naming rule did: a user-facing irreversible button now
+    /// goes through it, and the interesting case — a phone updated from the `.m4a` build — is
+    /// unreachable from anything either test runner can compile while it lives in this target.
+    /// Same list of names, same failed syscall, one place that can be tested.
     private static func discardAudio(for clientIds: some Sequence<UUID>) {
         for id in clientIds {
-            for url in AudioRecorderService.possibleRecordingURLs(for: id) {
-                try? FileManager.default.removeItem(at: url)
-            }
+            RecordingFile.removeAll(for: id, in: AudioRecorderService.recordingsDirectory)
         }
     }
 

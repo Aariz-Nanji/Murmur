@@ -20,47 +20,6 @@ enum SpeechEngine {
     static let shared = ParakeetTranscriber()
 }
 
-/// What the live pass produced for a capture, so the post-stop pass can be compared against it.
-///
-/// A separate actor rather than a value handed along the call chain, because the two passes do not
-/// meet: the live pass belongs to `AudioRecorderService` and ends at Stop, and the authoritative
-/// pass is started afterwards by the library, which knows nothing about it. Keyed on `clientId`,
-/// which is the identity both of them already have.
-///
-/// Bounded twice over. `take` removes, so the ordinary path holds a transcript only between Stop
-/// and the end of the authoritative pass — and the dictionary is capped as well, because the
-/// ordinary path is not the only one: a transcription that throws (a decode failure, a file that
-/// has gone) never reaches the comparison, and its entry would sit there for the life of the
-/// process. A few hundred kilobytes per orphan, in an app whose whole problem is being killed for
-/// holding memory.
-///
-/// Two lectures' worth, which is one more than any correct sequence needs.
-actor LiveTranscriptLog {
-
-    static let shared = LiveTranscriptLog()
-
-    private static let capacity = 2
-
-    private var byCapture: [UUID: LiveTranscript] = [:]
-    /// Insertion order, oldest first. A handful of UUIDs, so an array is cheaper than anything
-    /// cleverer and is the only thing that makes "oldest" a question with an answer.
-    private var order: [UUID] = []
-
-    func record(_ transcript: LiveTranscript, for clientId: UUID) {
-        if byCapture[clientId] == nil { order.append(clientId) }
-        byCapture[clientId] = transcript
-
-        while order.count > Self.capacity {
-            byCapture.removeValue(forKey: order.removeFirst())
-        }
-    }
-
-    func take(_ clientId: UUID) -> LiveTranscript? {
-        order.removeAll { $0 == clientId }
-        return byCapture.removeValue(forKey: clientId)
-    }
-}
-
 /// Transcribes a lecture *while it is still being recorded*, as a preview.
 ///
 /// ### What this is allowed to be
@@ -192,6 +151,31 @@ public final class LiveTranscriptionService {
         stopObserving()
         state = .off
         isResting = false
+    }
+
+    /// Stand down **and throw away what was produced** — the discard path.
+    ///
+    /// `stop()` leaves `transcript` where it is, which is right at Stop: the recording it describes
+    /// is on disk, on its way to a transcriber, and the text is a preview of something that still
+    /// exists. After a discard none of that is true. The audio is being deleted in the same turn,
+    /// so every line held here is text about a file that is gone, and the one thing a preview of a
+    /// deleted recording can do is turn up on the screen of the *next* one.
+    ///
+    /// It cannot, on its own, be the whole guarantee — the worker may be inside the model when this
+    /// is called. It does not have to be: `run(url:clientId:)` checks `Task.isCancelled` after the
+    /// inference and before `append`, so a chunk already in flight when `stop()` cancels never
+    /// reaches `transcript` or the log. This clears what landed *before* the cancel; that check is
+    /// what stops anything landing after it.
+    ///
+    /// Deliberately **not** `SpeechEngine.shared.shutdown()`. The post-stop pass for other
+    /// recordings shares that instance — one lecture being discarded while a previous one is being
+    /// transcribed is an ordinary sequence — and unloading 461 MB out from under it would trade a
+    /// recording the user is keeping for one they are not. Standing down means "stop running
+    /// inference", here exactly as it does under memory pressure.
+    public func discard() {
+        stop()
+        transcript = LiveTranscript()
+        lagSeconds = 0
     }
 
     // MARK: - The loop

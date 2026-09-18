@@ -120,6 +120,71 @@ public struct LiveTranscript: Sendable, Equatable {
     }
 }
 
+/// What the live pass produced for a capture, so the post-stop pass can be compared against it.
+///
+/// A separate actor rather than a value handed along the call chain, because the two passes do not
+/// meet: the live pass belongs to `AudioRecorderService` and ends at Stop, and the authoritative
+/// pass is started afterwards by the library, which knows nothing about it. Keyed on `clientId`,
+/// which is the identity both of them already have.
+///
+/// Bounded twice over. `take` removes, so the ordinary path holds a transcript only between Stop
+/// and the end of the authoritative pass — and the dictionary is capped as well, because the
+/// ordinary path is not the only one: a transcription that throws (a decode failure, a file that
+/// has gone) never reaches the comparison, and its entry would sit there for the life of the
+/// process. A few hundred kilobytes per orphan, in an app whose whole problem is being killed for
+/// holding memory.
+///
+/// Two lectures' worth, which is one more than any correct sequence needs.
+///
+/// ### Why it is in MurmurKit rather than beside the service that fills it
+///
+/// It used to live in `LiveTranscriptionService.swift`, in the iOS target, which neither test
+/// runner compiles. That was defensible while the only thing it had to get right was a two-entry
+/// cache nothing depended on. Discard-while-recording changed that: a discarded recording must
+/// leave **nothing publishable behind**, and this actor is the one place in the process where text
+/// from a deleted recording could still be sitting. "It is forgotten on discard" is a claim worth a
+/// test, and it could not have one where the type used to live. Nothing else moved with it — the
+/// service, the poll loop and the model all stay on the phone, where they need AVFoundation.
+public actor LiveTranscriptLog {
+
+    public static let shared = LiveTranscriptLog()
+
+    private static let capacity = 2
+
+    private var byCapture: [UUID: LiveTranscript] = [:]
+    /// Insertion order, oldest first. A handful of UUIDs, so an array is cheaper than anything
+    /// cleverer and is the only thing that makes "oldest" a question with an answer.
+    private var order: [UUID] = []
+
+    public init() {}
+
+    public func record(_ transcript: LiveTranscript, for clientId: UUID) {
+        if byCapture[clientId] == nil { order.append(clientId) }
+        byCapture[clientId] = transcript
+
+        while order.count > Self.capacity {
+            byCapture.removeValue(forKey: order.removeFirst())
+        }
+    }
+
+    public func take(_ clientId: UUID) -> LiveTranscript? {
+        order.removeAll { $0 == clientId }
+        return byCapture.removeValue(forKey: clientId)
+    }
+
+    /// Drop this capture's preview without reading it — the discard path's half.
+    ///
+    /// `take` would do the same thing and the call site would have to write `_ =` in front of it,
+    /// which is how a deliberate deletion comes to look like a forgotten result. Spelling it out
+    /// also says which of the two things is happening: `take` is "the post-stop pass is about to
+    /// use this", `forget` is "there is no recording any more, and this text is about audio that
+    /// no longer exists on the phone".
+    public func forget(_ clientId: UUID) {
+        order.removeAll { $0 == clientId }
+        byCapture.removeValue(forKey: clientId)
+    }
+}
+
 /// How far the live pass's text drifted from the authoritative post-stop pass, chunk by chunk.
 ///
 /// **This exists to answer one question and it is not a question about this build.** The live pass

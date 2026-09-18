@@ -260,6 +260,115 @@ final class RecordingSessionTests: XCTestCase {
         XCTAssertEqual(s.segmentBoundariesMs, [10_000, 20_000])
     }
 
+    // MARK: - A discard the user asked for, and confirmed
+
+    /// The three states a lecture can be in when somebody decides to throw it away, and all three
+    /// have to work.
+    ///
+    /// Written as one test over the three rather than three near-identical ones because the thing
+    /// being asserted is that they do not differ. The interrupted case is the one that would be
+    /// missed by a `guard state == .recording`, and it is arguably the likeliest moment to want
+    /// this — "that call ruined it, start again" is a real thought.
+    func testDiscardWorksFromRecordingPausedAndInterrupted() {
+        let reachThe: [(state: RecordingSession.State, prepare: (inout RecordingSession) -> Void)] = [
+            (.recording, { _ in }),
+            (.paused, { $0.pause(at: 30) }),
+            (.interrupted, { $0.interrupt(at: 30) }),
+        ]
+
+        for (expected, prepare) in reachThe {
+            var s = session()
+            s.start(at: 0)
+            prepare(&s)
+            // The fixture is what it claims to be. Without this the loop would still pass if
+            // `pause` and `interrupt` had quietly stopped working.
+            XCTAssertEqual(s.state, expected)
+
+            s.discard(at: 60)
+            XCTAssertEqual(s.state, .discarded, "discarding from \(expected)")
+            XCTAssertFalse(s.isLive, "discarding from \(expected)")
+        }
+    }
+
+    /// **The guarantee the whole feature rests on.** `CaptureCoordinator.finish` is the only thing
+    /// in the app that writes a queue entry, and it is handed a session by `recorder.stop()`. A
+    /// discarded session that could still be finished would mean a Stop arriving afterwards — a
+    /// queued tap, a shortcut, a call site written next year — could enqueue a capture whose audio
+    /// has already been deleted, and the user would find a lecture they destroyed sitting in
+    /// "Waiting to upload" failing to upload for ever.
+    func testADiscardedRecordingCanNeverBeFinished() {
+        var s = session()
+        s.start(at: 0)
+        s.discard(at: 60)
+
+        s.finish(at: 120)
+
+        XCTAssertEqual(s.state, .discarded)
+    }
+
+    /// Nor resumed, paused, restarted or bookmarked. A discard is the end of this session's life.
+    func testADiscardedRecordingAcceptsNothingElse() {
+        var s = session()
+        s.start(at: 0)
+        s.discard(at: 60)
+
+        s.resume(at: 70)                // the interruption recovery path, which fires on every foregrounding
+        s.resumeFromPause(at: 70)
+        s.pause(at: 70)
+        s.interrupt(at: 70)
+        s.interruptWhilePaused()
+        s.start(at: 70)
+        s.addBookmark(at: 70, label: "after the discard")
+        s.discard(at: 70)
+
+        XCTAssertEqual(s.state, .discarded)
+        XCTAssertTrue(s.bookmarks.isEmpty)
+        XCTAssertTrue(s.segmentBoundariesMs.isEmpty)
+    }
+
+    /// Nothing to discard means nothing happens. A tap on a screen that is already going away, or
+    /// a discard after a Stop, must not quietly change a finished recording's state — the library's
+    /// own delete is the right door for one of those.
+    func testDiscardIsIgnoredWhenThereIsNoLiveRecording() {
+        var idle = session()
+        idle.discard(at: 10)
+        XCTAssertEqual(idle.state, .idle)
+
+        var stopped = session()
+        stopped.start(at: 0)
+        stopped.finish(at: 90)
+        stopped.discard(at: 100)
+        XCTAssertEqual(stopped.state, .finished)
+        XCTAssertEqual(stopped.durationSeconds, 90)
+    }
+
+    /// The number the confirmation quoted back to the user is the number the session keeps.
+    ///
+    /// Banked the way `finish` banks it, so the pause is still excluded: a discard confirmed as
+    /// "47 minutes" must not be recorded as the ninety the wall clock saw.
+    func testDiscardBanksTheCapturedLengthTheSameWayStopDoes() {
+        var s = session()
+        s.start(at: 0)
+        s.pause(at: 600)            // ten minutes captured
+        s.resumeFromPause(at: 3_000)   // forty minutes paused
+        s.discard(at: 3_600)        // ten more captured
+
+        XCTAssertEqual(s.durationSeconds, 1_200)
+        XCTAssertEqual(s.elapsed(at: 99_999), 1_200, accuracy: 0.001)
+    }
+
+    /// A discard is not a gap in a recording, so it records no segment boundary. The pause before
+    /// it is a gap and keeps its own — which is what makes this discriminating rather than a test
+    /// of an empty array.
+    func testDiscardAddsNoSegmentBoundaryOfItsOwn() {
+        var s = session()
+        s.start(at: 0)
+        s.pause(at: 10)
+        s.resumeFromPause(at: 100)
+        s.discard(at: 120)
+        XCTAssertEqual(s.segmentBoundariesMs, [10_000])
+    }
+
     func testALiveRecordingIsOneNewRecordingMustNotReplace() {
         var s = session()
         XCTAssertFalse(s.isLive)            // idle

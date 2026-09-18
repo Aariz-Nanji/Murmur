@@ -24,6 +24,21 @@ public struct RecordingSession: Equatable, Sendable {
         /// and the `guard`s do it.
         case paused
         case finished
+        /// Abandoned by the user, mid-recording, on purpose. Terminal, and the audio is gone.
+        ///
+        /// **A separate terminal state from `finished`, and that separation is the whole safety
+        /// property.** `finished` means "this recording is over and something downstream owes it a
+        /// transcript and a queue entry" — `CaptureCoordinator.finish` is the thing that owes it.
+        /// `discarded` means the opposite: nothing is owed, nothing may be enqueued, and the file
+        /// the transcript would have been made from no longer exists.
+        ///
+        /// Modelling it as a state rather than as "the service sets `session = nil`" is what makes
+        /// that enforceable instead of merely intended. `finish(at:)` does not accept it, so a Stop
+        /// arriving after a discard — a queued tap, a Siri shortcut, a second call site written
+        /// later — cannot resurrect a recording whose audio has already been deleted and hand a
+        /// missing file to the transcriber. A nil session would have been equally quiet about it
+        /// and would have said nothing about *why* there was no session.
+        case discarded
     }
 
     public let clientId: UUID
@@ -130,15 +145,46 @@ public struct RecordingSession: Equatable, Sendable {
         state = .finished
     }
 
+    /// The user abandoned this recording and confirmed it. Nothing is kept.
+    ///
+    /// **Accepts exactly the three states `finish(at:)` accepts, and for the same reason: all three
+    /// are reachable with a lecture in progress.** A user reaches for this while recording, while
+    /// paused, and while a phone call holds the microphone — that last one is arguably the most
+    /// likely, because "the call ruined it, start again" is a real thought. A discard that only
+    /// worked from `.recording` would silently do nothing in two of the three, and doing nothing is
+    /// the worst answer a destructive confirmation can give: the user believes it is gone.
+    ///
+    /// It still banks the elapsed time rather than zeroing it, which looks pointless for a
+    /// recording nobody will ever read — and is not. `durationSeconds` is what the confirmation
+    /// quoted back to the user ("Discard 47 minutes of recording?"), and a discarded session that
+    /// reported zero would make the sentence and the record of it disagree the moment anything logs
+    /// what was thrown away.
+    ///
+    /// Deliberately **not** offered from `.idle` or from either terminal state. From `.idle` there
+    /// is no recording to abandon; from `.finished` the audio is already on its way to a transcript
+    /// and the library's own delete is the right door; and a second discard is a no-op that should
+    /// stay a no-op rather than re-running whatever a caller hung off it.
+    public mutating func discard(at now: TimeInterval) {
+        guard state == .recording || state == .interrupted || state == .paused else { return }
+        bankedSeconds = elapsed(at: now)
+        runStartedAt = nil
+        state = .discarded
+    }
+
     // MARK: - Reading
 
     /// Recording, or on its way back to recording.
     ///
     /// The question a screen actually wants answered — "is there a lecture in progress that must
     /// not be replaced by a new one?" — and the reason it is here rather than spelled out at each
-    /// call site is that the honest answer is three of the five cases. A site that wrote
+    /// call site is that the honest answer is three of the six cases. A site that wrote
     /// `state == .recording` would let a user start a second recording over the top of a paused
     /// one, and the first would be the one lost.
+    ///
+    /// `discarded` is false here, and that is the line that gives the user the library back: the
+    /// record button is drawn on `isCapturing`, so a discarded session has to stop counting as a
+    /// lecture in progress the instant it is discarded, or the screen would offer only a way back
+    /// into a recording that no longer exists.
     public var isLive: Bool {
         state == .recording || state == .paused || state == .interrupted
     }

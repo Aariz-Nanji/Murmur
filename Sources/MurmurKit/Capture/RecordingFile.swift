@@ -66,6 +66,33 @@ public enum RecordingFile {
         possibleNames(for: clientId).map { directory.appendingPathComponent($0) }
     }
 
+    /// Delete this capture's audio, whichever format it is in. Returns what actually went.
+    ///
+    /// The deletion itself used to be two lines inside `CaptureCoordinator.discardAudio`, which was
+    /// fine while the only caller was the post-sync sweep and is not fine now that a user-facing,
+    /// irreversible button goes through it. The interesting half of "did the delete work?" is the
+    /// migration — a phone updated from the `.m4a` build holds a file the `.caf` rule would walk
+    /// straight past — and that half lived in the one target neither test runner compiles.
+    ///
+    /// **Returns the URLs removed rather than a `Bool`, because the useful assertion is not "did it
+    /// succeed" but "what did it touch".** A discard that deleted the right recording *and* its
+    /// neighbour would report success either way; a test that reads the returned list can say the
+    /// list is exactly the two names this `clientId` can have.
+    ///
+    /// Iterates `possibleURLs` rather than rebuilding a path, which is the rule the whole type
+    /// exists to state once. Removing something that is not there is one failed syscall and is not
+    /// an error: only one of the two extensions is ever present for a given recording.
+    @discardableResult
+    public static func removeAll(
+        for clientId: UUID,
+        in directory: URL,
+        fileManager: FileManager = .default
+    ) -> [URL] {
+        possibleURLs(for: clientId, in: directory).filter { url in
+            (try? fileManager.removeItem(at: url)) != nil
+        }
+    }
+
     /// The capture's audio as it actually exists, or nil.
     ///
     /// `exists` is injected so the search order — the part that can be wrong — is testable without

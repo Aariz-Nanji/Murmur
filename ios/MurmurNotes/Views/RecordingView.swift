@@ -27,6 +27,13 @@ struct RecordingView: View {
     /// `@Environment(\.dismiss)`: the parent has to participate.
     let onMinimise: () -> Void
 
+    /// Throw this recording away: stop capturing, delete the audio, never enqueue it.
+    ///
+    /// Already confirmed by the time this is called — the dialog is raised by this screen, because
+    /// the sentence it has to say is about the elapsed time, and the elapsed time is here. The
+    /// parent does the work and puts the screen away, the same division as `onStop`.
+    let onDiscard: () -> Void
+
     /// Which folder this recording is going into, decided before the microphone opened and carried
     /// in the `CapturePlan`. Nil when it was started from the library at large.
     let folderName: String?
@@ -54,6 +61,10 @@ struct RecordingView: View {
 
     @Environment(\.murmurTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Whether the discard confirmation is up. Local, because nothing outside this screen needs to
+    /// know that a question was asked — only that it was answered, which is `onDiscard`.
+    @State private var isConfirmingDiscard = false
 
     /// The wall-clock moment the timer started counting, for the line under it.
     ///
@@ -107,8 +118,20 @@ struct RecordingView: View {
         .frostedGrain()
         // The screen must not sleep mid-lecture — the recording survives it, but the user
         // watching the timer should not have to keep tapping.
+        //
+        // The idle-timer hold is released here and nowhere else, which is what makes a discard
+        // cost nothing extra to get right: discarding dismisses this cover exactly as Stop does,
+        // so the hold comes off through the same line. A `discard()` that released it itself would
+        // be a second owner of one global flag, and the minimise chevron — which leaves the
+        // recording running while this view disappears — already proves which of the two is
+        // correct: the hold belongs to the *screen*, not to the recording.
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .modifier(DiscardRecordingDialog(
+            isPresented: $isConfirmingDiscard,
+            elapsed: recorder.elapsed,
+            confirm: onDiscard
+        ))
     }
 
     /// Everything between the top row and the controls: the timer, the name prompt if it is up,
@@ -186,8 +209,59 @@ struct RecordingView: View {
                 minimiseButton
                 Spacer(minLength: 8)
                 folderChip
+                overflowMenu
             }
         }
+    }
+
+    /// Where discard lives, and the placement is the whole safety argument.
+    ///
+    /// ### What it must not be
+    ///
+    /// **Not a fourth control in the Mark / Stop / Pause row.** Those three sit under the thumb and
+    /// two of them are used constantly through a lecture; a destructive button beside them is one
+    /// thumb-slip from Mark and one from Stop, on a screen the user is glancing at rather than
+    /// looking at. Accidentally discarding a lecture in progress is the worst thing this app can
+    /// do — worse than the crash-loss it was recently taught to survive, because there is no file
+    /// left on disk to recover and the user did it to themselves.
+    ///
+    /// **Not beside the chevron.** The chevron means "keep recording, go and do something else",
+    /// which is the exact opposite intent, and two small round controls in a corner is how a person
+    /// in a hurry taps the wrong one.
+    ///
+    /// ### What it is
+    ///
+    /// The top-*trailing* corner — diagonally opposite Stop, the hardest place on the screen to
+    /// reach one-handed — behind the same `⋯` overflow the library uses in the same corner. So the
+    /// gesture is already learned, and reaching the irreversible thing takes three deliberate
+    /// taps: open the menu, choose a destructive row that says it will ask, then confirm in a
+    /// dialog whose default is to keep recording. None of the three is on a path to anything else;
+    /// there is nothing else in the menu to slip off.
+    ///
+    /// A one-item menu is not an oversight. `WaitingCard` in the library is the same shape for the
+    /// same reason — the menu *is* the guard rail, and collapsing it to a plain button would delete
+    /// the step that makes an accidental first tap harmless.
+    ///
+    /// Drawn in `inkMuted` on `controlWash`, not in `attention`. `attention` measures 4.21:1 on
+    /// `ground`: fine for a border or a glyph, under AA for a label, and a red control in the
+    /// corner of a screen that is lit for ninety minutes reads as an error state rather than as an
+    /// action. The redness belongs on the destructive row inside, where the system draws it and
+    /// where it is read once.
+    private var overflowMenu: some View {
+        Menu {
+            Button(role: .destructive) { isConfirmingDiscard = true } label: {
+                Label(DiscardRecordingText.menuItem, systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .roundControl()
+        }
+        .accessibilityLabel("More")
+        // Said out loud, because VoiceOver users cannot see that the menu holds one destructive
+        // row — and "More" over a running lecture is exactly the kind of label somebody explores
+        // by activating it.
+        .accessibilityHint("Holds the option to discard this recording")
     }
 
     private var minimiseButton: some View {
@@ -237,7 +311,14 @@ struct RecordingView: View {
         }
         // Room for the chevron on one side and the pill in the middle. Past this it truncates
         // rather than pushing the pill off centre.
-        .frame(maxWidth: 150, alignment: .trailing)
+        //
+        // **110 and not the 150 it was, because the trailing slot now holds two things.** The pill
+        // is centred on the screen rather than between its neighbours, so the room on the right is
+        // half the screen minus half the pill minus the gutter — about 113 pt on a 393 pt phone.
+        // The overflow takes 46 of it plus an 8 pt gap, and the chip gets what is left. Truncating
+        // "Fluid Mechanics" a few characters earlier is the right thing to give up here: the
+        // folder is context, and the chip has never been the only place it is said.
+        .frame(maxWidth: 110, alignment: .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(folderName.map { "Recording into \($0)" } ?? "Not in a folder")
     }
@@ -517,6 +598,11 @@ private struct RecordingStatePill: View {
         case .paused: return "PAUSED"
         case .interrupted: return "WAITING"
         case .finished: return "STOPPED"
+        // Should never be read: discarding dismisses this screen in the same turn it changes the
+        // state. Spelled out rather than folded into the line below because the compiler will ask
+        // again the next time a state is added, and "RECORDING" over a recording that has just been
+        // deleted is the one wrong answer that cannot be allowed to happen by default.
+        case .discarded: return "DISCARDED"
         case .idle, .recording: return "RECORDING"
         }
     }
@@ -1095,6 +1181,51 @@ private struct NamePrompt: View {
                 .strokeBorder(palette.hairline, lineWidth: 1)
         )
         .padding(.horizontal, theme.metrics.gutter)
+    }
+}
+
+/// The confirmation in front of throwing away a lecture that is still being recorded.
+///
+/// **Its own modifier, and the reason is the same one that made `DeleteCaptureDialog` one — but
+/// pointed at a different hazard.** There it was the type checker's budget. Here it is that the
+/// alternative to this dialog is not "a dialog somewhere else", it is a Save button; and a Save
+/// button is the design that loses lectures. Stop already means keep, and every failure mode this
+/// app has to survive — a flat battery, a jetsam kill, a phone taken out of a hand, a user who
+/// simply forgets — resolves to "nobody pressed anything". The only safe default for that is to
+/// keep the recording, which means the only way to lose one is a deliberate, confirmed act, and
+/// this is it.
+///
+/// Every word comes from `DiscardRecordingText`, in MurmurKit, where it is tested. The number in
+/// the title is the reason: a confirmation that quotes the wrong elapsed time is a confirmation
+/// that causes the accident it exists to prevent, and nothing in this target can be tested.
+///
+/// `confirmationDialog` and not `.alert`, matching the two destructive dialogs in the library. The
+/// destructive choice gets the system's own red and its own row; the cancel is the wide, easy,
+/// default-position one — which is the correct shape for the one action here that must never
+/// happen by accident.
+private struct DiscardRecordingDialog: ViewModifier {
+
+    @Binding var isPresented: Bool
+    /// Read at presentation time, from the same property the on-screen timer reads, so the dialog
+    /// and the digits behind it cannot disagree about how much is about to be lost.
+    let elapsed: TimeInterval
+    let confirm: () -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            DiscardRecordingText.title(elapsedSeconds: Int(max(0, elapsed))),
+            isPresented: $isPresented,
+            titleVisibility: .visible
+        ) {
+            Button(DiscardRecordingText.confirm, role: .destructive) {
+                confirm()
+            }
+            // `.cancel`, so it is the one a tap outside the sheet and the Escape key both choose.
+            // Named for what it does rather than for the dialog it closes — see the token.
+            Button(DiscardRecordingText.cancel, role: .cancel) { isPresented = false }
+        } message: {
+            Text(DiscardRecordingText.message)
+        }
     }
 }
 
