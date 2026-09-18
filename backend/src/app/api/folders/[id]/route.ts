@@ -1,12 +1,18 @@
 import { getDb } from '@/db/client'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
-import { renameFolder, deleteFolder, parseFolderName } from '@/api/folders'
+import { updateFolder, deleteFolder, parseFolderUpdate } from '@/api/folders'
 
 /**
- * Rename a folder.
+ * Rename a folder, recolour it, or both — the edit sheet's one request.
  *
  * Cheap and total: the folder row is the only thing that carries the name, so no capture is
  * rewritten and there is no window in which half a term's lectures answer to the old name.
+ *
+ * **`tint` absent and `tint: null` are different requests**, and the difference is the whole
+ * reason this endpoint takes a patch rather than a pair of values. Absent leaves the colour where
+ * it is; null returns the folder to the derived colour. A client that fills `tint` in from a
+ * possibly-empty local value will wipe colours it did not mean to — the same trap
+ * `PATCH /api/captures/:id` documents for `folderId`.
  */
 export async function PATCH(
   request: Request,
@@ -24,13 +30,13 @@ export async function PATCH(
     return Response.json({ error: 'invalid_json' }, { status: 400 })
   }
 
-  const parsed = parseFolderName(body)
+  const parsed = parseFolderUpdate(body)
   if (!parsed.ok) {
     return Response.json({ error: 'invalid_payload', detail: parsed.error }, { status: 400 })
   }
 
   const { id } = await params
-  const folder = await renameFolder(db, id, parsed.value)
+  const folder = await updateFolder(db, id, parsed.value)
   if (!folder) return Response.json({ error: 'not_found' }, { status: 404 })
 
   return Response.json(folder)

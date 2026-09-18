@@ -3,8 +3,10 @@ import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { folders, captures, transcripts, bookmarks, notes } from '@/db/schema'
 import {
-  parseFolderName, listFolders, createFolder, renameFolder, deleteFolder, folderExists,
+  parseFolderCreate, parseFolderUpdate, isFolderTint,
+  listFolders, createFolder, updateFolder, deleteFolder, folderExists,
 } from '@/api/folders'
+import { FOLDER_TINTS } from '@/db/schema'
 import { listCaptures } from '@/api/captures'
 import type { Database } from '@/db/client'
 
@@ -31,10 +33,10 @@ async function insertCapture(
   return row
 }
 
-describe('parseFolderName', () => {
+describe('parseFolderCreate', () => {
   it('trims the name before storing it', () => {
-    expect(parseFolderName({ name: '  Organic Chemistry  ' }))
-      .toEqual({ ok: true, value: 'Organic Chemistry' })
+    expect(parseFolderCreate({ name: '  Organic Chemistry  ' }))
+      .toEqual({ ok: true, value: { name: 'Organic Chemistry', tint: null } })
   })
 
   it('rejects a name that renders as blank', () => {
@@ -42,16 +44,106 @@ describe('parseFolderName', () => {
     // rendering bug. Whitespace-only is the case that actually happens: a name typed, then
     // deleted, with the space left behind.
     for (const name of ['', '   ', '\t', '\n  \n']) {
-      expect(parseFolderName({ name }).ok, JSON.stringify(name)).toBe(false)
+      expect(parseFolderCreate({ name }).ok, JSON.stringify(name)).toBe(false)
     }
   })
 
   it('rejects a name that is not a string, or absent', () => {
-    expect(parseFolderName({ name: 7 }).ok).toBe(false)
-    expect(parseFolderName({ name: null }).ok).toBe(false)
-    expect(parseFolderName({}).ok).toBe(false)
-    expect(parseFolderName(null).ok).toBe(false)
-    expect(parseFolderName('Chem').ok).toBe(false)
+    expect(parseFolderCreate({ name: 7 }).ok).toBe(false)
+    expect(parseFolderCreate({ name: null }).ok).toBe(false)
+    expect(parseFolderCreate({}).ok).toBe(false)
+    expect(parseFolderCreate(null).ok).toBe(false)
+    expect(parseFolderCreate('Chem').ok).toBe(false)
+  })
+
+  it('defaults an unmentioned tint to null, which is what makes the colour derived', () => {
+    // The migration's whole claim: a folder made the way every folder has been made so far comes
+    // out with no stored colour, so the phone derives it exactly as before. An explicit null on a
+    // create asks the same question and gets the same answer.
+    expect(parseFolderCreate({ name: 'Chem' }))
+      .toEqual({ ok: true, value: { name: 'Chem', tint: null } })
+    const explicit = parseFolderCreate({ name: 'Chem', tint: null })
+    expect(explicit).toEqual({ ok: true, value: { name: 'Chem', tint: null } })
+  })
+
+  it('accepts each of the six assignable tints', () => {
+    for (const tint of FOLDER_TINTS) {
+      expect(parseFolderCreate({ name: 'Chem', tint }), tint)
+        .toEqual({ ok: true, value: { name: 'Chem', tint } })
+    }
+  })
+
+  it('refuses `none`, which is unfiled and not a colour a folder may wear', () => {
+    // `none` is the seventh case on the phone's `FolderTint` and it means "no folder". A folder
+    // tinted `none` would draw as though it belonged to no folder, which is a lie about a folder
+    // that plainly exists.
+    const rejected = parseFolderCreate({ name: 'Chem', tint: 'none' })
+    expect(rejected.ok).toBe(false)
+    expect(rejected.ok === false && rejected.error).toContain('tint must be one of')
+    // …and the error names what would have worked, rather than just saying no.
+    expect(rejected.ok === false && rejected.error).toContain('sage')
+    expect(rejected.ok === false && rejected.error).not.toContain('none,')
+  })
+
+  it('refuses a tint that is not a tint at all', () => {
+    for (const tint of ['banana', 'Sage', 'SAGE', ' sage', 7, true, {}, ['sage']]) {
+      expect(parseFolderCreate({ name: 'Chem', tint }).ok, JSON.stringify(tint)).toBe(false)
+    }
+  })
+})
+
+describe('parseFolderUpdate', () => {
+  it('carries a key only when the body carried it', () => {
+    // The absent/null distinction, at the parse layer. `'tint' in patch` is what `updateFolder`
+    // then branches on, so a parser that helpfully filled in `tint: null` here would make every
+    // rename a recolour before the database was ever reached.
+    const renameOnly = parseFolderUpdate({ name: 'Organic Chemistry' })
+    expect(renameOnly).toEqual({ ok: true, value: { name: 'Organic Chemistry' } })
+    expect(renameOnly.ok && 'tint' in renameOnly.value).toBe(false)
+
+    const clear = parseFolderUpdate({ tint: null })
+    expect(clear).toEqual({ ok: true, value: { tint: null } })
+    expect(clear.ok && 'tint' in clear.value).toBe(true)
+    expect(clear.ok && 'name' in clear.value).toBe(false)
+  })
+
+  it('treats `tint: null` as a real edit rather than an empty body', () => {
+    // "Go back to the derived colour" is the only way to undo a colour the user picked. Rejecting
+    // it as "you asked for nothing" would make the choice permanent.
+    expect(parseFolderUpdate({ tint: null }).ok).toBe(true)
+    expect(parseFolderUpdate({}).ok).toBe(false)
+    expect(parseFolderUpdate(null).ok).toBe(false)
+  })
+
+  it('accepts a name and a tint together', () => {
+    expect(parseFolderUpdate({ name: '  Chem  ', tint: 'moss' }))
+      .toEqual({ ok: true, value: { name: 'Chem', tint: 'moss' } })
+  })
+
+  it('refuses `none` and unknown tints on a patch too', () => {
+    for (const tint of ['none', 'banana', 7, {}]) {
+      expect(parseFolderUpdate({ tint }).ok, JSON.stringify(tint)).toBe(false)
+      expect(parseFolderUpdate({ name: 'Chem', tint }).ok, JSON.stringify(tint)).toBe(false)
+    }
+  })
+
+  it('refuses a blank name even when the tint is fine', () => {
+    expect(parseFolderUpdate({ name: '   ', tint: 'sage' }).ok).toBe(false)
+  })
+})
+
+describe('isFolderTint', () => {
+  it('says yes to the six and no to everything else, `none` included', () => {
+    for (const tint of FOLDER_TINTS) expect(isFolderTint(tint), tint).toBe(true)
+    for (const other of ['none', '', 'banana', null, undefined, 7]) {
+      expect(isFolderTint(other), JSON.stringify(other)).toBe(false)
+    }
+  })
+
+  it('lists exactly the six the phone calls assignable, in the same order', () => {
+    // Pinned rather than derived, so that dropping or reordering a tint here is a test failure
+    // instead of a silent disagreement with `FolderTint.assignable` in MurmurKit.
+    expect([...FOLDER_TINTS]).toEqual(['sage', 'tan', 'clay', 'slate', 'moss', 'rose'])
   })
 })
 
@@ -95,14 +187,14 @@ describe('createFolder and listFolders', () => {
   })
 })
 
-describe('renameFolder', () => {
+describe('updateFolder', () => {
   it('renames the folder without rewriting the recordings in it', async () => {
     // The whole reason folders are a table rather than a `text` column on `captures`: a rename is
     // one write, so there is never a moment when half a term's lectures answer to the old name.
     const folder = await createFolder(db, 'Chem')
     const capture = await insertCapture({ folderId: folder.id })
 
-    const renamed = await renameFolder(db, folder.id, 'Organic Chemistry')
+    const renamed = await updateFolder(db, folder.id, { name: 'Organic Chemistry' })
     expect(renamed?.name).toBe('Organic Chemistry')
     expect(renamed?.captureCount).toBe(1)
 
@@ -112,10 +204,111 @@ describe('renameFolder', () => {
   })
 
   it('returns null for an id that names no folder, and for one that could not', async () => {
-    expect(await renameFolder(db, '00000000-0000-0000-0000-000000000000', 'x')).toBeNull()
+    expect(await updateFolder(db, '00000000-0000-0000-0000-000000000000', { name: 'x' })).toBeNull()
     // Postgres errors on a malformed uuid literal rather than not matching it, so this would be a
     // 500 instead of a 404 without the shape check.
-    expect(await renameFolder(db, 'banana', 'x')).toBeNull()
+    expect(await updateFolder(db, 'banana', { name: 'x' })).toBeNull()
+  })
+
+  it('**leaves a chosen colour alone when the patch does not mention it**', async () => {
+    // The most important assertion about tint in this file, and the one that fails under the
+    // natural-looking `tint: patch.tint ?? row.tint` written at the wrong layer — or under any
+    // parser that fills the key in. A user picks clay for Chem, later fixes a typo in the name,
+    // and the colour they chose must still be clay afterwards. Under a `??` collapse the rename
+    // resets it to null and the folder silently changes colour to whatever the hash derives.
+    const folder = await createFolder(db, 'Chem', 'clay')
+
+    const renamed = await updateFolder(db, folder.id, { name: 'Organic Chemistry' })
+
+    expect(renamed?.name).toBe('Organic Chemistry')
+    expect(renamed?.tint).toBe('clay')
+    const [stored] = await db.select().from(folders).where(eq(folders.id, folder.id))
+    expect(stored.tint).toBe('clay')
+  })
+
+  it('**clears the colour when the patch says `tint: null`**', async () => {
+    // The other direction, and the reason absence cannot simply be treated as null: this is how
+    // the user says "go back to the derived colour". If absence meant null there would be no way
+    // to distinguish this request from a rename, and the undo would be unreachable.
+    const folder = await createFolder(db, 'Chem', 'clay')
+
+    const cleared = await updateFolder(db, folder.id, { tint: null })
+
+    expect(cleared?.tint).toBeNull()
+    expect(cleared?.name).toBe('Chem')   // …and the name was not disturbed on the way past
+    const [stored] = await db.select().from(folders).where(eq(folders.id, folder.id))
+    expect(stored.tint).toBeNull()
+  })
+
+  it('sets a colour on a folder that had none', async () => {
+    const folder = await createFolder(db, 'Chem')
+    expect(folder.tint).toBeNull()
+
+    expect((await updateFolder(db, folder.id, { tint: 'rose' }))?.tint).toBe('rose')
+  })
+
+  it('changes name and colour in one write', async () => {
+    const folder = await createFolder(db, 'Chem', 'sage')
+    const updated = await updateFolder(db, folder.id, { name: 'Organic Chemistry', tint: 'moss' })
+    expect(updated).toMatchObject({ name: 'Organic Chemistry', tint: 'moss', captureCount: 0 })
+  })
+
+  it('leaves the name alone when the patch only recolours', async () => {
+    // The mirror of the trap above: `name` has no null case, but a recolour that spread
+    // `name: undefined` into the query builder would still be trusting it to drop the key.
+    const folder = await createFolder(db, 'Chem')
+    expect((await updateFolder(db, folder.id, { tint: 'tan' }))?.name).toBe('Chem')
+  })
+})
+
+describe('the tint column itself', () => {
+  it('stores the chosen tint, and null when nobody chose', async () => {
+    const chosen = await createFolder(db, 'Chem', 'slate')
+    const derived = await createFolder(db, 'Maths')
+
+    expect(chosen.tint).toBe('slate')
+    expect(derived.tint).toBeNull()
+
+    const listed = await listFolders(db)
+    expect(listed.map((f) => [f.name, f.tint])).toEqual([['Chem', 'slate'], ['Maths', null]])
+  })
+
+  it('defaults to null on a raw insert that never heard of colours', async () => {
+    // Additive means additive: the `INSERT` every existing caller, seed script and migration
+    // writes must keep producing the folder it produced before. A column default would have
+    // recoloured the user's whole library on deploy.
+    const [row] = await db.insert(folders).values({ name: 'Chem' }).returning()
+    expect(row.tint).toBeNull()
+  })
+
+  it('**refuses `none` at the database, not merely in the validator**', async () => {
+    // The enum has six members, so `none` is unstorable even by a caller that bypasses
+    // `parseFolderUpdate` entirely — a seed script, psql, or an endpoint nobody has written yet.
+    // Putting the rule only in the API would make it a convention rather than a guarantee.
+    await expect(
+      db.insert(folders).values({ name: 'Chem', tint: 'none' as never }).returning(),
+    ).rejects.toThrow()
+  })
+
+  it('refuses a tint the palette has never heard of, at the database', async () => {
+    await expect(
+      db.insert(folders).values({ name: 'Chem', tint: 'banana' as never }).returning(),
+    ).rejects.toThrow()
+    // And on the way in through an update, too.
+    const [row] = await db.insert(folders).values({ name: 'Maths' }).returning()
+    await expect(
+      db.update(folders).set({ tint: 'chartreuse' as never }).where(eq(folders.id, row.id)),
+    ).rejects.toThrow()
+  })
+
+  it('accepts every tint the API will hand it', async () => {
+    // The two lists are one list — `FOLDER_TINTS` builds the Postgres enum — and this is what
+    // would catch them coming apart: a value the validator says yes to and the column says no to
+    // is a 500 on a request the API already accepted.
+    for (const tint of FOLDER_TINTS) {
+      const folder = await createFolder(db, `Folder ${tint}`, tint)
+      expect(folder.tint, tint).toBe(tint)
+    }
   })
 })
 

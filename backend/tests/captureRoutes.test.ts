@@ -327,6 +327,111 @@ describe('/api/folders', () => {
     expect(await deleted.json()).toEqual({ deleted: true, id: folder.id, unfiled: 0 })
   })
 
+  it('creates without a tint, and says so with an explicit null', async () => {
+    // Null rather than a missing key, because the phone cannot tell "not chosen" from "not
+    // returned" and one of those means "derive the colour" while the other means the response is
+    // broken. Every folder that exists today is in this state.
+    const created = await createFolderRoute(
+      request('/api/folders', 'POST', `Bearer ${key}`, { name: 'Chem' }),
+    )
+    expect(created.status).toBe(201)
+    const body = await created.json() as Record<string, unknown>
+    expect('tint' in body).toBe(true)
+    expect(body.tint).toBeNull()
+
+    const listed = await listFoldersRoute(request('/api/folders', 'GET'))
+    expect(await listed.json()).toMatchObject({ items: [{ name: 'Chem', tint: null }] })
+  })
+
+  it('creates with a chosen tint and returns it on the list', async () => {
+    const created = await createFolderRoute(
+      request('/api/folders', 'POST', `Bearer ${key}`, { name: 'Physics', tint: 'clay' }),
+    )
+    expect(created.status).toBe(201)
+    expect(await created.json()).toMatchObject({ name: 'Physics', tint: 'clay' })
+
+    const listed = await listFoldersRoute(request('/api/folders', 'GET'))
+    expect(await listed.json()).toMatchObject({ items: [{ name: 'Physics', tint: 'clay' }] })
+  })
+
+  it('**a rename does not disturb the colour the user picked**', async () => {
+    // The absent/null trap, end to end through the endpoint. The phone sends `{ name }` for a
+    // rename; if the server read the missing `tint` as null, every typo fix would throw away a
+    // colour and the library would quietly change under the user.
+    const [folder] = await db.insert(folders).values({ name: 'Chem', tint: 'clay' }).returning()
+
+    const renamed = await patchFolderRoute(
+      request(`/api/folders/${folder.id}`, 'PATCH', `Bearer ${key}`, { name: 'Organic Chemistry' }),
+      params(folder.id),
+    )
+
+    expect(renamed.status).toBe(200)
+    expect(await renamed.json()).toMatchObject({ name: 'Organic Chemistry', tint: 'clay' })
+    const [stored] = await db.select().from(folders).where(eq(folders.id, folder.id))
+    expect(stored.tint).toBe('clay')
+  })
+
+  it('**`tint: null` returns the folder to the derived colour**', async () => {
+    const [folder] = await db.insert(folders).values({ name: 'Chem', tint: 'clay' }).returning()
+
+    const cleared = await patchFolderRoute(
+      request(`/api/folders/${folder.id}`, 'PATCH', `Bearer ${key}`, { tint: null }),
+      params(folder.id),
+    )
+
+    expect(cleared.status).toBe(200)
+    expect(await cleared.json()).toMatchObject({ name: 'Chem', tint: null })
+    const [stored] = await db.select().from(folders).where(eq(folders.id, folder.id))
+    expect(stored.tint).toBeNull()
+  })
+
+  it('recolours, and renames and recolours together', async () => {
+    const [folder] = await db.insert(folders).values({ name: 'Chem' }).returning()
+
+    expect(await (await patchFolderRoute(
+      request(`/api/folders/${folder.id}`, 'PATCH', `Bearer ${key}`, { tint: 'moss' }),
+      params(folder.id),
+    )).json()).toMatchObject({ name: 'Chem', tint: 'moss' })
+
+    expect(await (await patchFolderRoute(
+      request(`/api/folders/${folder.id}`, 'PATCH', `Bearer ${key}`, { name: 'Maths', tint: 'rose' }),
+      params(folder.id),
+    )).json()).toMatchObject({ name: 'Maths', tint: 'rose' })
+  })
+
+  it('400s an unknown tint and `none`, and stores neither', async () => {
+    // `none` is the unfiled slice, not a colour a folder may wear, and a 400 naming the six that
+    // would have worked is something the phone can show a person. A 500 out of the driver is not.
+    const [folder] = await db.insert(folders).values({ name: 'Chem', tint: 'sage' }).returning()
+
+    for (const tint of ['none', 'banana', 'Sage', 7]) {
+      const created = await createFolderRoute(
+        request('/api/folders', 'POST', `Bearer ${key}`, { name: 'Physics', tint }),
+      )
+      expect(created.status, JSON.stringify(tint)).toBe(400)
+      expect(await created.json()).toMatchObject({ error: 'invalid_payload' })
+
+      const patched = await patchFolderRoute(
+        request(`/api/folders/${folder.id}`, 'PATCH', `Bearer ${key}`, { tint }), params(folder.id),
+      )
+      expect(patched.status, JSON.stringify(tint)).toBe(400)
+      expect((await patched.json() as { detail: string }).detail).toContain('tint must be one of')
+    }
+
+    // Nothing was created, and the folder that was already there kept its colour.
+    const rows = await db.select().from(folders)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].tint).toBe('sage')
+  })
+
+  it('400s a patch that asks for nothing at all', async () => {
+    const [folder] = await db.insert(folders).values({ name: 'Chem' }).returning()
+    const response = await patchFolderRoute(
+      request(`/api/folders/${folder.id}`, 'PATCH', `Bearer ${key}`, {}), params(folder.id),
+    )
+    expect(response.status).toBe(400)
+  })
+
   it('400s a blank folder name on create and on rename', async () => {
     const created = await createFolderRoute(
       request('/api/folders', 'POST', `Bearer ${key}`, { name: '   ' }),

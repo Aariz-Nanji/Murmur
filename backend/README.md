@@ -345,26 +345,63 @@ worker's next fenced write matches nothing. See `fencedUpdate` in `src/notes/job
 Folders are made **by the user, explicitly, and filed into after the fact** — this is not
 auto-categorisation. A recording is unfiled until somebody puts it somewhere.
 
+### Folder colours
+
+A folder is drawn in one of six muted tints — `sage`, `tan`, `clay`, `slate`, `moss`, `rose`.
+
+Historically the phone **derived** that tint by hashing the folder's id (`FolderTint.derived` in
+`MurmurKit`), which is why Physics has always been sage without anyone choosing it. `folders.tint`
+adds a user's choice on top of that without replacing it:
+
+- **`tint: null`** — nobody chose. The phone derives, exactly as before. This is the state every
+  folder that already existed is in, and the state a folder created without an explicit tint is in.
+- **`tint: "clay"`** — a person opened the edit sheet and picked. The phone honours it.
+
+The column is nullable with **no default**, on purpose: a non-null default would have recoloured
+the whole library on deploy, and the user could not have told that from a bug.
+
+`none` is **not** an accepted value anywhere. It is the seventh case on the phone's `FolderTint`
+and it means *unfiled* — an absence, not a colour a folder may wear. The exclusion is enforced by
+the Postgres enum `folder_tint`, which has six members, so it holds for psql and for seed scripts
+and not only for callers who go through the API.
+
 ### `GET /api/folders`
 
 ```json
-{ "items": [ { "id": "…", "name": "Organic Chemistry", "captureCount": 12,
+{ "items": [ { "id": "…", "name": "Organic Chemistry", "tint": null, "captureCount": 12,
                "createdAt": "…", "updatedAt": "…" } ] }
 ```
 
 Unpaged and ordered by name. `captureCount` is on the response because the client cannot derive
 it — the library fetches captures a page at a time.
 
+`tint` is always present, and `null` is an instruction rather than an omission: it means "derive
+the colour". A missing key would be indistinguishable from a decode failure.
+
 ### `POST /api/folders`
 
-`{ "name": "Organic Chemistry" }` → `201` with the same folder shape, `captureCount: 0`.
+`{ "name": "Organic Chemistry" }` → `201` with the same folder shape, `captureCount: 0`,
+`tint: null`.
+
+`tint` is optional: `{ "name": "Physics", "tint": "clay" }` stores the choice. Absent and an
+explicit `null` mean the same thing here — the server picks no default of its own.
 
 Names are trimmed; blank and whitespace-only are `400 { "error": "invalid_payload" }`. Not
 idempotent on the name — two folders called "Week 3" are the user's business.
 
 ### `PATCH /api/folders/:id`
 
-`{ "name": "…" }` → `200` with the folder. `400` on a blank name, `404` on an unknown id.
+`{ "name": "…" }` and/or `{ "tint": … }` → `200` with the folder. Renaming and recolouring are one
+request because the edit sheet lets the user change both before tapping done.
+
+**`tint` absent and `tint: null` are different requests.** Absent leaves the colour alone; `null`
+returns the folder to the derived colour. A client that fills `tint` in from a possibly-empty local
+value will wipe colours it did not mean to — the same trap `PATCH /api/captures/:id` documents for
+`folderId`, and `tests/folders.test.ts` tests both directions.
+
+- `400 { "error": "invalid_payload" }` — a blank name, a `tint` that is not one of the six (`none`
+  included), or a body naming neither field. The `detail` names the six that would have worked.
+- `404` — unknown id, including a malformed one.
 
 Touches only the folder row, so no recording is rewritten and there is never a moment when half a
 term's lectures answer to the old name. That is why folders are a table and not a `text` column.

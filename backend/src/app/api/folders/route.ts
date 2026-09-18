@@ -1,13 +1,17 @@
 import { getDb } from '@/db/client'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
-import { listFolders, createFolder, parseFolderName } from '@/api/folders'
+import { listFolders, createFolder, parseFolderCreate } from '@/api/folders'
 
 /**
- * Every folder, with how many recordings are in each.
+ * Every folder, with how many recordings are in each, and the tint the user picked for it.
  *
  * Unpaged, unlike `GET /api/captures`: folders are made by hand, so there are tens of them. A
  * limit here would buy nothing and would make the library's folder list a thing that can be
  * incomplete without saying so.
+ *
+ * `tint` is null on every folder nobody has coloured, which is all of them until somebody starts.
+ * Null is an instruction, not an omission: it means "derive it", the behaviour the phone already
+ * had. See `folders.tint` in the schema.
  */
 export async function GET(request: Request): Promise<Response> {
   const db = getDb()
@@ -24,6 +28,11 @@ export async function GET(request: Request): Promise<Response> {
  * Not idempotent on the name, and deliberately not: two folders called "Week 3" are the user's
  * business, and silently returning an existing folder instead of making the one that was asked for
  * would file the next recording somewhere the user did not choose.
+ *
+ * `tint` is optional and absent means null, which means the phone derives the colour as it always
+ * has. The server picks no default: choosing one here would mean a folder made from a quick
+ * "new folder" tap arrives wearing a colour nobody selected, and the user could not tell that from
+ * the derivation.
  */
 export async function POST(request: Request): Promise<Response> {
   const db = getDb()
@@ -38,10 +47,11 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: 'invalid_json' }, { status: 400 })
   }
 
-  const parsed = parseFolderName(body)
+  const parsed = parseFolderCreate(body)
   if (!parsed.ok) {
     return Response.json({ error: 'invalid_payload', detail: parsed.error }, { status: 400 })
   }
 
-  return Response.json(await createFolder(db, parsed.value), { status: 201 })
+  const { name, tint } = parsed.value
+  return Response.json(await createFolder(db, name, tint), { status: 201 })
 }

@@ -36,6 +36,13 @@
       "when": 1789654518848,
       "tag": "0004_magical_apocalypse",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1789740321003,
+      "tag": "0005_classy_tattoo",
+      "breakpoints": true
     }
   ]
 }

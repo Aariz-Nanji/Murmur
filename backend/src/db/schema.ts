@@ -32,6 +32,27 @@ export const devices = pgTable('devices', {
 }, (t) => [uniqueIndex('devices_key_hash_idx').on(t.keyHash)])
 
 /**
+ * The tints a user may actually assign to a folder, in the library's fixed order.
+ *
+ * **Six, and deliberately not seven.** The phone's `FolderTint` has a seventh case, `none`, and it
+ * is *not* on this list: `none` is the unfiled slice, drawn as a raised neutral because "no
+ * folder" is an absence rather than a seventh category. Letting a folder be tinted `none` would
+ * make a filed recording render as though it belonged to no folder — so the exclusion is enforced
+ * by the enum below rather than by a validator someone can forget to call.
+ *
+ * Exported so `api/folders.ts` validates an untrusted body against the same list the column is
+ * built from. Two lists would be two facts, and the drift would only show up as a 500 from
+ * Postgres on a value the API had already said yes to.
+ *
+ * Order matches `FolderTint.assignable` on the phone. That is a convenience for reading the two
+ * side by side, not a contract: nothing here indexes into this array — the *derivation* that does
+ * lives on the device, and NULL is what defers to it.
+ */
+export const FOLDER_TINTS = ['sage', 'tan', 'clay', 'slate', 'moss', 'rose'] as const
+
+export const folderTintEnum = pgEnum('folder_tint', FOLDER_TINTS)
+
+/**
  * A folder the user made, to group recordings after the fact.
  *
  * Not a category the server infers and not a property of a capture: the user creates one, names
@@ -48,6 +69,25 @@ export const devices = pgTable('devices', {
 export const folders = pgTable('folders', {
   id: uuid('id').primaryKey().defaultRandom(),
   name: text('name').notNull(),
+  /**
+   * The tint the user picked, or **null to mean "derive it"**.
+   *
+   * Nullable with no default, and that is the entire design. Before this column, a folder's colour
+   * was derived on the phone by hashing its id onto one of six tints (`FolderTint.derived`), which
+   * is why Physics has always been sage without anyone choosing it. Null keeps exactly that
+   * behaviour, so this migration is purely additive: every folder that already exists, and every
+   * folder created without an explicit choice, comes out of it the colour it already was. A
+   * non-null default — even a sensible-looking `'sage'` — would have recoloured the user's whole
+   * library on deploy, and there is no way to tell that apart from a bug.
+   *
+   * A value means a person opened the edit sheet and chose. The phone honours it and skips the
+   * derivation; setting it back to null is how the user says "go back to whatever you had".
+   *
+   * An enum, not `text`, and the members are `FOLDER_TINTS` — so a tint the palette has never
+   * heard of cannot be stored at all, not merely rejected by whichever validator happened to run.
+   * `none` is not a member on purpose; see `FOLDER_TINTS`.
+   */
+  tint: folderTintEnum('tint'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })
