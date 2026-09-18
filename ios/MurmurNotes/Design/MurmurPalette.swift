@@ -83,6 +83,23 @@ struct MurmurPalette: Equatable {
     /// stuck" is a view that has to be edited to allow that.
     let attention: Color
 
+    /// What a control floating over the screen casts behind it.
+    ///
+    /// A token, and it did not used to be one: the record button wrote `.black.opacity(0.42)`
+    /// inline, which was the single colour literal left anywhere outside this file. It survived the
+    /// library's redesign because a shadow feels like geometry rather than colour — and then this
+    /// build added a second floating control and a third, and one exception became three copies of
+    /// a number no theme could reach.
+    ///
+    /// It is genuinely a theme's business. A shadow on a warm charcoal ground and a shadow on a
+    /// cold slate one are not the same colour if either is doing its job; `coldSlate` below sets a
+    /// blue-black precisely so that the "Both palettes" preview at the foot of this file can show
+    /// it moving, which is the only way anyone would ever notice it had stopped.
+    ///
+    /// Carries its own opacity rather than leaving views to write `.opacity(0.42)`, so the whole
+    /// value — hue and strength — is one thing a theme replaces.
+    let shadow: Color
+
     // MARK: - Folder tints
 
     // Muted on purpose. A more saturated set was tried and rejected — "too green" — and the
@@ -167,6 +184,7 @@ struct MurmurPalette: Equatable {
         ink(on: tint).opacity(0.13)
     }
 
+
     /// A control drawn directly on `ground` — the round overflow button, the chip row's outline.
     ///
     /// `ink` held right back rather than `groundRaised`, and the difference is that this composites
@@ -204,6 +222,10 @@ extension MurmurPalette {
         onAccent: Color(hex: 0xFFFFFF),
         recording: Color(hex: 0xD8674A),
         attention: Color(hex: 0xD8674A),
+
+        // Exactly what the record button drew inline before this became a token — same colour,
+        // same strength — so the shipped screen is unchanged by the move.
+        shadow: Color(hex: 0x000000).opacity(0.42),
 
         sage: Color(hex: 0xB4BFAE),
         tan: Color(hex: 0xD6C2A4),
@@ -251,6 +273,10 @@ extension MurmurPalette {
         onAccent: Color(hex: 0xFFFFFF),
         recording: Color(hex: 0xE05263),
         attention: Color(hex: 0xE0A33A),
+
+        // Blue-black rather than black, and deeper. Shares no hue with the warm theme's shadow, so
+        // a control that went back to writing its own would be visible in the preview below.
+        shadow: Color(hex: 0x00060F).opacity(0.52),
 
         sage: Color(hex: 0xA9C5C0),
         tan: Color(hex: 0xC3C8DA),
@@ -311,6 +337,12 @@ private struct PaletteGallery: View {
                 FolderChip(title: "Physics", tint: .sage, isActive: false) {}
             }
 
+            // The recording screen's two states, in the one place a leaked literal would show up
+            // as "the thing that failed to change colour". `recording` is the token this gallery
+            // could not previously exercise at all, because nothing drew it.
+            ReturnToRecordingButton(isPaused: false) {}
+            ReturnToRecordingButton(isPaused: true) {}
+
             // All four marks, so a theme cannot make one of them unreadable unnoticed.
             ForEach(Array(marks.enumerated()), id: \.offset) { _, badge in
                 StatusPill(badge: badge, tint: .clay, size: .grid)
@@ -354,8 +386,8 @@ private struct PaletteGallery: View {
             folderName: folderId == nil ? nil : "Physics",
             queueNote: nil,
             onRename: {},
-            onDelete: {},
-            filingMenu: { EmptyView() }
+            onMove: {},
+            onDelete: {}
         )
     }
 

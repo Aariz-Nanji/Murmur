@@ -87,6 +87,24 @@ public struct CaptureUpdate: Equatable, Sendable, Encodable {
         CaptureUpdate(title: nil, filing: folderId.map(Filing.folder) ?? .unfiled)
     }
 
+    /// A filing the user picked, carried as the three-case enum the whole way.
+    ///
+    /// The sibling of `file(into:)`, and the one a screen should reach for. `file(into:)` takes a
+    /// `String?`, which means every caller has to *build* that optional from whatever the user
+    /// chose — and the moment a screen holds "where should this go?" as a `String?`, the third
+    /// case has already been lost: `nil` has to mean unfile, so there is no longer any way for the
+    /// value to say "the user closed the sheet without choosing". This takes the enum, so the
+    /// distinction survives from the tap to the wire.
+    ///
+    /// Throws on `.unchanged` rather than returning a `CaptureUpdate` that would say nothing. The
+    /// server answers such a body `400`; refusing here says the specific thing without the trip,
+    /// and — more usefully — turns "the sheet returned no choice" into a compile-time obligation to
+    /// handle it rather than an empty `PATCH`.
+    public static func file(_ filing: Filing) throws -> CaptureUpdate {
+        guard filing != .unchanged else { throw CaptureEditError.nothingToChange }
+        return CaptureUpdate(title: nil, filing: filing)
+    }
+
     /// False when the body would say nothing at all, which the server answers `400` to.
     public var changesSomething: Bool {
         title != nil || filing != .unchanged

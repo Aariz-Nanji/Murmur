@@ -146,6 +146,34 @@ final class CaptureEditingTests: XCTestCase {
         XCTAssertEqual(Set(object.keys), ["folderId"])
     }
 
+    func testAFilingChosenInTheSheetEncodesTheSameBytesAsTheOptionalForm() throws {
+        // The bottom sheet hands back a `Filing` rather than a `String?`, so that "the user closed
+        // the sheet without choosing" stays expressible. These two must be the same request, or
+        // the sheet has quietly become a second wire format.
+        let fromSheet = try JSONEncoder().encode(CaptureUpdate.file(.folder(folderId)))
+        let fromOptional = try JSONEncoder().encode(CaptureUpdate.file(into: folderId))
+        XCTAssertEqual(fromSheet, fromOptional)
+
+        let unfiledFromSheet = try JSONEncoder().encode(CaptureUpdate.file(.unfiled))
+        let unfiledFromOptional = try JSONEncoder().encode(CaptureUpdate.file(into: nil))
+        XCTAssertEqual(unfiledFromSheet, unfiledFromOptional)
+
+        // Stated positively too, so the equality above cannot pass by both sides being empty.
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: unfiledFromSheet) as? [String: Any]
+        )
+        XCTAssertEqual(Set(object.keys), ["folderId"])
+        XCTAssertTrue(object["folderId"] is NSNull, "expected an explicit null, got \(object)")
+    }
+
+    func testAFilingOfUnchangedIsRefusedRatherThanEncodedAsAnEmptyBody() {
+        // `.unchanged` is what a dismissed sheet means. Encoded it would be `{}`, which the server
+        // answers 400 to; refused here it is a case the call site has to handle.
+        XCTAssertThrowsError(try CaptureUpdate.file(.unchanged)) { error in
+            XCTAssertEqual(error as? CaptureEditError, .nothingToChange)
+        }
+    }
+
     func testRenamingAndFilingAtOnceSendsBothKeys() throws {
         let update = CaptureUpdate(title: "Week 4", filing: .folder(folderId))
         let data = try JSONEncoder().encode(update)

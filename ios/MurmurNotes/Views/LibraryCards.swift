@@ -24,11 +24,14 @@ enum CaptureCardSize {
     case grid
 }
 
-/// Generic over the filing menu rather than taking an `AnyView`, because this is drawn once per
-/// card in a scrolling grid and type erasure there costs an allocation and a lost diff on every
-/// row. The menu itself is the library's — see `LibraryView.filingMenu` — so that the wording is
-/// written once and the card does not need to know what a folder is.
-struct CaptureCard<Filing: View>: View {
+/// A recording's card.
+///
+/// It used to be generic over a filing *menu*, which the library built and handed down. Filing is a
+/// bottom sheet now — see `MoveToFolderSheet` — so what the card needs is a way to ask for it, and
+/// a closure is the whole of that. Dropping the generic parameter takes a type parameter out of
+/// every call site in a scrolling grid and loses nothing: the wording still lives in one place, it
+/// is just the sheet's rather than the menu's.
+struct CaptureCard: View {
 
     let capture: CaptureSummary
     let size: CaptureCardSize
@@ -40,8 +43,9 @@ struct CaptureCard<Filing: View>: View {
     let queueNote: String?
 
     let onRename: () -> Void
+    /// Raise the move-to-folder sheet for this recording.
+    let onMove: () -> Void
     let onDelete: () -> Void
-    @ViewBuilder let filingMenu: () -> Filing
 
     @Environment(\.murmurTheme) private var theme
 
@@ -67,7 +71,11 @@ struct CaptureCard<Filing: View>: View {
     @ViewBuilder
     private var actions: some View {
         Button { onRename() } label: { Label("Rename", systemImage: "pencil") }
-        filingMenu()
+        // A button that opens a sheet, rather than a nested `Menu` of folders. The submenu could
+        // only ever be a list of names — no tint swatch, no count, no room for "Remove from
+        // folder" to sit apart from the folders — which is most of what the approved design of
+        // this interaction is.
+        Button { onMove() } label: { Label("Move to folder…", systemImage: "folder") }
         Divider()
         Button(role: .destructive) { onDelete() } label: {
             Label("Delete", systemImage: "trash")
@@ -455,12 +463,72 @@ struct RecordButton: View {
                 // The one shadow in the design, and it is doing a job rather than decorating: the
                 // button floats over scrolling cards, and without it the accent circle reads as a
                 // card that happens to be round.
-                .shadow(color: .black.opacity(0.42), radius: 14, x: 0, y: 10)
+                .shadow(color: palette.shadow, radius: 14, x: 0, y: 10)
         }
         .buttonStyle(RecordButtonStyle())
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.5 : 1)
         .accessibilityLabel(title)
+    }
+}
+
+/// The way back into a recording that has been minimised.
+///
+/// Takes the record button's place, and that substitution is the safety property rather than a
+/// layout choice: while a lecture is live there must be exactly one thing in this corner and it
+/// must lead to the Stop button. A record button here would open a second microphone over the top
+/// of the first.
+///
+/// Wider than the circle it replaces, with words in it, because it is not the button the user
+/// expects to find — a silent swap of one circle for another would be read as "record" and tapped
+/// as "record". `recording` for the dot and `ink` for the words: `recording` measures 4.21:1 on
+/// `ground`, past the 3:1 an indicator needs and short of the 4.5:1 the label would need.
+struct ReturnToRecordingButton: View {
+
+    let isPaused: Bool
+    let action: () -> Void
+
+    @Environment(\.murmurTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isDim = false
+
+    var body: some View {
+        let palette = theme.palette
+
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Circle()
+                    .fill(isPaused ? palette.inkMuted : palette.recording)
+                    .frame(width: 9, height: 9)
+                    // Stops dead under Reduce Motion, like the pill on the recording screen. The
+                    // dot and the words both remain. Gated on `isPaused` too, so the dot does not
+                    // freeze half-faded when the animation is withdrawn — see `RecordingStatePill`.
+                    .opacity(!isPaused && isDim ? 0.35 : 1)
+                    .animation(
+                        reduceMotion || isPaused
+                            ? nil
+                            : .easeInOut(duration: 0.9).repeatForever(autoreverses: true),
+                        value: isDim
+                    )
+                    .onAppear { if !reduceMotion { isDim = true } }
+
+                Text(isPaused ? "Paused" : "Recording")
+                    .murmurText(.chip)
+                    .foregroundStyle(palette.ink)
+                    .lineLimit(1)
+            }
+            .padding(.vertical, 14)
+            .padding(.horizontal, 20)
+            .background {
+                Capsule().fill(palette.groundRaised)
+                Capsule().strokeBorder(palette.hairline, lineWidth: 1)
+            }
+            .shadow(color: palette.shadow, radius: 14, x: 0, y: 10)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isPaused ? "Paused recording" : "Recording in progress")
+        .accessibilityHint("Opens the recording screen")
     }
 }
 

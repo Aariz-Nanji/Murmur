@@ -12,6 +12,7 @@
 		A1001006 /* MurmurTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001005 /* MurmurTypography.swift */; };
 		A1001008 /* FrostedBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001007 /* FrostedBackdrop.swift */; };
 		A1001018 /* LibraryCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001017 /* LibraryCards.swift */; };
+		A100101E /* MoveToFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100101D /* MoveToFolderSheet.swift */; };
 		A100100A /* Figtree-Black.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001009 /* Figtree-Black.ttf */; };
 		A100100C /* Figtree-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100B /* Figtree-ExtraBold.ttf */; };
 		A100100E /* Inter-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100D /* Inter-Medium.ttf */; };
@@ -48,6 +49,7 @@
 		A1001013 /* OFL-Figtree.txt */ = {isa = PBXFileReference; lastKnownFileType = file; path = OFL-Figtree.txt; sourceTree = "<group>"; };
 		A1001015 /* OFL-Inter.txt */ = {isa = PBXFileReference; lastKnownFileType = file; path = OFL-Inter.txt; sourceTree = "<group>"; };
 		A1001017 /* LibraryCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCards.swift; sourceTree = "<group>"; };
+		A100101D /* MoveToFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveToFolderSheet.swift; sourceTree = "<group>"; };
 		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
 		A1000900 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -178,6 +180,7 @@
 				A1000107 /* EnrolmentView.swift */,
 				A1000109 /* SettingsView.swift */,
 				A1001017 /* LibraryCards.swift */,
+				A100101D /* MoveToFolderSheet.swift */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -280,6 +283,7 @@
 				A1001006 /* MurmurTypography.swift in Sources */,
 				A1001008 /* FrostedBackdrop.swift in Sources */,
 				A1001018 /* LibraryCards.swift in Sources */,
+				A100101E /* MoveToFolderSheet.swift in Sources */,
 				A1000202 /* QuickActions.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

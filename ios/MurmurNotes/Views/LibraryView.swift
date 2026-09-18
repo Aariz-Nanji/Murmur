@@ -72,6 +72,14 @@ struct LibraryView: View {
     @State private var renaming: CaptureSummary?
     @State private var renamedTitle = ""
     @State private var discarding: QueuedCapture?
+    /// The recording the move-to-folder sheet is currently about, in the same
+    /// optional-as-presentation shape as the three above: one piece of state says both whether to
+    /// show the sheet and what it is about, so it cannot offer to move one lecture while naming
+    /// another.
+    @State private var moving: CaptureSummary?
+    /// Set by the move sheet's "New folder…" row, acted on once that sheet has actually gone. See
+    /// the `onDismiss` on its presentation.
+    @State private var wantsNewFolder = false
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -89,9 +97,39 @@ struct LibraryView: View {
             RecordingView(
                 recorder: recorder,
                 onStop: { finishRecording() },
+                // Puts the screen away and leaves the microphone open. Safe only because
+                // `floatingControls` replaces the record button with a way back in while
+                // `recorder.isCapturing` — see there.
+                onMinimise: { isRecording = false },
+                folderName: folderName(recordingFolderId),
+                folderTint: FolderTint.forFolder(id: recordingFolderId),
                 isNaming: $isNamingRecording,
                 proposedName: $proposedName,
                 onName: { name in applyName(name) }
+            )
+        }
+        // `onDismiss` rather than opening the folder manager from inside the sheet's own callback.
+        //
+        // Dismissing one sheet and presenting another in the same turn is the case SwiftUI
+        // reliably drops on the floor: the first is still animating out when the second is asked
+        // for, and the second simply never appears — so "New folder…" would look like a dead
+        // button, intermittently. `onDismiss` fires once the first sheet is actually gone, which
+        // makes the second an ordinary presentation rather than a race. A flag and a real callback
+        // rather than a timed hop, because a `Task.sleep` long enough to be safe is also long
+        // enough to feel broken, and one short enough to feel right is not safe.
+        .sheet(item: $moving, onDismiss: {
+            guard wantsNewFolder else { return }
+            wantsNewFolder = false
+            isManagingFolders = true
+        }) { capture in
+            MoveToFolderSheet(
+                captureTitle: capture.title,
+                currentFolderId: capture.folderId,
+                folders: folders,
+                onPick: { filing in
+                    Task { await file(capture, as: filing) }
+                },
+                onNewFolder: { wantsNewFolder = true }
             )
         }
         .sheet(isPresented: $isManagingFolders) {
@@ -321,10 +359,24 @@ struct LibraryView: View {
 
     /// Which slice of the library is on screen.
     ///
-    /// The toolbar's folder picker, turned into the thing the user actually looks at. It is the
-    /// same `FolderFilter` and the same three kinds of choice — All, Unfiled, one folder — but a
-    /// chip carries the folder's tint as a dot, which is what ties the filter to the colour of the
+    /// The toolbar's folder picker, turned into the thing the user actually looks at. A chip
+    /// carries the folder's tint as a dot, which is what ties the filter to the colour of the
     /// cards it produces. A menu could never do that.
+    ///
+    /// ### There is no Unfiled chip, on request
+    ///
+    /// **Verified before removing it: nothing becomes unreachable.** "All" is `FolderFilter.all`,
+    /// which leaves the `folderId` query parameter off entirely; the server documents the absent
+    /// parameter as "every capture, filed or not" and implements it by applying no folder predicate
+    /// to the query at all (`backend/src/api/captures.ts`, `'folderId' in options`). So an unfiled
+    /// recording is in All, which is the view the app opens on. The chip was a shortcut to a subset
+    /// of a list the user can already see, and it cost a permanent slot in a row that has to hold
+    /// every folder they own.
+    ///
+    /// `FolderFilter.unfiled` itself is untouched, and deliberately: it is the only spelling of
+    /// "the ones I have not put away yet", it is tested, and removing a chip is not a reason to
+    /// remove a case from a model. The empty-state wording for it is likewise kept — unreachable
+    /// from this row today, correct the moment anything offers the filter again.
     ///
     /// Scrolls horizontally and bleeds past the gutter on the right, so a row of five folders
     /// shows a cut-off chip rather than a neat edge: the cut edge is the only thing that says
@@ -334,9 +386,6 @@ struct LibraryView: View {
             HStack(spacing: 9) {
                 FolderChip(title: "All", tint: nil, isActive: filter == .all) {
                     filter = .all
-                }
-                FolderChip(title: "Unfiled", tint: nil, isActive: filter == .unfiled) {
-                    filter = .unfiled
                 }
                 ForEach(folders) { folder in
                     FolderChip(
@@ -451,12 +500,8 @@ struct LibraryView: View {
             folderName: filter.folderId == nil ? folderName(capture.folderId) : nil,
             queueNote: queueNote,
             onRename: { beginRename(capture) },
-            onDelete: { deleting = capture },
-            filingMenu: {
-                filingMenu(for: capture.folderId) { folderId in
-                    Task { await file(capture, into: folderId) }
-                }
-            }
+            onMove: { moving = capture },
+            onDelete: { deleting = capture }
         )
     }
 
@@ -483,47 +528,6 @@ struct LibraryView: View {
         return folders.first { $0.id == id }?.name
     }
 
-    /// The "move this into a folder" submenu, shared by the row's context menu and — through the
-    /// same shape — the detail screen's.
-    ///
-    /// Takes the current folder and a callback rather than a capture, so the detail screen can
-    /// reuse the identical wording without either screen knowing about the other's model.
-    @ViewBuilder
-    private func filingMenu(
-        for currentFolderId: String?, file: @escaping (String?) -> Void
-    ) -> some View {
-        Menu {
-            if folders.isEmpty {
-                Text("No folders yet")
-            }
-            ForEach(folders) { folder in
-                Button {
-                    file(folder.id)
-                } label: {
-                    if folder.id == currentFolderId {
-                        Label(folder.name, systemImage: "checkmark")
-                    } else {
-                        Text(folder.name)
-                    }
-                }
-            }
-            if currentFolderId != nil {
-                Divider()
-                Button {
-                    file(nil)
-                } label: {
-                    Label("Remove from folder", systemImage: "folder.badge.minus")
-                }
-            }
-            Divider()
-            Button { isManagingFolders = true } label: {
-                Label("New folder…", systemImage: "folder.badge.plus")
-            }
-        } label: {
-            Label("Move to folder", systemImage: "folder")
-        }
-    }
-
     /// The record button, and the transcription progress that has to appear somewhere.
     ///
     /// Outside the scroll and pinned to the screen. The old full-width bar sat in a
@@ -540,15 +544,32 @@ struct LibraryView: View {
                 transcribingPill(progress)
             }
 
-            RecordButton(
-                // The wording the old bar carried, kept as the accessibility label. A circle with
-                // a microphone in it cannot say "Record into Physics" out loud, but VoiceOver can,
-                // and for everyone else the chip row already says which folder is on screen — the
-                // active chip is the one filled in accent.
-                title: recordButtonTitle,
-                isDisabled: transcribingProgress != nil
-            ) {
-                startRecording()
+            // **The other half of the recording screen's minimise button.**
+            //
+            // That chevron dismisses the full-screen cover and leaves the microphone open, which is
+            // only safe because of this: while a lecture is live there is no record button, there
+            // is a way back to it. Without this branch, minimising would strand a running recording
+            // behind a Record button that would open a second microphone over the top of the first
+            // — and the first is the one that would be lost.
+            //
+            // Keyed on `recorder.isCapturing` rather than on `isRecording`, because `isRecording`
+            // is now "is the screen up?" and the two part company the moment the chevron is
+            // tapped. See `RecordingSession.isLive`.
+            if recorder.isCapturing {
+                ReturnToRecordingButton(isPaused: recorder.isPaused) {
+                    isRecording = true
+                }
+            } else {
+                RecordButton(
+                    // The wording the old bar carried, kept as the accessibility label. A circle
+                    // with a microphone in it cannot say "Record into Physics" out loud, but
+                    // VoiceOver can, and for everyone else the chip row already says which folder
+                    // is on screen — the active chip is the one filled in accent.
+                    title: recordButtonTitle,
+                    isDisabled: transcribingProgress != nil
+                ) {
+                    startRecording()
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -578,6 +599,25 @@ struct LibraryView: View {
     private var recordButtonTitle: String {
         guard let name = folderName(filter.folderId) else { return "Record a lecture" }
         return "Record into \(name)"
+    }
+
+    /// Which folder the recording in flight is going into, for the chip on the recording screen.
+    ///
+    /// Read off the live `CapturePlan` rather than off `filter`, and the difference is the whole
+    /// reason `CapturePlan` exists. The filter can be changed while a recording is minimised, and a
+    /// quick action can start a recording into a folder the library is not showing — in both cases
+    /// `filter.folderId` is a different folder from the one the audio is actually going to, and the
+    /// chip would be confidently wrong.
+    ///
+    /// Reads the three-case `Filing` rather than an optional, so `.unchanged` ("started from the
+    /// library at large") and `.unfiled` stay distinguishable. Neither names a folder, so both
+    /// answer nil — but they answer nil for stated reasons rather than by an `Optional` having
+    /// flattened them together somewhere upstream.
+    private var recordingFolderId: String? {
+        switch plan?.filing {
+        case .folder(let id): return id
+        case .unfiled, .unchanged, nil: return nil
+        }
     }
 
     // MARK: - Actions
@@ -755,10 +795,22 @@ struct LibraryView: View {
         }
     }
 
-    private func file(_ capture: CaptureSummary, into folderId: String?) async {
+    /// File a recording where the sheet said.
+    ///
+    /// Takes `CaptureUpdate.Filing` and not a `String?`, which is the whole point of the sheet
+    /// handing one back: `.unchanged` stays expressible all the way here, and
+    /// `CaptureUpdate.file(_:)` refuses it rather than encoding `{}`. A `String?` would have
+    /// collapsed "no choice" into `nil`, and `nil` means unfile.
+    ///
+    /// One change to the rows, as everything on this screen must be. `.fileCapture` does not
+    /// rewrite the rows locally — whether a move adds, removes or keeps a row depends on which
+    /// slice is on screen, which is exactly the sort of thing not to work out locally — so
+    /// `settle(after:)` publishes and the single subscriber turns that into one `show(_:)`. See
+    /// `LibraryContents`.
+    private func file(_ capture: CaptureSummary, as filing: CaptureUpdate.Filing) async {
         guard let client = makeClient() else { return }
         do {
-            try await client.updateCapture(id: capture.id, .file(into: folderId))
+            try await client.updateCapture(id: capture.id, CaptureUpdate.file(filing))
             await settle(after: .fileCapture)
         } catch {
             self.error = error.localizedDescription
@@ -835,7 +887,11 @@ struct LibraryView: View {
         // A lecture that is already running is not interruptible by a menu. Discarding rather
         // than queueing, because "record into Physics" was a thing the user wanted some seconds
         // ago, and starting it whenever the current recording happens to end is not that.
-        guard !isRecording, transcribingProgress == nil else {
+        //
+        // `recorder.isCapturing` and not `isRecording`: since the recording screen can be
+        // minimised, `isRecording` means "the screen is up", and a quick action tapped over a
+        // minimised lecture would have passed this guard and opened a second microphone.
+        guard !recorder.isCapturing, transcribingProgress == nil else {
             shortcuts.discard()
             return
         }

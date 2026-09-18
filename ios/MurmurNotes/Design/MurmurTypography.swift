@@ -49,9 +49,31 @@ enum MurmurFontFace: String {
     /// Scaling is the caller's job — see `MurmurTextStyle`, which does it against the environment's
     /// `dynamicTypeSize` rather than against the process trait collection, because inside a
     /// SwiftUI body those two are not reliably the same thing.
-    func uiFont(fixedSize size: CGFloat) -> UIFont {
-        UIFont(name: rawValue, size: size)
+    ///
+    /// `monospacedDigits` asks the font for tabular figures, and it is not a nicety. Measured on
+    /// the shipped files with CoreText, Figtree-Black's digits at 76pt advance between 32.68 and
+    /// 49.78 points — a "1" is two thirds the width of a "0" — so a timer set in the default
+    /// figures reflows every time a digit changes and the whole string shifts sideways once a
+    /// second. With `kMonospacedNumbersSelector` every digit advances 48.64. Inter behaves the same
+    /// way (31.54–49.88 becoming a uniform 49.24), which is why this is on the face rather than on
+    /// one style.
+    ///
+    /// Asked for through a `UIFontDescriptor` feature rather than SwiftUI's
+    /// `Font.monospacedDigit()`, which is defined against the system font and does nothing to a
+    /// `Font` built from a custom `UIFont`. A face without the feature is unharmed — the descriptor
+    /// resolves to the same font — so there is no fallback to write.
+    func uiFont(fixedSize size: CGFloat, monospacedDigits: Bool = false) -> UIFont {
+        let base = UIFont(name: rawValue, size: size)
             ?? .systemFont(ofSize: size, weight: UIFont.Weight(systemFallback))
+        guard monospacedDigits else { return base }
+
+        let descriptor = base.fontDescriptor.addingAttributes([
+            .featureSettings: [[
+                UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+            ]],
+        ])
+        return UIFont(descriptor: descriptor, size: size)
     }
 }
 
@@ -86,6 +108,9 @@ struct MurmurTextStyle: Equatable {
     let tracking: CGFloat
     /// Which of the system's text styles this scales alongside.
     let metrics: UIFont.TextStyle
+    /// Whether the figures are tabular. Only ever true for something whose digits change while the
+    /// user is looking at it — see `uiFont(fixedSize:monospacedDigits:)` for the measurements.
+    var monospacedDigits: Bool = false
     /// The largest this is allowed to become, however far Dynamic Type is pushed.
     ///
     /// **Not a refusal to scale.** Every style below grows, and the ratio is the system's own; the
@@ -216,6 +241,62 @@ extension MurmurTextStyle {
         face: .textMedium, size: 12, lineHeight: 16, tracking: 0,
         metrics: .caption2, maxSize: 28
     )
+
+    // MARK: - The recording screen
+
+    /// The running timer. The largest thing in the app, and the only tabular one.
+    ///
+    /// 76/76 rather than the display style's negative leading: this is one line, always, so there
+    /// is no second line for a tight leading to pull up against — and the line height is what
+    /// reserves the vertical room, so making it shorter than the type would clip the descender on
+    /// nothing and crop the digits at large sizes.
+    ///
+    /// Tracked to -0.03, tighter than the 64pt title's -0.045 looks on letters, because a
+    /// monospaced digit already carries its own side bearings: the same tracking that pulls
+    /// "Lectures" into a block pulls "00:00:00" into a smear.
+    ///
+    /// `maxSize: 104` and not the display style's 96. This is the one number on the screen that a
+    /// person across a lecture theatre might want to read, so it earns more growth than a title —
+    /// but "00:00:00" is eight tabular figures wide, which at 104pt is about 400 points of text
+    /// before tracking. That is wider than any iPhone, so the view pairs this cap with
+    /// `minimumScaleFactor`; see `RecordingView.timer`.
+    static let timer = MurmurTextStyle(
+        face: .displayBlack, size: 76, lineHeight: 76, tracking: -0.03,
+        metrics: .largeTitle, monospacedDigits: true, maxSize: 104
+    )
+
+    /// The line under the timer — when this started, and how much room is left.
+    ///
+    /// Tabular, for the same reason as the timer and a smaller one: it carries a clock time and a
+    /// duration, both of which tick.
+    static let timerFooter = MurmurTextStyle(
+        face: .textMedium, size: 14, lineHeight: 18, tracking: 0.01,
+        metrics: .subheadline, monospacedDigits: true, maxSize: 30
+    )
+
+    /// The label under each of the three recording controls.
+    static let controlLabel = MurmurTextStyle(
+        face: .textSemiBold, size: 12, lineHeight: 15, tracking: 0.03,
+        metrics: .caption2, maxSize: 26
+    )
+
+    /// A bottom sheet's heading — "Move to folder".
+    static let sheetTitle = MurmurTextStyle(
+        face: .displayExtraBold, size: 22, lineHeight: 27, tracking: -0.02,
+        metrics: .title3, maxSize: 44
+    )
+
+    /// A row in a bottom sheet: a folder's name, "Remove from folder".
+    static let row = MurmurTextStyle(
+        face: .textMedium, size: 16, lineHeight: 20, tracking: 0,
+        metrics: .body, maxSize: 34
+    )
+
+    /// The same row when it is the one already chosen.
+    static let rowSelected = MurmurTextStyle(
+        face: .textSemiBold, size: 16, lineHeight: 20, tracking: 0,
+        metrics: .body, maxSize: 34
+    )
 }
 
 // MARK: - Applying one
@@ -238,7 +319,9 @@ private struct MurmurTextModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let size = style.scaledSize(for: typeSize)
-        let font = style.face.uiFont(fixedSize: size)
+        let font = style.face.uiFont(
+            fixedSize: size, monospacedDigits: style.monospacedDigits
+        )
 
         return content
             .font(Font(font))

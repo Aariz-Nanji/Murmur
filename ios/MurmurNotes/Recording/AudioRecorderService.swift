@@ -41,9 +41,37 @@ public final class AudioRecorderService {
     public private(set) var elapsed: TimeInterval = 0
     public private(set) var diskWarning: DiskSpaceGuard.Warning = .none
 
+    /// The last few seconds of input level, for the waveform on the recording screen.
+    ///
+    /// Fed from the same tick as `level` rather than from a second timer. Two clocks sampling one
+    /// meter is two things to stop on pause, and the one that gets forgotten is the one that keeps
+    /// a 10 Hz timer alive for ninety minutes of paused lecture.
+    public private(set) var waveform = WaveformTrace()
+
+    /// How long this phone could still record, in seconds, as of the last tick.
+    ///
+    /// Shown under the timer, so the user finds out about a full disk while there is still
+    /// something they can do about it rather than at minute seventy. Read from the same guard that
+    /// produces `diskWarning`, one tick at a time, because `maximumRecordableSeconds` hits the
+    /// filesystem and doing it per redraw would be ten stats a second.
+    public private(set) var recordableSeconds: Int = 0
+
+    /// Whether a lecture is in progress — recording, paused, or interrupted.
+    ///
+    /// The question the library asks before starting a new one. `session?.state == .recording`
+    /// would be the wrong check in exactly the case this build introduces: the recording screen can
+    /// now be minimised while paused, and a Record button that came back to life then would open a
+    /// second microphone over the top of the first. See `RecordingSession.isLive`.
+    public var isCapturing: Bool { session?.isLive ?? false }
+
+    /// Whether the user paused this. Distinct from an interruption, which the app resumes itself.
+    public var isPaused: Bool { session?.state == .paused }
+
     private var recorder: AVAudioRecorder?
     private var fileURL: URL?
     private var ticker: Timer?
+    /// Counts ticks between filesystem reads — see `tick()`.
+    private var ticksSinceDiskRead = 0
     private let guardian: DiskSpaceGuard
 
     /// Tokens for the block-based observers, so they can actually be removed.
@@ -127,6 +155,10 @@ public final class AudioRecorderService {
 
         newSession.start(at: ProcessInfo.processInfo.systemUptime)
         session = newSession
+        level = 0
+        elapsed = 0
+        waveform.reset()
+        recordableSeconds = guardian.maximumRecordableSeconds
         observeInterruptions()
         startTicking()
     }
@@ -137,11 +169,76 @@ public final class AudioRecorderService {
         session?.finish(at: ProcessInfo.processInfo.systemUptime)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         stopObserving()
+        level = 0
+        waveform.reset()
         return fileURL
     }
 
     public func addBookmark(label: String? = nil) {
         session?.addBookmark(at: ProcessInfo.processInfo.systemUptime, label: label)
+    }
+
+    // MARK: - A pause the user asked for
+
+    /// Stop capturing, at the user's request, without ending the recording.
+    ///
+    /// Three things happen and each one is load-bearing:
+    ///
+    /// - `AVAudioRecorder.pause()` rather than `stop()`. `stop()` finalises the `.m4a` and closes
+    ///   it; a later `record()` on the same URL starts a *new* file and the first half of the
+    ///   lecture is overwritten. `pause()` leaves the file open and `record()` appends to it, which
+    ///   is what "resume must append to the same recording" means at the AVFoundation level.
+    /// - The session banks its time and records a segment boundary — the same mechanism a phone
+    ///   call goes through. See `RecordingSession.pause(at:)`.
+    /// - The 10 Hz ticker is invalidated. Nothing it computes can change while paused: `elapsed`
+    ///   is frozen by the banking, the meter reads a paused recorder, and a timer that fires six
+    ///   thousand times an hour to write the same three values is exactly the cost this screen
+    ///   cannot afford.
+    ///
+    /// `elapsed` is written once here rather than left where the last tick put it, so the number
+    /// the user is looking at when they press Pause is the number it freezes on — up to 100 ms out
+    /// otherwise, which is visible because the digits stop.
+    public func pause() {
+        guard session?.state == .recording else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+
+        recorder?.pause()
+        session?.pause(at: now)
+        ticker?.invalidate(); ticker = nil
+
+        if let session { elapsed = session.elapsed(at: now) }
+        level = 0
+    }
+
+    /// Carry on with the same recording.
+    ///
+    /// Appends: same file, same `clientId`, same bookmarks, same banked seconds. The only new thing
+    /// on the far side of it is a segment boundary saying where the gap was.
+    ///
+    /// If the audio session cannot be taken back — something else owns the microphone, which in
+    /// practice means a call — the recording is handed to the interruption machinery rather than
+    /// left stuck under a Resume button that does nothing. `resumeIfInterrupted` retries on
+    /// `.ended` and on every foregrounding, so the lecture comes back by itself. See
+    /// `RecordingSession.interruptWhilePaused()`.
+    @discardableResult
+    public func resumeFromPause() -> Bool {
+        guard session?.state == .paused else { return false }
+
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            session?.interruptWhilePaused()
+            return false
+        }
+
+        guard recorder?.record() == true else {
+            session?.interruptWhilePaused()
+            return false
+        }
+
+        session?.resumeFromPause(at: ProcessInfo.processInfo.systemUptime)
+        startTicking()
+        return true
     }
 
     // MARK: - Interruptions
@@ -162,6 +259,44 @@ public final class AudioRecorderService {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.resumeIfInterrupted() }
+        })
+
+        // **A user pause does not survive the app leaving the foreground, on purpose.**
+        //
+        // This is the same hazard the comment above describes, pointed at a pause the *user* asked
+        // for, and it is worse rather than better. `UIBackgroundModes: audio` keeps the app alive
+        // only while it is actively recording; a paused `AVAudioRecorder` does not qualify. A phone
+        // call is at least bounded and ends with a `.ended` notification that the app may still
+        // get. A user pause is unbounded — somebody presses Pause, locks the phone and puts it in a
+        // pocket for the rest of the lecture — and iOS will suspend the app and, under memory
+        // pressure, terminate it outright. There is no notification for that.
+        //
+        // What terminating costs here is not "the pause is forgotten". `AVAudioRecorder` writes an
+        // `.m4a`, and an `.m4a` is only playable once `stop()` has written its index — a file whose
+        // recorder was killed mid-recording has no `moov` atom, so `AVAudioFile` cannot open it and
+        // the lecture cannot be transcribed. That is the whole lecture, not the paused part of it,
+        // and §4 says a lecture happens once.
+        //
+        // So: **leaving the foreground while paused resumes the recording.** Capture restarts, the
+        // audio background mode applies again, and the app stays alive through lock and through the
+        // home screen exactly as it does during ordinary recording. The cost is some audio the user
+        // meant to skip; the alternative is an unreadable file. It is also not silent — the pause
+        // recorded a segment boundary on the way in, the timer is visibly running again on the way
+        // back, and the recording screen says this will happen *before* it does, next to the Pause
+        // button, rather than apologising afterwards.
+        //
+        // `didEnterBackground` and not `willResignActive`. `willResignActive` also fires for a
+        // pulled-down notification centre, a control centre swipe and an incoming call banner —
+        // none of which suspends anything — and resuming on those would mean the Pause button
+        // stopped working whenever a notification arrived. `didEnterBackground` is delivered for
+        // the two cases that actually lead to suspension, screen lock and backgrounding, and it is
+        // delivered *before* the app is suspended, with execution time left to act on it.
+        observerTokens.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resumeIfPausedOnLeavingForeground() }
         })
 
         observerTokens.append(NotificationCenter.default.addObserver(
@@ -207,6 +342,21 @@ public final class AudioRecorderService {
         }
     }
 
+    /// The app is going into the background with the recording paused — get capturing again.
+    ///
+    /// See the note in `observeInterruptions()` for why this is not optional. In short: a paused
+    /// recorder does not hold the audio background mode, a suspended app can be terminated without
+    /// warning, and an `.m4a` whose recorder was terminated has no index and cannot be read back at
+    /// all. Resuming trades audio the user wanted to skip for a lecture that survives.
+    ///
+    /// A failure here is not a dead end. `resumeFromPause` hands the session to the interruption
+    /// machinery when the microphone is genuinely unavailable, and that path retries on `.ended`
+    /// and on every foregrounding.
+    private func resumeIfPausedOnLeavingForeground() {
+        guard session?.state == .paused else { return }
+        resumeFromPause()
+    }
+
     /// Try to get back to recording after an interruption. Safe to call repeatedly.
     ///
     /// Returns silently if there is nothing to resume, so both callers — the `.ended`
@@ -244,7 +394,27 @@ public final class AudioRecorderService {
         let db = recorder.averagePower(forChannel: 0)
         level = max(0, min(1, (db + 50) / 50))
 
+        // The waveform's own reading, shaped rather than the meter's straight value. `level` is
+        // linear in decibels, and speech spends most of its time in the top third of that band —
+        // drawn directly, every bar is tall and the waveform is a solid block. The square root
+        // lifts the quiet end away from the floor so the gaps between words are visible, which is
+        // the thing the user is actually looking at it for.
+        waveform.append(level.squareRoot())
+
         elapsed = session.elapsed(at: ProcessInfo.processInfo.systemUptime)
+
+        // Free space once a second, not ten times a second.
+        //
+        // `maximumRecordableSeconds` stats the filesystem, and `warning(afterSeconds:)` calls it
+        // again — so the old tick did two volume reads every 100 ms for the length of a lecture,
+        // and the screen now wants a third figure from the same place. Throttling to every tenth
+        // tick makes this cheaper than it was before rather than three times dearer, and costs
+        // nothing a person can see: free space moves in megabytes over minutes, and the sentence
+        // it produces is "about 3 h 20 min of space".
+        ticksSinceDiskRead += 1
+        guard ticksSinceDiskRead >= 10 else { return }
+        ticksSinceDiskRead = 0
+        recordableSeconds = guardian.maximumRecordableSeconds
         diskWarning = guardian.warning(afterSeconds: Int(elapsed))
     }
 }
