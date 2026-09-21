@@ -29,15 +29,17 @@ import UIKit
 /// ~22 MB. `DiskSpaceGuard.lpcmBytesPerSecond` moved with it, in the same change, because a guard
 /// that promises eighty minutes to a phone with ten left is worse than no guard.
 ///
-/// The second thing it buys is that the file can be *read while it is being written*, which is
-/// what `LiveTranscriptionService` does. Nothing about capture changes for that: the live pass is
-/// a separate reader of a file this class never stops writing.
+/// LPCM-in-CAF is kept for the crash durability above and for nothing else now. It also made the
+/// file readable *while being written*, which is what the live preview needed; that preview has
+/// been removed and this format has not, because the two reasons were always independent and the
+/// surviving one is the one that stops a crash costing ninety minutes.
 ///
 /// Note what did **not** change. Capture is still `AVAudioRecorder`, not `AVAudioEngine` with a
 /// tap. `AVAudioRecorder` does its work in `mediaserverd` — a separate real-time process — so no
 /// amount of on-device inference in this app can starve it, and route changes are handled for us.
-/// A tap would put capture on a render thread inside this process, next to a 461 MB speech model.
-/// That trade is not worth making on the one path that must never drop a sample.
+/// A tap would put capture on a render thread inside this process. That trade is not worth making
+/// on the one path that must never drop a sample — and it is worth *less* now than it was, since
+/// no speech model runs in this process during a recording at all any more.
 ///
 /// Every decision about *what the interruption means* lives in `RecordingSession`, which is pure
 /// and tested. This class is the plumbing that feeds it.
@@ -66,17 +68,6 @@ public final class AudioRecorderService {
     public private(set) var level: Float = 0
     public private(set) var elapsed: TimeInterval = 0
     public private(set) var diskWarning: DiskSpaceGuard.Warning = .none
-
-    /// The transcript-so-far, for the lower half of the recording screen.
-    ///
-    /// Owned here rather than by the recording screen, and that is the difference between a
-    /// preview and a preview that works: the screen can be minimised mid-lecture, and a pass owned
-    /// by a view would stop when the user went back to the library and restart from sample zero
-    /// when they came back. This object's lifetime is the recording's.
-    ///
-    /// Reading it is free and ignoring it is free. Nothing in this class waits on it, branches on
-    /// it, or fails because of it — see `LiveTranscriptionService`.
-    public let live = LiveTranscriptionService()
 
     /// The last few seconds of input level, for the waveform on the recording screen.
     ///
@@ -259,12 +250,6 @@ public final class AudioRecorderService {
         recordableSeconds = guardian.maximumRecordableSeconds
         observeInterruptions()
         startTicking()
-
-        // **Last, and after the recording is definitely running.** Everything above this line can
-        // throw, and a preview started before the microphone was open would be tailing a file that
-        // may never exist. Nothing below depends on it: `start` has already returned successfully
-        // as far as the recording is concerned, and this call cannot throw.
-        live.start(recordingAt: url, clientId: newSession.clientId)
     }
 
     public func stop() -> URL? {
@@ -273,10 +258,6 @@ public final class AudioRecorderService {
         session?.finish(at: ProcessInfo.processInfo.systemUptime)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         stopObserving()
-        // Does not wait. The preview is cancelled and this returns; a chunk already inside the
-        // model finishes on its own and its result goes nowhere. Awaiting it would make Stop as
-        // slow as the slowest inference, on the one button that must feel immediate.
-        live.stop()
         level = 0
         envelope.reset()
         waveform.reset()
@@ -286,8 +267,8 @@ public final class AudioRecorderService {
     /// Abandon the recording in progress. Returns the `clientId` whose audio must now be deleted.
     ///
     /// **The counterpart to `stop()`, and everything that differs is deliberate.** Line for line it
-    /// releases exactly what `stop()` releases — the ticker, the recorder, the audio session, the
-    /// observers and the live pass — because a discard that left any of those held would block the
+    /// releases exactly what `stop()` releases — the ticker, the recorder, the audio session and
+    /// the observers — because a discard that left any of those held would block the
     /// *next* recording, and "I threw one away and now it will not record" is a worse bug than the
     /// one this button exists to solve. Three things differ:
     ///
@@ -296,8 +277,6 @@ public final class AudioRecorderService {
     /// - `fileURL` is cleared, so `stop()` called afterwards — a queued tap, a second call site
     ///   written later — returns nil and `LibraryView.finishRecording` falls out at its `guard`
     ///   rather than handing a deleted path to the transcriber.
-    /// - The live pass is *discarded* rather than stopped, so its text goes with the audio.
-    ///
     /// **Returns the id instead of deleting the file here.** This class writes audio; what happens
     /// to a recording afterwards is `CaptureCoordinator`'s, which is where the only other delete
     /// path already lives and where the `.caf`/`.m4a` migration is handled once. Splitting it would
@@ -320,7 +299,6 @@ public final class AudioRecorderService {
         self.session?.discard(at: ProcessInfo.processInfo.systemUptime)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         stopObserving()
-        live.discard()
 
         fileURL = nil
         level = 0

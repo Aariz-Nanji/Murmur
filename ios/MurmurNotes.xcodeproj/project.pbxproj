@@ -27,8 +27,7 @@
 		A1000002 /* MurmurNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* MurmurNotesApp.swift */; };
 		A1000006 /* MurmurKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000005 /* MurmurKit */; };
 		A1000008 /* AudioRecorderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000007 /* AudioRecorderService.swift */; };
-		A1001021 /* GrowingAudioFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001020 /* GrowingAudioFile.swift */; };
-		A1001023 /* LiveTranscriptionService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001022 /* LiveTranscriptionService.swift */; };
+		A1001061 /* SpeechEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001060 /* SpeechEngine.swift */; };
 		A1000012 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000011 /* KeychainStore.swift */; };
 		A1000014 /* DeviceEnrolment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000013 /* DeviceEnrolment.swift */; };
 		A1000016 /* CaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000015 /* CaptureCoordinator.swift */; };
@@ -62,8 +61,7 @@
 		A1000900 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A1000007 /* AudioRecorderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderService.swift; sourceTree = "<group>"; };
-		A1001020 /* GrowingAudioFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrowingAudioFile.swift; sourceTree = "<group>"; };
-		A1001022 /* LiveTranscriptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTranscriptionService.swift; sourceTree = "<group>"; };
+		A1001060 /* SpeechEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechEngine.swift; sourceTree = "<group>"; };
 		A1000010 /* MurmurNotes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MurmurNotes.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1000011 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		A1000013 /* DeviceEnrolment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceEnrolment.swift; sourceTree = "<group>"; };
@@ -159,8 +157,7 @@
 			isa = PBXGroup;
 			children = (
 				A1000007 /* AudioRecorderService.swift */,
-				A1001020 /* GrowingAudioFile.swift */,
-				A1001022 /* LiveTranscriptionService.swift */,
+				A1001060 /* SpeechEngine.swift */,
 			);
 			path = Recording;
 			sourceTree = "<group>";
@@ -284,8 +281,7 @@
 			files = (
 				A1000002 /* MurmurNotesApp.swift in Sources */,
 				A1000008 /* AudioRecorderService.swift in Sources */,
-				A1001021 /* GrowingAudioFile.swift in Sources */,
-				A1001023 /* LiveTranscriptionService.swift in Sources */,
+				A1001061 /* SpeechEngine.swift in Sources */,
 				A1000012 /* KeychainStore.swift in Sources */,
 				A1000014 /* DeviceEnrolment.swift in Sources */,
 				A1000016 /* CaptureCoordinator.swift in Sources */,

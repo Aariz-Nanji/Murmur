@@ -302,28 +302,16 @@ final class ChunkedTranscriberTests: XCTestCase {
         }
     }
 
-    func testTextForChunkReturnsNilRatherThanThrowing() async throws {
-        // The live pass's entry point. It must never throw: a preview that gives up on the whole
-        // lecture because one chunk failed is worse than a preview with a gap in it.
-        let engine = FailingTranscriber(failOnCall: nil)
-        try await engine.prepare()
-        let chunked = ChunkedTranscriber(transcriber: engine, chunkSeconds: 30)
-        let text = await chunked.text(forChunk: [Float](repeating: 0, count: rate * 30))
-        XCTAssertNil(text)
-    }
-
-    func testTextForChunkReturnsTrimmedTextAndNilForSilence() async throws {
+    /// `text(forChunk:)` — the live pass's single-chunk entry point — has gone with the live pass.
+    /// Its two tests went with it, except for this one property, which was never really about that
+    /// method: **segment text is trimmed**. It still is, on the only path left, and a segment
+    /// carrying the engine's leading whitespace would show up in the notes and in every timeline.
+    func testSegmentTextIsTrimmed() async throws {
         let speaking = StubTranscriber(fixedText: "  said something  ", simulatedLatency: 0)
         try await speaking.prepare()
-        let said = await ChunkedTranscriber(transcriber: speaking)
-            .text(forChunk: [Float](repeating: 0, count: rate * 30))
-        XCTAssertEqual(said, "said something")
-
-        let silent = StubTranscriber(fixedText: "   ", simulatedLatency: 0)
-        try await silent.prepare()
-        let nothing = await ChunkedTranscriber(transcriber: silent)
-            .text(forChunk: [Float](repeating: 0, count: rate * 30))
-        XCTAssertNil(nothing)
+        let payload = try await ChunkedTranscriber(transcriber: speaking, chunkSeconds: 30)
+            .transcribe([Float](repeating: 0, count: rate * 30), progress: nil)
+        XCTAssertEqual(payload.segments.map(\.text), ["said something"])
     }
 
     func testEmptyChunkTextIsDroppedFromSegments() async throws {

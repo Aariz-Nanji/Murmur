@@ -112,51 +112,21 @@ final class DiscardRecordingTests: XCTestCase {
     }
 
     // MARK: - Nothing publishable is left behind
-
-    /// The live pass's preview is the one place in the process where text about a deleted recording
-    /// could still be sitting after the audio has gone.
-    func testDiscardForgetsWhatTheLivePassHeard() async {
-        let id = UUID()
-        var heard = LiveTranscript()
-        heard.append("the eigenvalues are real", range: 0..<480_000)
-
-        // The control, and it is the half that makes the assertion below mean anything: the same
-        // fixture, without the discard, hands the text straight back. So the nil afterwards is
-        // `forget` doing its job rather than a log that never held anything in the first place.
-        let kept = LiveTranscriptLog()
-        await kept.record(heard, for: id)
-        let stillThere = await kept.take(id)
-        XCTAssertEqual(stillThere?.fullText, "the eigenvalues are real")
-
-        let discarded = LiveTranscriptLog()
-        await discarded.record(heard, for: id)
-        await discarded.forget(id)
-        let afterDiscard = await discarded.take(id)
-        XCTAssertNil(afterDiscard)
-    }
-
-    /// `forget` is not `removeAll`. A lecture being discarded while a previous one is between Stop
-    /// and the end of its authoritative pass is an ordinary sequence, and the previous one's
-    /// comparison must survive it.
-    func testForgettingOneRecordingLeavesTheOtherReadable() async {
-        let log = LiveTranscriptLog()
-        let discarded = UUID()
-        let keeper = UUID()
-
-        var a = LiveTranscript()
-        a.append("thrown away", range: 0..<480_000)
-        var b = LiveTranscript()
-        b.append("still being transcribed", range: 0..<480_000)
-        await log.record(a, for: discarded)
-        await log.record(b, for: keeper)
-
-        await log.forget(discarded)
-
-        let gone = await log.take(discarded)
-        let survivor = await log.take(keeper)
-        XCTAssertNil(gone)
-        XCTAssertEqual(survivor?.fullText, "still being transcribed")
-    }
+    //
+    // Two tests stood here and both have gone, with the feature they were about. They asserted
+    // that discarding a recording made `LiveTranscriptLog` forget what the live preview had heard
+    // — the one place in the process where text about a deleted recording could still be sitting.
+    //
+    // The live preview has been removed, and with it the only thing that ever held transcript text
+    // before `CaptureCoordinator.finish`. A discarded recording is never transcribed, because
+    // `RecordingSession.discard` makes `finish(at:)` refuse it, so there is now nothing anywhere
+    // in the process to forget. The guarantee those tests policed is stronger than it was and is
+    // held structurally rather than by a call, which is why nothing replaced them: there is no
+    // longer a function whose job it is to clear that state.
+    //
+    // What still covers the surrounding claim is above — a discard deletes every name the audio
+    // could have — and `RecordingSessionTests`, which is where "a discarded session can never be
+    // finished" lives.
 
     // MARK: - What the user reads before any of it happens
 

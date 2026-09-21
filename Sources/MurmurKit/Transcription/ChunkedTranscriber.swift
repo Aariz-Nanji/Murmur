@@ -155,31 +155,14 @@ public struct ChunkedTranscriber: Sendable {
         )
     }
 
-    /// Transcribe exactly one chunk, for a caller that already knows where the boundaries are.
-    ///
-    /// The live pass reads chunks off a file that is still being written, so it cannot hand over a
-    /// `[Float]` of the whole recording and let `transcribe` cut it up. It calls this instead, on
-    /// ranges produced by `LiveChunkCursor` — which cuts at the same stride `ChunkPlan` does, so
-    /// the audio going into the model is byte-identical either way.
-    ///
-    /// Returns nil rather than throwing, for the same reason the loop above catches: this is the
-    /// best-effort path, and a preview that gives up on the whole lecture because one chunk failed
-    /// is worse than a preview with a gap in it.
-    public func text(forChunk samples: [Float]) async -> String? {
-        do {
-            let result = try await transcriber.transcribe(samples)
-            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : text
-        } catch {
-            return nil
-        }
-    }
-
     /// The string the backend stores in `transcripts.engine`.
     private var engineIdentifier: String {
         switch transcriber.engine {
         case .parakeet: return "parakeet-tdt-v3"
         case .whisperKit: return "whisperkit"
+        // Names both, because the value's whole purpose is telling two transcripts apart after the
+        // fact, and "which engines produced this" is the question a marked transcript raises.
+        case .dual: return "parakeet-tdt-v3+whisperkit"
         case .stub: return "stub"
         }
     }

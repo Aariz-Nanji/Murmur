@@ -32,15 +32,14 @@ final class CaptureCoordinator {
         return built
     }
 
-    /// **Shared, not owned.** This used to be `ParakeetTranscriber()` — a private instance, which
-    /// was correct while this was the only thing in the app that transcribed. The live pass is a
-    /// second caller and the model is ~461 MB resident, so a second instance would be a second
-    /// copy of the weights and an app iOS would kill rather than background. See `SpeechEngine`.
+    /// **Shared, not owned.** A second instance of either model is a second copy of the weights
+    /// and an app iOS would kill rather than background. See `SpeechEngine`.
     ///
-    /// The sharing also pays: by the time Stop is pressed the live pass has usually already loaded
-    /// and warmed the model, so `prepare()` below returns immediately instead of costing the user
-    /// a cold load they watch a progress bar for.
-    private let transcriber = SpeechEngine.shared
+    /// Two engines rather than one as of this build. `DualEngineTranscriber` conforms to
+    /// `Transcriber`, so everything below — `prepare`, `ChunkedTranscriber`, the payload — is
+    /// unchanged; the only visible difference is that chunks where the two engines heard different
+    /// words now carry a marker the notes model is taught to resolve. See `TranscriptCombiner`.
+    private let transcriber = SpeechEngine.dual
 
     /// Takes the whole plan rather than a title.
     ///
@@ -59,24 +58,31 @@ final class CaptureCoordinator {
 
         let samples = try Self.decode(url)
         let chunked = ChunkedTranscriber(transcriber: transcriber)
-        let transcript = try await chunked.transcribe(samples, progress: progress)
 
-        // **The measurement that would justify deleting the wait the user just sat through.**
+        // **Hand back the second engine the moment the pass is over, including when it fails.**
         //
-        // The live pass transcribed most of this recording while it was being made, on the same
-        // chunk boundaries, with a fresh decoder state per chunk — so its text *should* be
-        // identical to what has just been produced above, and if it reliably is then the
-        // authoritative pass is doing work that was already done and Stop could return straight to
-        // the library. "Should" is an argument; this is the counter that turns it into evidence, a
-        // term of real lectures at a time.
+        // ~150 MB, and the entire argument for spending it is that it is spent with the app
+        // foregrounded and the user watching a progress bar. That stops being true the instant
+        // transcription ends, whichever way it ends. The live pass's mistake was a model that
+        // outlived the reason it was loaded; this is the line that stops that happening again
+        // with a different model.
         //
-        // Log-only, deliberately. Nothing branches on it, nothing is shown, and the payload below
-        // is the post-stop result whatever this says — promoting the live result is a decision to
-        // be made from the numbers, not one to be slipped in by the code that gathers them.
-        if let liveTranscript = await LiveTranscriptLog.shared.take(session.clientId) {
-            let audit = LiveTranscriptAudit.compare(live: liveTranscript, against: transcript.segments)
-            murmurLog(.info, Log.asr, "live", audit.summary)
+        // Written as `do`/`catch` and not `defer`, because `defer` bodies may not `await` and
+        // releasing an actor's model is necessarily an `await`. A plain `try await` followed by
+        // the release would leak the 150 MB down every error path — a decode that throws on
+        // chunk one, a cancelled pass — which is precisely the path where the app is already in
+        // trouble and can least afford it.
+        //
+        // Deliberately `shutdownSecondary()` and not `shutdown()`: Parakeet stays resident, as it
+        // always has, so the next recording does not pay a cold load.
+        let transcript: TranscriptPayload
+        do {
+            transcript = try await chunked.transcribe(samples, progress: progress)
+        } catch {
+            await SpeechEngine.dual.shutdownSecondary()
+            throw error
         }
+        await SpeechEngine.dual.shutdownSecondary()
 
         let payload = CapturePayload(
             clientId: session.clientId,
@@ -189,19 +195,16 @@ final class CaptureCoordinator {
     /// nothing the server will ever hear about. That is the guarantee the button promises, and it
     /// is kept by not writing the entry rather than by writing it and deleting it afterwards.
     ///
-    /// Two things do exist and both go:
+    /// Exactly one thing exists, and it goes: the audio, at whichever extension this install wrote
+    /// it with.
     ///
-    /// - The audio, at whichever extension this install wrote it with.
-    /// - The live pass's preview text, which is about a file that no longer exists. Small, and
-    ///   evicted after two more lectures anyway — but "the transcript of a recording I deleted" is
-    ///   exactly the thing that must not be sitting in memory afterwards.
-    ///
-    /// The live pass has already been stood down by `AudioRecorderService.discard()` before this
-    /// runs, but it does not have to have *finished*: a chunk can still be inside the model when
-    /// the file is unlinked. That is safe rather than merely unlikely — the pass is a pure reader
-    /// holding its own descriptor, and unlinking a file that is open leaves the reader with a valid
-    /// inode until it closes. Its result is then dropped by the cancellation check before `append`,
-    /// so a late chunk cannot publish text about a recording that no longer exists.
+    /// **It used to be two.** The live preview held text about the recording in
+    /// `LiveTranscriptLog`, and forgetting it here was half the discard guarantee — "the transcript
+    /// of a recording I deleted" being precisely the thing that must not survive the delete. The
+    /// live pass has been removed, so there is no longer anywhere in the process for text about an
+    /// un-transcribed recording to be: nothing reads the audio until `finish`, and `finish` is
+    /// never reached for a discarded session. The guarantee is now held by there being nothing to
+    /// clear rather than by clearing it, which is the stronger of the two.
     ///
     /// **No `SyncActivity.publish`, unlike `discardWaiting`.** Nothing the library lists has
     /// changed: a recording in progress has never been a row, so a reload would re-fetch the same
@@ -210,7 +213,6 @@ final class CaptureCoordinator {
     /// `recorder.isCapturing`, which is `@Observable` and updates itself.
     func discardInProgress(_ clientId: UUID) async {
         Self.discardAudio(for: [clientId])
-        await LiveTranscriptLog.shared.forget(clientId)
     }
 
     /// Delete the audio for captures that no longer need it.

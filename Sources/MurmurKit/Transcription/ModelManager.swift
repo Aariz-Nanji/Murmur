@@ -211,13 +211,26 @@ public final class ModelManager {
     }
 
     private func makeTranscriber() -> any Transcriber {
-        #if canImport(FluidAudio)
+        #if canImport(FluidAudio) && canImport(WhisperKit)
+        switch engine {
+        case .parakeet: return ParakeetTranscriber()
+        case .whisperKit: return WhisperKitTranscriber()
+        case .dual:
+            return DualEngineTranscriber(
+                primary: ParakeetTranscriber(),
+                secondary: WhisperKitTranscriber()
+            )
+        case .stub: return StubTranscriber()
+        }
+        #elseif canImport(FluidAudio)
+        // Parakeet only. The line this replaced said "WhisperKit is not available in this build;
+        // using Parakeet" unconditionally, which stopped being true when the dependency landed.
         switch engine {
         case .parakeet: return ParakeetTranscriber()
         case .stub: return StubTranscriber()
-        case .whisperKit:
-            // Not compiled into this build; fall back rather than crash.
-            murmurLog(.error, Log.model, "model", "WhisperKit is not available in this build; using Parakeet")
+        case .whisperKit, .dual:
+            murmurLog(.error, Log.model, "model",
+                      "\(engine.rawValue) needs WhisperKit, which this build has not linked; using Parakeet")
             return ParakeetTranscriber()
         }
         #else

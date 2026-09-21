@@ -19,16 +19,31 @@ let package = Package(
         // Pinned to a minor range: FluidAudio is pre-1.0 and its ASR API does move between
         // minors. See README → Decisions.
         .package(url: "https://github.com/FluidInference/FluidAudio.git", .upToNextMinor(from: "0.15.5")),
+        // The second opinion. Whisper, converted to CoreML by Argmax.
+        //
+        // **Why a second engine at all, rather than a better single one.** Parakeet is excellent
+        // at English prose and destroys mathematics: a real trigonometry lecture came back with π
+        // as "five", "by" and "high", and "radian" as "radium". No amount of post-processing fixes
+        // that, because the information is already gone by the time the text exists. Two engines
+        // with *different* training data and a different architecture fail differently, and where
+        // they disagree is very nearly where the transcript is wrong. That disagreement is the
+        // product here — see `TranscriptCombiner`.
+        //
+        // Pinned to a minor range for the same reason FluidAudio is: pre-1.0, and the transcribe
+        // API does move. 0.9.x is what was verified against this build.
+        .package(url: "https://github.com/argmaxinc/WhisperKit.git", .upToNextMinor(from: "0.9.0")),
     ],
     targets: [
         // Platform-neutral: the speech engine, the audio maths, the paths and the logging.
         // Nothing here may import AppKit, SwiftUI, ApplicationServices, IOKit or CoreGraphics —
         // that restriction is the whole point of the target, since this is what the iPhone app
-        // compiles against. FluidAudio itself supports iOS 17+, so Parakeet comes along.
+        // compiles against. FluidAudio itself supports iOS 17+, so Parakeet comes along, and
+        // WhisperKit declares iOS 16+ / macOS 13+, so it fits under this package's floor too.
         .target(
             name: "MurmurKit",
             dependencies: [
                 .product(name: "FluidAudio", package: "FluidAudio"),
+                .product(name: "WhisperKit", package: "WhisperKit"),
             ]
         ),
         // macOS-only: everything that needs an event tap, a pasteboard, a menu bar or a window.
