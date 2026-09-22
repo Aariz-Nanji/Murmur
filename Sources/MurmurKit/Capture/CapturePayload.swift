@@ -48,6 +48,19 @@ public struct TranscriptPayload: Codable, Equatable, Sendable {
         self.engine = engine
         self.language = language
     }
+
+    /// What an outbox entry carries between Stop and the transcript actually existing.
+    ///
+    /// A placeholder, and it is only safe because nothing ever infers anything from it:
+    /// `QueuedCapture.needsTranscription` is what says an entry is not ready to send, and
+    /// `SyncQueue.drain` reads that flag and not this value. The empty string is deliberately
+    /// indistinguishable from a silent recording's real transcript, so that nobody is tempted to
+    /// use it as a signal.
+    ///
+    /// `engine` is empty rather than naming a model, because no model has run.
+    public static let notYetTranscribed = TranscriptPayload(
+        fullText: "", segments: [], engine: ""
+    )
 }
 
 /// The body of `POST /api/captures`.

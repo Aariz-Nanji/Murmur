@@ -56,6 +56,24 @@ public enum RecordingFile {
         knownExtensions.map { "\(clientId.uuidString.lowercased()).\($0)" }
     }
 
+    /// The naming rule read backwards: which capture, if any, this file belongs to.
+    ///
+    /// The inverse is needed because of orphan adoption — finding audio on disk that no queue
+    /// entry knows about — and it is here, beside `name(for:)`, so that the two can only be
+    /// changed together. Written separately it would be a second, quietly divergent opinion about
+    /// what a recording is called.
+    ///
+    /// Answers nil for anything that is not one of this app's recordings: the extension has to be
+    /// one this app has ever written, and the stem has to parse as a UUID. That is what keeps a
+    /// stray `.json`, a `.DS_Store` or a half-downloaded model out of the adoption path, where the
+    /// consequence of a false positive is a lecture-shaped row in the user's library with no
+    /// lecture behind it.
+    public static func clientId(forFileName name: String) -> UUID? {
+        let path = URL(fileURLWithPath: name)
+        guard knownExtensions.contains(path.pathExtension.lowercased()) else { return nil }
+        return UUID(uuidString: path.deletingPathExtension().lastPathComponent)
+    }
+
     public static func url(for clientId: UUID, in directory: URL) -> URL {
         directory.appendingPathComponent(name(for: clientId))
     }

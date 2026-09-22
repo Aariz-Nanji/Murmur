@@ -347,6 +347,17 @@ struct WaitingCard: View {
 
     @Environment(\.murmurTheme) private var theme
 
+    /// The glyph, which is the one thing about the status line that is not copy.
+    ///
+    /// Three rather than two now: an upward arrow for something on its way, a waveform with a
+    /// mark for a recording that has not been turned into text, and the retry glyph for an upload
+    /// that gave up. A recording awaiting a transcript with an upload arrow on it would be a
+    /// picture of the wrong step.
+    private var symbol: String {
+        if item.needsTranscription { return "waveform.badge.exclamationmark" }
+        return item.isParked ? "exclamationmark.arrow.triangle.2.circlepath" : "arrow.up.circle"
+    }
+
     var body: some View {
         let palette = theme.palette
 
@@ -368,21 +379,24 @@ struct WaitingCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 12)
 
+            // Both the words and whether they are urgent come from one function in MurmurKit, so
+            // a card cannot say "Waiting to upload" in a calm grey over a recording that has not
+            // been transcribed and is not going anywhere. There used to be two independent
+            // ternaries here on the same condition; there is now one value with both halves in
+            // it. See `WaitingSectionText.status`.
+            let status = WaitingSectionText.status(for: item)
+
             HStack(spacing: 6) {
-                Image(systemName: item.isParked
-                      ? "exclamationmark.arrow.triangle.2.circlepath"
-                      : "arrow.up.circle")
+                Image(systemName: symbol)
                     .font(.system(size: 12))
-                Text(item.isParked
-                     ? "Upload did not succeed — saved on this phone"
-                     : "Waiting to upload")
+                Text(status.label)
                     .murmurText(.microMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // `attention` for the one case that is asking for something, `inkMuted` otherwise.
+            // `attention` for the cases that are asking for something, `inkMuted` otherwise.
             // Both are palette roles rather than `.orange` and `.secondary`, which is what the
             // rows used to say and is exactly the kind of literal a theme cannot reach.
-            .foregroundStyle(item.isParked ? palette.attention : palette.inkMuted)
+            .foregroundStyle(status.needsAttention ? palette.attention : palette.inkMuted)
             .padding(.top, 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

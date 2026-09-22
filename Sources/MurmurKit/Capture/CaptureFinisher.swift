@@ -1,0 +1,382 @@
+import Foundation
+
+/// The three fallible steps between Stop and a transcript, as one injectable thing.
+///
+/// This protocol exists because of where the bug it guards against lived. The ordering it is
+/// driven by — durable record first, model second — was written inside the iOS app target, which
+/// **neither test runner compiles**: the app is not in `Package.swift`, so a `swift test` cannot
+/// reach a line of it. That is exactly where an ordering whose only symptom is a lost lecture
+/// should not live. Split out here, "a model download that times out must leave a recoverable
+/// item" is an ordinary unit test with a stub that throws from `prepare()`.
+///
+/// Three members rather than one `transcribe(fileAt:)` closure, because the three fail for
+/// genuinely different reasons and a test has to be able to pick one: `prepare` is a network
+/// download (the step that actually cost the user a lecture), `decode` is a file read, and
+/// `transcribe` is minutes of inference that a kill, a cancellation or a bad chunk can end.
+public protocol TranscriptionPipeline: Sendable {
+
+    /// Load the speech models, downloading them if this phone has not got them yet. The step that
+    /// times out on a bad connection.
+    func prepare() async throws
+
+    /// Read the recording off disk as 16 kHz mono Float32.
+    func decode(_ audio: URL) throws -> [Float]
+
+    /// Turn samples into text. Long-running; reports 0...1 as it goes.
+    func transcribe(
+        _ samples: [Float], progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> TranscriptPayload
+
+    /// Release whatever the pass borrowed, however the pass ended.
+    ///
+    /// Called on the success path and on every error path, so it must be idempotent: the app's
+    /// implementation shuts down the second engine, and shutting down a model that is already
+    /// down has to cost nothing.
+    func finishedPass() async
+}
+
+/// A transcription attempt that failed, and which step it failed at.
+///
+/// Thrown rather than the engine's own error, and shown to the user in preference to it, because
+/// the engine's wording is the reason five lectures were lost quietly: "The operation couldn’t be
+/// completed" over a model that was never downloaded tells the user nothing they can act on. The
+/// underlying error is kept so it still reaches the log.
+///
+/// **Every message ends by saying the recording is safe**, because after this change it always is
+/// — that is what the outbox entry written at Stop guarantees — and the one thing a user needs to
+/// know when transcription fails is that the lecture has not gone.
+public struct TranscriptionAttemptFailure: LocalizedError {
+
+    public let reason: TranscriptionFailureReason
+    public let underlying: any Error
+
+    public init(_ reason: TranscriptionFailureReason, _ underlying: any Error) {
+        self.reason = reason
+        self.underlying = underlying
+    }
+
+    public var errorDescription: String? {
+        switch reason {
+        case .speechModelUnavailable:
+            return "The speech model has not finished downloading to this phone, so this "
+                + "recording could not be transcribed. Open Settings to download it. The "
+                + "recording is saved here and will wait."
+        case .audioUnreadable:
+            return "This recording's audio could not be read: "
+                + "\(underlying.localizedDescription) It is still saved on this phone."
+        case .transcriptionFailed:
+            return "Transcribing did not finish: \(underlying.localizedDescription) The "
+                + "recording is saved on this phone and you can try again."
+        case .audioMissing:
+            return "The audio for this recording is no longer on this phone."
+        }
+    }
+}
+
+/// Everything that happens to a recording after Stop, in an order that cannot lose one.
+///
+/// ### The bug this type is the answer to
+///
+/// The sequence used to be: download the model, decode the file, transcribe it, *then* write the
+/// first durable record of the lecture. Every one of those steps can fail, and when one did the
+/// audio sat in `Documents/Recordings/` with no queue entry beside it — which meant it was not in
+/// the library (that lists what the server has), not in "Waiting to upload" (that reads the
+/// outbox), and not reachable by any screen in the app. A real user lost a real ninety-minute
+/// lecture to exactly this: `prepare()` timed out fetching the speech model, and the recording
+/// was simply gone.
+///
+/// So the order is inverted, and the inversion is the entire fix: **`finish` writes the outbox
+/// entry before it touches anything that can throw.** From that instant the recording is a row on
+/// screen. Whatever happens next — a timeout, a corrupt file, a cancelled pass, the app being
+/// killed outright — leaves a visible, named, retryable item rather than an orphan.
+///
+/// ### Why an actor
+///
+/// `inFlight` is the reason. Two things must never transcribe the same recording at once (two
+/// passes writing the same entry, and two copies of a 600 MB model), and "is this one already
+/// being worked on?" is also the question that keeps orphan adoption from adopting a recording
+/// this process is in the middle of. One set, one isolation domain, no locks.
+public actor CaptureFinisher {
+
+    private let queue: SyncQueue
+    private let pipeline: any TranscriptionPipeline
+    private let recordingsDirectory: URL
+
+    /// Recordings this process is transcribing right now.
+    ///
+    /// Held rather than derived, because there is nothing on disk that distinguishes "being
+    /// transcribed" from "waiting to be transcribed" — both are an entry with
+    /// `needsTranscription` and a file beside it. A second resume triggered while the first is
+    /// still running (the user taps the button twice, a foreground refresh lands mid-pass) would
+    /// otherwise run the whole pass again.
+    private var inFlight: Set<UUID> = []
+
+    public init(
+        queue: SyncQueue,
+        pipeline: any TranscriptionPipeline,
+        recordingsDirectory: URL
+    ) {
+        self.queue = queue
+        self.pipeline = pipeline
+        self.recordingsDirectory = recordingsDirectory
+    }
+
+    /// What this process is currently working on. Exposed so a caller assembling the "do not
+    /// adopt these" set does not have to guess.
+    public var transcribingNow: Set<UUID> { inFlight }
+
+    // MARK: - Stop
+
+    /// Record the lecture's existence, then transcribe it.
+    ///
+    /// Two statements, and the order of them is the feature. Read the second one as "everything
+    /// that can go wrong", because it is: the enqueue above it is a single atomic write to local
+    /// storage, and every network call, every file read and every minute of inference is below
+    /// it.
+    ///
+    /// `payload` arrives carrying `TranscriptPayload.notYetTranscribed`. It is not a lie the queue
+    /// can act on — `needsTranscription` is set on the entry and `drain()` refuses to send it —
+    /// and it is what lets the durable write happen at Stop without making `CapturePayload`'s
+    /// transcript optional, which would put "a capture with no transcript" into the type that is
+    /// the body of `POST /api/captures`.
+    ///
+    /// Throws whatever the pipeline threw, so the screen can still say what went wrong. The
+    /// difference from before is what the throw now leaves behind.
+    public func finish(
+        _ payload: CapturePayload,
+        filing: CaptureUpdate.Filing,
+        audio: URL,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        try await queue.enqueueAwaitingTranscription(payload, filing: filing)
+        try await transcribe(payload.clientId, audio: audio, progress: progress)
+    }
+
+    // MARK: - Picking up where it left off
+
+    /// Transcribe everything in the outbox that still owes a transcript.
+    ///
+    /// **This is a resume, not a restart, and the distinction is what the outbox entry buys.**
+    /// Everything decided about the recording already exists and is not recomputed: its
+    /// `clientId` (so the eventual sync updates rather than duplicates), the title the user typed
+    /// before the microphone opened, the folder it is to be filed into, its bookmarks, its
+    /// measured duration. Nothing here rebuilds any of that from a fresh `Date()` — it reads the
+    /// entry and fills in the one field that is missing. A recording whose transcript landed and
+    /// whose *upload* then failed has `needsTranscription == false`, so it is not in this list at
+    /// all: retrying it re-sends, it never re-transcribes.
+    ///
+    /// Keeps going after a failure and throws the first error at the end. One unreadable
+    /// recording must not strand every other lecture behind it — which is the same mistake
+    /// `ChunkedTranscriber` made at the chunk level and fixed for the same reason.
+    ///
+    /// Progress is reported per recording so a screen can show which one it is on.
+    public func resumeUnfinished(
+        progress: @escaping @Sendable (UUID, Double) -> Void
+    ) async throws {
+        var firstError: (any Error)?
+
+        /// Set the moment `prepare()` fails, and it stops the loop attempting anything else.
+        ///
+        /// **This is what keeps a recovery from becoming a retry loop.** The model is one thing
+        /// shared by every recording on the phone: if it could not be fetched for the first
+        /// lecture it will not be there for the second, so attempting all five means five network
+        /// timeouts, several minutes of a spinner and a flat battery, ending in exactly the state
+        /// one attempt would have reached. The remaining entries are marked with the same reason
+        /// without being attempted, so every card says the same true thing and the screen offers
+        /// the one action that can change it.
+        var speechModelUnavailable = false
+
+        for item in await queue.awaitingTranscription() {
+            let id = item.payload.clientId
+            if inFlight.contains(id) { continue }
+
+            if speechModelUnavailable {
+                await queue.markTranscriptionFailed(id, reason: .speechModelUnavailable)
+                continue
+            }
+
+            guard let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory) else {
+                // The entry says there is audio and there is not. Unrecoverable, but the entry
+                // stays: deleting it would destroy the only remaining record that the lecture
+                // happened, which is the failure this whole type exists to prevent, arrived at
+                // from the other direction. Parked, so the card says so and stops offering a
+                // retry that cannot work.
+                await queue.markTranscriptionFailed(id, reason: .audioMissing)
+                continue
+            }
+
+            do {
+                try await transcribe(id, audio: audio, progress: { progress(id, $0) })
+            } catch let attempt as TranscriptionAttemptFailure {
+                if attempt.reason == .speechModelUnavailable { speechModelUnavailable = true }
+                firstError = firstError ?? attempt
+            } catch {
+                firstError = firstError ?? error
+            }
+        }
+
+        if let firstError { throw firstError }
+    }
+
+    /// One pass over one recording. The only place the pipeline is driven.
+    ///
+    /// Shared by `finish` and `resumeUnfinished` so that a first attempt and a retry cannot drift
+    /// — in particular so that both of them record their failure the same way, which is what makes
+    /// "the app was killed" and "the download threw" land in the same visible state.
+    private func transcribe(
+        _ clientId: UUID, audio: URL, progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        guard !inFlight.contains(clientId) else { return }
+        inFlight.insert(clientId)
+        defer { inFlight.remove(clientId) }
+
+        do {
+            // Each step is caught separately, and that is the whole of how a failure gets a
+            // *reason*. The alternative — one `do` around all three and a guess at the message —
+            // would mean matching on FluidAudio's and WhisperKit's error text, which is a rule
+            // that rots silently the first time either of them rewords something. Here the reason
+            // is structural: whichever call is on the failing line is what went wrong.
+            do { try await pipeline.prepare() }
+            catch { throw TranscriptionAttemptFailure(.speechModelUnavailable, error) }
+
+            let samples: [Float]
+            do { samples = try pipeline.decode(audio) }
+            catch { throw TranscriptionAttemptFailure(.audioUnreadable, error) }
+
+            let transcript: TranscriptPayload
+            do { transcript = try await pipeline.transcribe(samples, progress: progress) }
+            catch { throw TranscriptionAttemptFailure(.transcriptionFailed, error) }
+
+            await pipeline.finishedPass()
+
+            // Only ever used when the entry has no duration of its own — an adopted orphan, which
+            // has no session to ask. See `SyncQueue.attachTranscript`.
+            let seconds = Int((Double(samples.count) / AudioFormat.sampleRate).rounded())
+            try await queue.attachTranscript(
+                transcript, to: clientId, durationSecondsIfUnknown: seconds
+            )
+        } catch {
+            // Released here as well, because the pass is over whichever way it ended and the
+            // second engine is ~150 MB. Idempotent by contract, so the success path above having
+            // already released is not a problem.
+            await pipeline.finishedPass()
+            let attempt = error as? TranscriptionAttemptFailure
+            await queue.markTranscriptionFailed(
+                clientId, reason: attempt?.reason ?? .transcriptionFailed
+            )
+            throw error
+        }
+    }
+
+    // MARK: - Recordings from before any of this existed
+
+    /// Find audio on disk that no queue entry knows about, and give it one.
+    ///
+    /// There is at least one such file on the user's phone right now — the lecture that was lost
+    /// — and it is reachable by nothing. This is what reaches it. An adopted recording becomes an
+    /// ordinary untranscribed outbox entry, which is to say a visible row with a button.
+    ///
+    /// **`busy` is the whole of the care this needs, because a file with no queue entry is also
+    /// what a recording in progress looks like.** `AVAudioRecorder` writes continuously, so the
+    /// audio for a lecture happening right now is on disk from its first second, and it has no
+    /// outbox entry until Stop. Adopting that would enqueue a recording that is still being made:
+    /// the library would show it as waiting, a resume could start transcribing a file the recorder
+    /// still has open, and the entry Stop then writes would collide with it. So the caller passes
+    /// the id of anything live in this process, and this actor adds whatever it is transcribing
+    /// itself. The three exclusions together are the definition of an orphan:
+    ///
+    /// 1. it has a queue entry → not an orphan, it is already recoverable;
+    /// 2. it is the recording in progress (or paused, or interrupted) → not an orphan, it is a
+    ///    lecture happening now, and Stop will enqueue it;
+    /// 3. it is being transcribed by this process → not an orphan, its entry already exists and
+    ///    a pass is filling it in.
+    ///
+    /// A discarded recording is excluded by the first rule of all — it has no audio, because
+    /// discarding deletes it — so it can never be adopted. That is the guarantee the discard
+    /// button makes, and it survives this unchanged: nothing here ever recreates a file.
+    ///
+    /// The one case this cannot distinguish is a recording that synced successfully and whose
+    /// audio deletion then failed — a failed `unlink`, which is close to unheard of. Re-adopting
+    /// it costs a re-transcription and an idempotent re-send on the same `clientId`, so the server
+    /// updates the row rather than duplicating the lecture. Being wrong in that direction is the
+    /// safe one: the alternative rule that avoids it is "sweep whatever has no entry", which is
+    /// what deletes a lecture that has not synced.
+    ///
+    /// Returns what it adopted, so a caller can say something and a test can assert on it.
+    @discardableResult
+    public func adoptOrphans(excluding busy: Set<UUID> = []) async -> [UUID] {
+        let names = (try? FileManager.default.contentsOfDirectory(
+            atPath: recordingsDirectory.path
+        )) ?? []
+        let queued = Set(await queue.pending().map(\.payload.clientId))
+        let candidates = OrphanedRecordings.identify(
+            fileNames: names, queued: queued, busy: busy.union(inFlight)
+        )
+
+        var adopted: [UUID] = []
+        for id in candidates {
+            guard let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory) else {
+                continue
+            }
+            // The file's creation date, because it is the only record of when the lecture
+            // happened that survived: the session that knew `startedAt` died with the process.
+            // It is right to within the time it took the recorder to create the file.
+            let startedAt = (try? audio.resourceValues(forKeys: [.creationDateKey]).creationDate)
+                ?? Date()
+            let payload = CapturePayload(
+                clientId: id,
+                type: .lecture,
+                // The same function that names a recording nobody typed a name for, so an adopted
+                // lecture is called what it would have been called had nothing gone wrong. No
+                // folder: whatever folder was chosen at the tap died with the process, and
+                // inventing one would file a lecture somewhere the user did not ask for.
+                title: CaptureNaming.suggestedTitle(folderName: nil, at: startedAt),
+                startedAt: startedAt,
+                // Unknown until the audio is decoded; filled in from the sample count when the
+                // transcript lands. Zero is what "not measured" is spelled as here, and
+                // `attachTranscript` is the only thing that reads it that way.
+                durationSeconds: 0,
+                transcript: .notYetTranscribed
+            )
+            do {
+                try await queue.enqueueAwaitingTranscription(payload)
+                adopted.append(id)
+            } catch {
+                // A single unwritable entry must not stop the others being adopted. It stays an
+                // orphan and the next launch tries again.
+                continue
+            }
+        }
+        return adopted
+    }
+}
+
+/// Which files in the recordings directory belong to no capture the app knows about.
+///
+/// Pure, and separated from the actor above for one reason: this is the rule that decides whether
+/// a lecture currently being recorded gets enqueued out from under the recorder, and that rule
+/// deserves a test that does not need a filesystem, a model or a microphone.
+public enum OrphanedRecordings {
+
+    /// - Parameters:
+    ///   - fileNames: the contents of the recordings directory, names only.
+    ///   - queued: every `clientId` that already has an outbox entry, of any kind.
+    ///   - busy: ids that must be left alone — anything live or being transcribed in this process.
+    /// - Returns: the orphans, in a deterministic order. Directory enumeration order is not.
+    public static func identify(
+        fileNames: [String], queued: Set<UUID>, busy: Set<UUID>
+    ) -> [UUID] {
+        var seen: Set<UUID> = []
+        var found: [UUID] = []
+        for name in fileNames.sorted() {
+            // Not a recording this app wrote — a sidecar, a `.DS_Store`, a partial download.
+            guard let id = RecordingFile.clientId(forFileName: name) else { continue }
+            guard !queued.contains(id), !busy.contains(id) else { continue }
+            // A phone updated from the `.m4a` build can hold both extensions for one recording.
+            // That is one lecture, so it is adopted once.
+            guard seen.insert(id).inserted else { continue }
+            found.append(id)
+        }
+        return found
+    }
+}

@@ -42,7 +42,7 @@ import Foundation
 /// contends for one accelerator — and it does raise the peak, because two sets of intermediate
 /// activation tensors are live instead of one. Sequential costs a little wall clock and is the
 /// cheaper of the two in the resource that actually kills the app.
-public actor DualEngineTranscriber: Transcriber {
+public actor DualEngineTranscriber: Transcriber, ModelDownloading {
 
     /// Reported as the engine for the combined result. Not `.parakeet`: what is stored is not what
     /// Parakeet said, and a transcript labelled with an engine that did not produce it is a lie in
@@ -104,7 +104,25 @@ public actor DualEngineTranscriber: Transcriber {
     /// The primary's failure is *not* swallowed: without it there is no transcript at all, and
     /// pretending otherwise would hand the user an empty lecture.
     public func prepare() async throws {
-        try await primary.prepare()
+        try await prepare(progress: nil)
+    }
+
+    /// The same load, with somewhere for the download to be seen.
+    ///
+    /// Only the primary reports, and only if it can: it is the 600 MB half, it is the half whose
+    /// absence means no transcript at all, and it is the one that was silently failing on the
+    /// user's phone. The secondary's ~150 MB is still allowed to fail quietly, exactly as below —
+    /// reporting its progress would put a second, competing percentage on a screen that is
+    /// answering one question.
+    ///
+    /// A `ModelDownloading` cast rather than a protocol requirement on `Transcriber`, so a test
+    /// double does not have to grow a download it does not have.
+    public func prepare(progress: (@Sendable (ModelLoadProgress) -> Void)?) async throws {
+        if let reporting = primary as? any ModelDownloading {
+            try await reporting.prepare(progress: progress)
+        } else {
+            try await primary.prepare()
+        }
         do {
             try await secondary.prepare()
         } catch {

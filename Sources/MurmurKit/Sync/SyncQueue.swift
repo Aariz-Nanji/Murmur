@@ -1,5 +1,32 @@
 import Foundation
 
+/// Why transcribing a recording on this phone did not work.
+///
+/// **Four cases rather than a message string, because the user can act on three of them and the
+/// action is different each time.** "Couldn't transcribe" is a sentence nobody can do anything
+/// with; "the speech model has not downloaded" sends them to the one screen that fixes it. The
+/// distinction is not guessed from an error's text — which would be string-matching against
+/// FluidAudio's and WhisperKit's wording, and would rot the first time either changed it — but
+/// taken from **which step threw**, which `CaptureFinisher` knows for certain because it is the
+/// thing calling them in order.
+public enum TranscriptionFailureReason: String, Codable, Equatable, Sendable {
+
+    /// `prepare()` threw: the model is not on this phone and could not be fetched. This is what
+    /// actually happened — five lectures on one phone, `Application Support` missing entirely,
+    /// no compiled model anywhere, and a WhisperKit download that stopped after two JSON files.
+    case speechModelUnavailable
+
+    /// `decode()` threw: the audio is there and cannot be read.
+    case audioUnreadable
+
+    /// The transcription pass itself threw, or was cancelled.
+    case transcriptionFailed
+
+    /// There is an entry and the audio it names is gone. Nothing can recover this one; the entry
+    /// stays anyway, because it is the last record that the lecture happened.
+    case audioMissing
+}
+
 /// One capture waiting to reach the server, plus how badly it has been going.
 public struct QueuedCapture: Codable, Equatable, Sendable {
     public var payload: CapturePayload
@@ -33,6 +60,34 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
     /// that giving up on this item is not the same thing as giving up on a lecture.
     public var syncedId: String?
 
+    /// This entry exists but its `payload.transcript` is a placeholder — the audio on this phone
+    /// has not been turned into text yet.
+    ///
+    /// **This flag is what makes the outbox writable at Stop rather than at the end of
+    /// transcription, and that reordering is the whole point of it.** Everything between Stop and
+    /// the transcript can fail — the model download (a connection timeout lost a real user a real
+    /// lecture), the decode, a chunk pass, a cancellation, the app being killed outright — and
+    /// before this flag existed the first durable record of a recording was written *after* all of
+    /// it. A failure anywhere in there left an audio file on disk with no queue entry, which is a
+    /// lecture no screen in the app could see, retry, or offer back.
+    ///
+    /// It is a flag on the entry rather than an optional `transcript` on `CapturePayload`, and the
+    /// difference is what it costs to be wrong. `CapturePayload` is the body of
+    /// `POST /api/captures`; making its transcript optional would make "a capture with no
+    /// transcript" expressible all the way to the wire, in a type shared with the server contract,
+    /// where the compiler would stop reminding anyone about it. Here it is local to the outbox,
+    /// where exactly one thing reads it — `drain()`, which refuses to send such an entry — and the
+    /// server's contract is untouched.
+    ///
+    /// **The flag is the sole authority, never the transcript's contents.** A genuinely silent
+    /// recording transcribes to an empty string, so "is `fullText` empty?" would be a second,
+    /// wrong answer to this question that happened to agree most of the time.
+    public var needsTranscription: Bool
+
+    /// Why the last attempt at transcribing this recording failed, or nil if it has not been
+    /// tried yet. Only ever set while `needsTranscription` is true.
+    public var transcriptionFailure: TranscriptionFailureReason?
+
     /// Whether the server has this recording. False is the only state "Waiting to upload" is
     /// honestly about.
     public var hasReachedServer: Bool { syncedId != nil }
@@ -43,7 +98,9 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
         lastAttemptAt: Date? = nil,
         isParked: Bool = false,
         filing: CaptureUpdate.Filing = .unchanged,
-        syncedId: String? = nil
+        syncedId: String? = nil,
+        needsTranscription: Bool = false,
+        transcriptionFailure: TranscriptionFailureReason? = nil
     ) {
         self.payload = payload
         self.failureCount = failureCount
@@ -51,12 +108,15 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
         self.isParked = isParked
         self.filing = filing
         self.syncedId = syncedId
+        self.needsTranscription = needsTranscription
+        self.transcriptionFailure = transcriptionFailure
     }
 
     // MARK: - Coding
 
     private enum CodingKeys: String, CodingKey {
         case payload, failureCount, lastAttemptAt, isParked, filing, syncedId
+        case needsTranscription, transcriptionFailure
     }
 
     /// Written by hand for one reason: **the items already on a user's phone do not have these
@@ -76,6 +136,17 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
         isParked = try container.decode(Bool.self, forKey: .isParked)
         filing = try container.decodeIfPresent(CaptureUpdate.Filing.self, forKey: .filing) ?? .unchanged
         syncedId = try container.decodeIfPresent(String.self, forKey: .syncedId)
+        // Absent means false, and that is the only safe default in this direction: every entry
+        // written by a build that predates the key was written *after* transcription succeeded,
+        // so it holds a real transcript and is ready to send. Defaulting the other way would take
+        // every unsent lecture already on a user's phone and refuse to upload it.
+        needsTranscription = try container.decodeIfPresent(Bool.self, forKey: .needsTranscription) ?? false
+        // `decodeIfPresent` on the *reason* as well, and additionally tolerant of a value this
+        // build does not know: a reason written by a newer build must not make an older one treat
+        // the whole entry as undecodable, which `pending()` renders as the lecture not existing.
+        transcriptionFailure = try? container.decodeIfPresent(
+            TranscriptionFailureReason.self, forKey: .transcriptionFailure
+        )
     }
 }
 
@@ -164,6 +235,22 @@ public actor SyncQueue {
         pending().filter { !$0.hasReachedServer }
     }
 
+    /// The entries that still owe a transcript — what a resume has to work through.
+    ///
+    /// Includes parked ones deliberately. Parking an untranscribed entry is how a failed
+    /// transcription is recorded, so a resume that skipped parked items would skip precisely the
+    /// lectures it exists to rescue.
+    public func awaitingTranscription() -> [QueuedCapture] {
+        pending().filter(\.needsTranscription)
+    }
+
+    /// One entry, by id. Read fresh from disk rather than from a `pending()` snapshot, because
+    /// transcription takes minutes and the entry can have been discarded by the user in between.
+    private func item(for id: UUID) -> QueuedCapture? {
+        guard let data = try? Data(contentsOf: url(for: id)) else { return nil }
+        return try? CapturePayload.decoder.decode(QueuedCapture.self, from: data)
+    }
+
     private func write(_ item: QueuedCapture) throws {
         let data = try CapturePayload.encoder.encode(item)
         // `.atomic` so a crash mid-write cannot leave a half-written lecture that fails to
@@ -187,6 +274,85 @@ public actor SyncQueue {
         // never. Published after the write, so a subscriber that reacts by reading `pending()`
         // sees the item it is being told about.
         await activity.publish(.capturesChanged)
+    }
+
+    /// Record that a recording exists, **before** anything has been done with its audio.
+    ///
+    /// The first durable trace of a lecture, written the moment Stop is pressed. Its payload
+    /// carries `TranscriptPayload.notYetTranscribed` — a placeholder the `needsTranscription`
+    /// flag makes safe, because `drain()` will not send an entry carrying it.
+    ///
+    /// A separate method rather than a `needingTranscription:` parameter on `enqueue`, because a
+    /// defaulted parameter is the kind of thing a call site picks up by accident: there are
+    /// exactly two ways into this outbox and they mean opposite things ("this is finished and
+    /// owes the server an upload" against "this is not finished and owes this phone a
+    /// transcript"), so they are two names.
+    public func enqueueAwaitingTranscription(
+        _ payload: CapturePayload, filing: CaptureUpdate.Filing = .unchanged
+    ) async throws {
+        try write(QueuedCapture(payload: payload, filing: filing, needsTranscription: true))
+        // Published for the same reason `enqueue` publishes, and it matters more here: this is the
+        // event that puts the recording on screen at Stop rather than minutes later, which is what
+        // makes a failure in between visible instead of silent.
+        await activity.publish(.capturesChanged)
+    }
+
+    /// Fill in the transcript a resumed or just-finished pass produced.
+    ///
+    /// Returns false when there is no entry to fill in, and that answer is load-bearing: the user
+    /// can discard a waiting recording while it is being transcribed, and re-creating the entry
+    /// here would resurrect a lecture they deleted. Never writes in that case.
+    ///
+    /// Clears the failure state as well as the flag. An entry that has just been transcribed is
+    /// not a failed upload waiting out a backoff; it has never been uploaded at all, and leaving a
+    /// `lastAttemptAt` from a failed *transcription* on it would have `isDue` hold the first
+    /// upload back for no reason.
+    ///
+    /// `durationSecondsIfUnknown` exists for adopted orphans, which have no session to ask. It is
+    /// applied only when the stored duration is zero, so a real recording's duration — measured by
+    /// `RecordingSession`, which excludes paused and interrupted time — always wins over a count
+    /// of samples, which cannot know about a gap.
+    @discardableResult
+    public func attachTranscript(
+        _ transcript: TranscriptPayload, to clientId: UUID, durationSecondsIfUnknown: Int? = nil
+    ) async throws -> Bool {
+        guard var found = item(for: clientId) else { return false }
+        found.payload.transcript = transcript
+        if found.payload.durationSeconds <= 0, let durationSecondsIfUnknown {
+            found.payload.durationSeconds = durationSecondsIfUnknown
+        }
+        found.needsTranscription = false
+        found.transcriptionFailure = nil
+        found.isParked = false
+        found.failureCount = 0
+        found.lastAttemptAt = nil
+        try write(found)
+        await activity.publish(.capturesChanged)
+        return true
+    }
+
+    /// Record that transcribing this recording did not work.
+    ///
+    /// Parks it, which here means "this will not move again until a person asks", and that is the
+    /// honest state: unlike a failed upload there is no backoff worth waiting out — the model
+    /// download that timed out will time out again in thirty seconds, and re-running a
+    /// ninety-minute transcription on a timer would flatten the battery of a phone whose owner is
+    /// still in the lecture theatre. The library shows it with a button.
+    ///
+    /// Returns false for an entry that is not awaiting transcription, so a stray call cannot park
+    /// a lecture that is merely waiting to upload.
+    @discardableResult
+    public func markTranscriptionFailed(
+        _ clientId: UUID, reason: TranscriptionFailureReason
+    ) async -> Bool {
+        guard var found = item(for: clientId), found.needsTranscription else { return false }
+        found.failureCount += 1
+        found.lastAttemptAt = now()
+        found.isParked = true
+        found.transcriptionFailure = reason
+        try? write(found)
+        await activity.publish(.capturesChanged)
+        return true
     }
 
     public func remove(_ id: UUID) {
@@ -224,6 +390,21 @@ public actor SyncQueue {
         var report = DrainReport()
 
         for var item in pending() {
+            // **First, before the park check, and that order is deliberate.** This is the guard
+            // that stops a placeholder transcript reaching the server, so it must hold for every
+            // entry awaiting one — parked or not, due or not — rather than being reachable only
+            // through whichever branch happens to be taken. Uploading an empty transcript would
+            // create the capture with nothing in it, and since sync is idempotent on `clientId`
+            // the real transcript arriving later would be an *update* to a row the user has
+            // already seen fail to generate notes.
+            //
+            // Counted as deferred, because that is exactly what it is: still waiting, unchanged,
+            // and not something the drain can act on. `deferred` publishes nothing, so a phone
+            // holding an untranscribed lecture does not reload the library on every drain.
+            if item.needsTranscription {
+                report.deferred += 1
+                continue
+            }
             if item.isParked { continue }
             guard isDue(item) else {
                 report.deferred += 1

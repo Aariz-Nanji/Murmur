@@ -87,17 +87,13 @@ public final class ModelManager {
     /// `<root>/<repo-name>` — so the models land *beside* the folder we name, not inside it.
     /// Rather than hard-code a repo name that could change with the model version, look for
     /// any folder under Application Support that contains compiled CoreML models.
+    /// The search itself now lives in `SpeechModelFiles`, and moved for the usual reason: the
+    /// iPhone app has to ask this question — "is the model on this phone?" is the difference
+    /// between a recording that can be transcribed and one that cannot — and it must not construct
+    /// a `ModelManager` to ask it, because that constructs a transcriber, which is a second
+    /// 461 MB copy of the weights. One implementation, two callers.
     public var modelDirectories: [URL] {
-        let root = AppPaths.applicationSupport
-        let contents = (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.isDirectoryKey]
-        )) ?? []
-
-        return contents.filter { url in
-            guard url.hasDirectoryPath, url.lastPathComponent != "Logs" else { return false }
-            let inner = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-            return inner.contains { $0.hasSuffix(".mlmodelc") || $0.hasSuffix(".mlpackage") }
-        }
+        SpeechModelFiles.compiledModelDirectories(in: AppPaths.applicationSupport)
     }
 
     /// True when the model files are already on disk, so we can tell the user whether the

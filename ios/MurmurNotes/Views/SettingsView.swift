@@ -41,6 +41,15 @@ struct SettingsView: View {
     /// and only `isParked` tells them apart.
     @State private var waiting: [QueuedCapture]?
 
+    /// The speech model's state, and the only thing in the app that can start its download.
+    ///
+    /// A `let` rather than `@State`: it is a process-lifetime singleton, and reading its `state`
+    /// inside `body` is what registers the observation. Held here because **this screen is the
+    /// first place in the iPhone app where the model has ever been visible at all** — the download
+    /// had been failing for days with no progress, no error and no retry anywhere, which is how
+    /// five lectures were lost without a word. See `SpeechModelDownload`.
+    private let speechModel = SpeechModelDownload.shared
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
@@ -50,6 +59,7 @@ struct SettingsView: View {
                 ScreenHeading(title: "Settings", subtitle: nil) { dismiss() }
 
                 recordingGroup
+                speechModelGroup
                 phoneGroup
                 deviceGroup
 
@@ -60,6 +70,9 @@ struct SettingsView: View {
         .scrollIndicators(.hidden)
         .murmurSheet()
         .task { waiting = await CaptureCoordinator.shared.pendingUploads() }
+        // A directory listing, so it is safe to do every time this screen appears — and it has to
+        // be, because the interesting transition is "the user downloaded it a minute ago".
+        .task { speechModel.refresh() }
         .confirmationDialog(
             "Forget this device?",
             isPresented: $isConfirmingSignOut,
@@ -111,6 +124,79 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - The speech model
+
+    /// **The group that did not exist, and whose absence cost five lectures.**
+    ///
+    /// Murmur transcribes on the phone, so a ~600 MB model has to arrive before any recording can
+    /// become text. On the user's device that download had been failing since 19 September —
+    /// `Application Support` was never created, no compiled model was ever written, and a
+    /// WhisperKit fetch stopped after two JSON files — and the app said nothing at any point.
+    /// Every recording since died at `prepare()` with a generic alert, and the lectures vanished.
+    ///
+    /// Three things, which is the minimum that makes a failed download survivable: what state it
+    /// is in, how far it has got, and a way to start or restart it. Every word comes from
+    /// `SpeechModelText`, in MurmurKit, because copy in a SwiftUI view is copy no test runner can
+    /// read.
+    private var speechModelGroup: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GroupLabel("SPEECH MODEL")
+
+            GroupSurface {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        Text("Transcription model")
+                            .murmurText(.row)
+                            .foregroundStyle(theme.palette.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        Spacer(minLength: 8)
+
+                        Text(SpeechModelText.status(speechModel.state))
+                            .murmurText(.rowSelected)
+                            // `attention` only for the two states a recording is stuck behind.
+                            // Never the only signal: the footnote below says the same in words,
+                            // which is what VoiceOver reads.
+                            .foregroundStyle(
+                                isModelBlocking ? theme.palette.attention : theme.palette.inkMuted
+                            )
+                            .lineLimit(1)
+                            .monospacedDigit()
+                    }
+
+                    if case .downloading(let progress) = speechModel.state {
+                        // A determinate bar, because the number is genuinely available —
+                        // FluidAudio reports it — and an indeterminate spinner over a
+                        // twenty-minute download is indistinguishable from a hang. Which is
+                        // roughly what the user has been looking at.
+                        ProgressView(value: progress.fraction)
+                            .tint(theme.palette.accent)
+                    }
+                }
+                .padding(.vertical, 14)
+                .padding(.horizontal, 16)
+            }
+
+            if let title = SpeechModelText.actionTitle(speechModel.state) {
+                WideAccentButton(title: title, systemImage: "arrow.down.circle") {
+                    speechModel.download()
+                }
+                .padding(.horizontal, theme.metrics.gutter)
+                .padding(.top, 4)
+            }
+
+            GroupFootnote(SpeechModelText.footnote(speechModel.state))
+        }
+    }
+
+    /// Whether the model is the reason something cannot be transcribed.
+    private var isModelBlocking: Bool {
+        switch speechModel.state {
+        case .missing, .failed: return true
+        case .unknown, .downloading, .ready: return false
+        }
+    }
+
     // MARK: - On this phone
 
     private var phoneGroup: some View {
@@ -152,8 +238,15 @@ struct SettingsView: View {
         return "\(waiting.count)"
     }
 
+    /// Whether anything on this phone needs a person before it can move.
+    ///
+    /// Two conditions rather than one now. A parked upload is stuck on the network; a recording
+    /// that owes a transcript is stuck on this phone, and nothing will pick it up by itself — so
+    /// both deserve the count in `attention` and the dot beside the device. Drawing the second one
+    /// calm would be the settings screen agreeing with the library that everything is fine.
     private var isStuck: Bool {
-        waiting?.contains(where: \.isParked) ?? false
+        guard let waiting else { return false }
+        return waiting.contains(where: \.isParked) || WaitingSectionText.needsThisPhone(waiting)
     }
 
     /// Why the number matters, and what happens to the audio.
@@ -163,6 +256,12 @@ struct SettingsView: View {
     /// reached the server is not also sitting in Documents. A user who thinks the phone is a second
     /// copy should find that out here rather than after a restore.
     private var phoneNote: String {
+        // Said first, because it is the more specific truth and because the old sentence — "these
+        // are saved on this phone until they reach the server" — describes the wrong step for a
+        // recording that has not been transcribed. It is not on its way anywhere yet.
+        if WaitingSectionText.needsThisPhone(waiting ?? []) {
+            return "Some of these have not been transcribed yet, so they are not on their way to the server at all. Open the library and use the button under “On this phone” to finish them. The audio for a recording is deleted from this phone once it reaches the server; anything still here is only here."
+        }
         if isStuck {
             return "Some of these have stopped retrying. Open the library and use “Try uploading again”. The audio for a recording is deleted from this phone once it reaches the server; anything still waiting is only here."
         }
@@ -221,6 +320,9 @@ struct SettingsView: View {
 
     private var syncState: String {
         guard let waiting else { return "checking" }
+        // Ahead of the upload states: an untranscribed recording is not failing to upload, it has
+        // not reached the point of trying.
+        if WaitingSectionText.needsThisPhone(waiting) { return "some still need transcribing" }
         if waiting.contains(where: \.isParked) { return "uploads are not getting through" }
         if !waiting.isEmpty { return "waiting to upload" }
         return "syncing normally"

@@ -47,6 +47,15 @@ struct LibraryView: View {
 
     @State private var isShowingSettings = false
 
+    /// Whether the speech model is on this phone, read once per reload rather than per redraw.
+    ///
+    /// It decides which of two buttons the waiting section offers, and offering "Finish
+    /// transcribing" when the model is missing is a button that can only fail — which is exactly
+    /// what the user has been experiencing. A directory listing in a view body would run on every
+    /// frame; a `@State` refreshed alongside the rows is the same answer at a hundredth of the
+    /// cost.
+    @State private var isSpeechModelReady = SpeechModelFiles.isDownloadedOnThisDevice
+
     /// Where a tapped quick action waits. A plain `let` and not `@State`: it is a singleton with
     /// a process lifetime, and reading its `pending` inside `body` is what registers the
     /// observation.
@@ -439,11 +448,18 @@ struct LibraryView: View {
     ///
     /// Above the library rather than below it, and labelled, because they are the only things on
     /// the screen that can still be lost — a phone that is wiped loses them and nothing else.
+    /// Every word of it comes from `WaitingSectionText`, and none of it is decided here.
+    ///
+    /// The section used to say two things unconditionally — "WAITING TO UPLOAD" and "they join the
+    /// library once they reach the server" — and both are false of a recording that has not been
+    /// transcribed yet: it is waiting on this phone, not on the network, and nothing is going to
+    /// move it without a tap. Reusing that copy over these would be a reassuring sentence about a
+    /// lecture that is stuck, which is the failure mode this whole build is about.
     @ViewBuilder
     private var waitingSection: some View {
         if !contents.waiting.isEmpty {
             VStack(alignment: .leading, spacing: theme.metrics.cardGap) {
-                Text("WAITING TO UPLOAD")
+                Text(WaitingSectionText.heading(contents.waiting))
                     .murmurText(.caption)
                     .foregroundStyle(theme.palette.inkMuted)
 
@@ -451,15 +467,18 @@ struct LibraryView: View {
                     WaitingCard(item: item) { discarding = item }
                 }
 
-                if contents.waiting.contains(where: { $0.isParked }) {
-                    Button("Try uploading again") {
-                        Task { await retryUploads() }
-                    }
-                    .murmurText(.chip)
-                    .foregroundStyle(theme.palette.accent)
+                if let action = WaitingSectionText.action(
+                    contents.waiting, isSpeechModelReady: isSpeechModelReady
+                ) {
+                    Button(action.title) { perform(action) }
+                        .murmurText(.chip)
+                        .foregroundStyle(theme.palette.accent)
+                        // A transcription pass is already running; a second tap would find every
+                        // item already in flight and do nothing, which reads as a dead button.
+                        .disabled(transcribingProgress != nil)
                 }
 
-                Text("These are saved on this phone. They join the library once they reach the server.")
+                Text(WaitingSectionText.footnote(contents.waiting))
                     .murmurText(.microMuted)
                     .foregroundStyle(theme.palette.inkMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -467,6 +486,41 @@ struct LibraryView: View {
             .padding(.horizontal, theme.metrics.gutter)
             .padding(.top, 24)
         }
+    }
+
+    /// The section's one button, whichever of the three it currently is.
+    ///
+    /// `getSpeechModel` opens Settings rather than starting the download from here, deliberately:
+    /// it is ~600 MB, it wants a word about Wi-Fi, and it needs somewhere to show progress and an
+    /// error. That is a screen, not a button in a list — and Settings is where a user would look
+    /// for it anyway.
+    private func perform(_ action: WaitingSectionText.Action) {
+        switch action {
+        case .getSpeechModel:
+            isShowingSettings = true
+        case .finishTranscribing:
+            Task { await finishTranscribing() }
+        case .retryUpload:
+            Task { await retryUploads() }
+        }
+    }
+
+    /// Transcribe what is left, showing the same progress pill a fresh recording shows.
+    private func finishTranscribing() async {
+        transcribingProgress = 0
+        do {
+            try await CaptureCoordinator.shared.resumeUnfinished { fraction in
+                Task { @MainActor in transcribingProgress = fraction }
+            }
+        } catch {
+            // Already durable and already visible, whatever this says — that is the difference
+            // this build makes. The message is now specific about the speech model when that is
+            // what failed, because "could not transcribe" is not something a user can act on.
+            // See `TranscriptionAttemptFailure`.
+            self.error = error.localizedDescription
+        }
+        transcribingProgress = nil
+        await reload()
     }
 
     /// One full-width card for the newest recording, then everything else in two columns.
@@ -661,6 +715,21 @@ struct LibraryView: View {
     /// Ordered deliberately: send local work first, so a capture that reaches the server during
     /// this call is in the list this call then fetches, rather than appearing one refresh late.
     private func refresh() async {
+        // **First, before anything else looks at the outbox.** This is what reaches the lectures
+        // that the old ordering left stranded — audio on disk with no queue entry, invisible to
+        // every screen in the app. Adoption writes an entry for each, so the `reload` below finds
+        // them and they become rows the user can see and act on.
+        //
+        // Cheap by design: it lists a directory and writes a small JSON file per orphan. It
+        // deliberately does *not* transcribe anything, which is what stops a phone with no speech
+        // model from grinding through five ninety-minute passes on every refresh.
+        //
+        // The live recording is excluded by id. Audio for a lecture in progress is on disk from
+        // its first second and has no queue entry until Stop, so without this it would look
+        // exactly like an orphan. See `CaptureFinisher.adoptOrphans`.
+        await CaptureCoordinator.shared.adoptOrphanedRecordings(
+            excluding: recorder.session?.clientId
+        )
         await CaptureCoordinator.shared.drainPending()
         await reload(pushingQueue: true)
     }
@@ -685,6 +754,11 @@ struct LibraryView: View {
         // here and again, a network round trip later, when the captures came back. One reload,
         // one change to the rows — see `show(_:)`.
         let pending = filter.folderId == nil ? await CaptureCoordinator.shared.pendingUploads() : []
+
+        // Re-read here rather than once at launch: the user can leave for Settings, download the
+        // model and come back, and a button still saying "Get the speech model" over a model that
+        // has arrived is the same class of stale as the copy this section had before.
+        isSpeechModelReady = SpeechModelFiles.isDownloadedOnThisDevice
 
         guard let client = makeClient() else {
             show(LibraryContents(waiting: pending, captures: contents.captures))
@@ -1172,8 +1246,11 @@ private struct DiscardWaitingDialog: ViewModifier {
             // "Keep trying" rather than "Keep it": the honest alternative to discarding a parked
             // upload is leaving it in the outbox to be retried.
             Button("Keep trying", role: .cancel) { item = nil }
-        } message: { _ in
-            Text("This one is only on this phone — it never finished uploading, so there is no copy on the server. Its transcript and its audio are deleted. Nothing brings it back.")
+        } message: { target in
+            // Two forms, because the sentence that used to stand here promised to delete "its
+            // transcript", and a recording that was never transcribed has not got one. See
+            // `WaitingSectionText.discardMessage`.
+            Text(WaitingSectionText.discardMessage(for: target))
         }
     }
 

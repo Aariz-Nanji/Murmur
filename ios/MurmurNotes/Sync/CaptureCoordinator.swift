@@ -2,11 +2,24 @@ import AVFoundation
 import Foundation
 import MurmurKit
 
-/// Everything that happens after Stop: decode the file, transcribe it, queue the transcript.
+/// Everything that happens after Stop: record that the lecture exists, transcribe it, sync it.
 ///
-/// Ordering is deliberate. The payload is enqueued to disk *before* any upload is attempted, so
-/// killing the app between transcription and sync costs nothing — the queue picks it up on the
-/// next launch, and sync is idempotent on `clientId`, so a resend updates rather than duplicates.
+/// **The order of those three is the fix for a lecture this app lost.** It used to be the other
+/// way round — download the model, decode, transcribe, and only then write the first durable
+/// record — so every failure in between (a model download that timed out, a decode that threw, a
+/// cancelled pass, the app being killed) left an audio file in `Documents/Recordings/` with no
+/// queue entry beside it. That file is invisible to every screen in the app: the library lists
+/// what the server has, "Waiting to upload" reads the outbox, and it was in neither. A user lost
+/// five lectures to exactly this, over five days, while a 600 MB model download failed silently.
+///
+/// The ordering itself now lives in `CaptureFinisher`, in MurmurKit, and it moved for the reason
+/// this bug survived so long: **nothing in this file is compiled by either test runner.** The iOS
+/// target is not in `Package.swift`, so "the durable write happens before anything that can
+/// throw" was, here, an untestable claim in a comment. There it is a unit test with a stub that
+/// throws from `prepare()`.
+///
+/// What is left in this class is the part that genuinely needs the app: the real audio decode, the
+/// real speech engines, the outbox's drain and the deletion of audio that has synced.
 @MainActor
 final class CaptureCoordinator {
 
@@ -32,14 +45,21 @@ final class CaptureCoordinator {
         return built
     }
 
-    /// **Shared, not owned.** A second instance of either model is a second copy of the weights
-    /// and an app iOS would kill rather than background. See `SpeechEngine`.
-    ///
-    /// Two engines rather than one as of this build. `DualEngineTranscriber` conforms to
-    /// `Transcriber`, so everything below — `prepare`, `ChunkedTranscriber`, the payload — is
-    /// unchanged; the only visible difference is that chunks where the two engines heard different
-    /// words now carry a marker the notes model is taught to resolve. See `TranscriptCombiner`.
-    private let transcriber = SpeechEngine.dual
+    /// The thing that owns the ordering. Built on demand for the same reason the queue is, and
+    /// from the queue, so there is exactly one outbox in the process.
+    private var cachedFinisher: CaptureFinisher?
+
+    private var finisher: CaptureFinisher? {
+        if let cachedFinisher { return cachedFinisher }
+        guard let queue else { return nil }
+        let built = CaptureFinisher(
+            queue: queue,
+            pipeline: SpeechPipeline(),
+            recordingsDirectory: AudioRecorderService.recordingsDirectory
+        )
+        cachedFinisher = built
+        return built
+    }
 
     /// Takes the whole plan rather than a title.
     ///
@@ -54,49 +74,33 @@ final class CaptureCoordinator {
         plan: CapturePlan,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        try await transcriber.prepare()
-
-        let samples = try Self.decode(url)
-        let chunked = ChunkedTranscriber(transcriber: transcriber)
-
-        // **Hand back the second engine the moment the pass is over, including when it fails.**
-        //
-        // ~150 MB, and the entire argument for spending it is that it is spent with the app
-        // foregrounded and the user watching a progress bar. That stops being true the instant
-        // transcription ends, whichever way it ends. The live pass's mistake was a model that
-        // outlived the reason it was loaded; this is the line that stops that happening again
-        // with a different model.
-        //
-        // Written as `do`/`catch` and not `defer`, because `defer` bodies may not `await` and
-        // releasing an actor's model is necessarily an `await`. A plain `try await` followed by
-        // the release would leak the 150 MB down every error path — a decode that throws on
-        // chunk one, a cancelled pass — which is precisely the path where the app is already in
-        // trouble and can least afford it.
-        //
-        // Deliberately `shutdownSecondary()` and not `shutdown()`: Parakeet stays resident, as it
-        // always has, so the next recording does not pay a cold load.
-        let transcript: TranscriptPayload
-        do {
-            transcript = try await chunked.transcribe(samples, progress: progress)
-        } catch {
-            await SpeechEngine.dual.shutdownSecondary()
-            throw error
-        }
-        await SpeechEngine.dual.shutdownSecondary()
-
+        // Built with a placeholder transcript, because at this instant there is no transcript and
+        // the whole point is not to wait for one before writing anything down. Everything else in
+        // it is already known and is the thing worth saving: the id that makes a later sync an
+        // update rather than a duplicate, the title decided before the microphone opened, the
+        // folder, the bookmarks, the measured duration.
         let payload = CapturePayload(
             clientId: session.clientId,
             type: session.type,
             title: plan.title,
             startedAt: session.startedAt,
             durationSeconds: session.durationSeconds,
-            transcript: transcript,
+            transcript: .notYetTranscribed,
             bookmarks: session.bookmarks
         )
 
-        // Enqueue first, drain second. If the app dies between the two, the lecture is safely on
-        // disk — and now so is where it belongs — and the next drain sends both.
-        try await queue?.enqueue(payload, filing: plan.filing)
+        // **Unenrolled is the one case this still cannot make safe, and it is worth being plain
+        // about.** With no device key there is no queue to write to, so there is nowhere durable
+        // to put the recording. The audio is on disk, and `adoptOrphanedRecordings` is what picks
+        // it up once a key exists — which is the strongest available answer, and is new: before
+        // this, the recording was simply lost.
+        guard let finisher else { return }
+
+        // The durable write is the first statement inside `finish`; the fallible work is the
+        // second. See `CaptureFinisher`.
+        try await finisher.finish(
+            payload, filing: plan.filing, audio: url, progress: progress
+        )
         await drainPending()
 
         // Then push the note queue. The server does start a job when the transcript lands, but its
@@ -107,6 +111,46 @@ final class CaptureCoordinator {
         // Not awaited, and deliberately outside the caller's error path: a lecture that synced
         // fine must not report an error because a nudge did not land.
         NoteQueueNudger.shared.nudge()
+    }
+
+    // MARK: - Picking up what was left unfinished
+
+    /// Transcribe everything on this phone that still owes a transcript.
+    ///
+    /// The action behind "Finish transcribing". Deliberately **not** run automatically at launch,
+    /// and the reason is the failure that produced this work: on the user's phone the model was
+    /// not there, so an automatic resume would have been five ninety-minute passes that each
+    /// timed out fetching 600 MB, on every launch, for ever. Adoption at launch is automatic
+    /// because it is a directory listing; transcription is a deliberate act because it is minutes
+    /// of Neural Engine, a large download, and something the user may reasonably want to do on
+    /// Wi-Fi rather than in a lecture theatre.
+    ///
+    /// Resumes rather than restarts: the outbox entry already holds the identity, name, folder,
+    /// bookmarks and duration, so this fills in the one missing field. A recording whose
+    /// transcript landed and whose *upload* failed is untouched by this — it is not awaiting a
+    /// transcript — so retrying an upload never re-transcribes ninety minutes of audio.
+    func resumeUnfinished(progress: @escaping @Sendable (Double) -> Void) async throws {
+        guard let finisher else { return }
+        defer { Task { await drainPending() } }
+        try await finisher.resumeUnfinished { _, fraction in progress(fraction) }
+        NoteQueueNudger.shared.nudge()
+    }
+
+    /// Adopt any audio on this phone that no queue entry knows about.
+    ///
+    /// **There is at least one such file on the user's phone right now** — in fact five — left by
+    /// the ordering this build replaces. They are unreachable from every screen. This is what
+    /// reaches them, and it runs on every refresh rather than only at launch because "every
+    /// launch" is not a thing an iOS app reliably gets.
+    ///
+    /// `live` is the recording in progress, if there is one, and passing it is not optional
+    /// politeness: audio for a lecture being recorded right now is on disk from its first second
+    /// and has no queue entry until Stop, so it is indistinguishable from an orphan by the file
+    /// alone. See `CaptureFinisher.adoptOrphans`, which states the full rule.
+    @discardableResult
+    func adoptOrphanedRecordings(excluding live: UUID?) async -> [UUID] {
+        guard let finisher else { return [] }
+        return await finisher.adoptOrphans(excluding: live.map { [$0] } ?? [])
     }
 
     // MARK: - Re-driving the outbox
@@ -132,6 +176,12 @@ final class CaptureCoordinator {
 
         // Whatever left the outbox during that drain reached the server, because the only way out
         // is `remove()` on a successful sync. See `discardAudio`.
+        //
+        // **Still true now that an entry can exist before its transcript does.** `drain()` skips
+        // anything with `needsTranscription` outright, so such an entry is in both snapshots and
+        // in neither difference — its audio is never a candidate for deletion, which is precisely
+        // what must hold, because that audio is the only copy of a lecture the server has never
+        // seen.
         Self.discardAudio(for: before.subtracting(after))
         return report
     }
@@ -278,7 +328,12 @@ final class CaptureCoordinator {
     /// what the process holds. Streaming chunk-by-chunk from the file would fix that; the live pass
     /// does exactly that and is proof it is possible here too, but this is the authoritative path
     /// and changing it is not this build's business.
-    private static func decode(_ url: URL) throws -> [Float] {
+    /// `nonisolated` so the pipeline can call it off the main actor, which is where it belongs:
+    /// this reads ~344 MB of a ninety-minute lecture off disk and must never run on the actor
+    /// drawing the progress bar. It was implicitly main-actor only because the enclosing class is,
+    /// and the only reason that never showed up is that it was called from a main-actor context
+    /// and hopped nowhere.
+    fileprivate nonisolated static func decode(_ url: URL) throws -> [Float] {
         let file = try AVAudioFile(forReading: url)
         let format = file.processingFormat
 
@@ -317,5 +372,58 @@ final class CaptureCoordinator {
         }
 
         return accumulator.takeSamples()
+    }
+}
+
+/// The real three steps, wired to the real engines.
+///
+/// This is the whole of what `CaptureFinisher` could not be given in MurmurKit: an `AVAudioFile`
+/// read and two CoreML models. Everything *about the order they are called in* is on the other
+/// side of this seam, where it can be tested; everything that needs a phone is here, where it
+/// cannot.
+///
+/// A `struct` with no stored state, so it is trivially `Sendable`: the models it drives are
+/// `SpeechEngine`'s, shared process-wide, and a pipeline that held its own would be the second
+/// copy of the weights that `SpeechEngine` exists to prevent.
+private struct SpeechPipeline: TranscriptionPipeline {
+
+    /// The step that failed on the user's phone, every time, for five days.
+    ///
+    /// `DualEngineTranscriber.prepare` only throws when the **primary** cannot be loaded — the
+    /// secondary is allowed to fail quietly — so a throw here really does mean "this phone cannot
+    /// transcribe anything", which is what `CaptureFinisher` reports it as.
+    func prepare() async throws {
+        try await SpeechEngine.dual.prepare()
+    }
+
+    func decode(_ audio: URL) throws -> [Float] {
+        try CaptureCoordinator.decode(audio)
+    }
+
+    func transcribe(
+        _ samples: [Float], progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> TranscriptPayload {
+        try await ChunkedTranscriber(transcriber: SpeechEngine.dual)
+            .transcribe(samples, progress: progress)
+    }
+
+    /// **Hand back the second engine the moment the pass is over, including when it fails.**
+    ///
+    /// ~150 MB, and the entire argument for spending it is that it is spent with the app
+    /// foregrounded and the user watching a progress bar. That stops being true the instant
+    /// transcription ends, whichever way it ends. The live pass's mistake was a model that
+    /// outlived the reason it was loaded; this is what stops that happening again with a
+    /// different model.
+    ///
+    /// It used to be a `do`/`catch` around the transcribe call here, which covered the one error
+    /// path that existed at the time. As a protocol member it is called on *every* path by
+    /// construction — a decode that throws, a model that never loaded, a cancelled pass — which is
+    /// the same guarantee held by the shape of the code rather than by remembering.
+    ///
+    /// Deliberately `shutdownSecondary()` and not `shutdown()`: Parakeet stays resident, as it
+    /// always has, so the next recording does not pay a cold load. Idempotent, as the protocol
+    /// requires — shutting down a model that is already down costs nothing.
+    func finishedPass() async {
+        await SpeechEngine.dual.shutdownSecondary()
     }
 }
