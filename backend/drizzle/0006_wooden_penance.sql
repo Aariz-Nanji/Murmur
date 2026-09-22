@@ -1,0 +1,2 @@
+CREATE TYPE "public"."folder_subject" AS ENUM('maths', 'science', 'history', 'english', 'economics', 'computer_science');--> statement-breakpoint
+ALTER TABLE "folders" ADD COLUMN "subject" "folder_subject";

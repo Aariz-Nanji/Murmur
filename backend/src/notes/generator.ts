@@ -1,5 +1,5 @@
 import type { Chunk } from '@/notes/chunking'
-import type { NoteCaptureType } from '@/notes/prompts'
+import type { NoteCaptureType, NoteSubject } from '@/notes/prompts'
 import type { NoteSections, ChunkSummary } from '@/db/types'
 
 /**
@@ -162,16 +162,35 @@ export interface NoteGenerator {
    */
   readonly model: string
 
+  /**
+   * No `subject`, deliberately. The chunk pass summarises one passage so the synthesis pass can
+   * read it, and its output is not a note — shaping it to a subject would mean each chunk tried
+   * to produce a partial set of subject sections, and the synthesis pass would then be combining
+   * six fragmentary templates rather than the material itself. The subject is applied once, at
+   * the stage that actually writes the note.
+   */
   summariseChunk(
     chunk: Chunk, vocabulary: string[],
   ): Promise<{ summary: string; points: string[] }>
 
+  /**
+   * `subject` is the subject of the folder the recording is filed in, or null for none — which is
+   * the general shape every note had before subjects existed.
+   *
+   * Appended as a fourth parameter rather than folded into the first, so every implementation and
+   * test double written against the three-parameter signature stays assignable: TypeScript lets a
+   * function with fewer parameters implement one with more, and a generator that predates subjects
+   * then simply ignores it. Folding `type` and `subject` into one object would have been tidier to
+   * read and would have broken four files' worth of doubles at once for no behavioural gain.
+   */
   synthesise(
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
+    subject?: NoteSubject | null,
   ): Promise<GeneratedNote>
 
   singlePass(
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
+    subject?: NoteSubject | null,
   ): Promise<GeneratedNote>
 }
 

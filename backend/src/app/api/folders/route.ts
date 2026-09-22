@@ -12,6 +12,9 @@ import { listFolders, createFolder, parseFolderCreate } from '@/api/folders'
  * `tint` is null on every folder nobody has coloured, which is all of them until somebody starts.
  * Null is an instruction, not an omission: it means "derive it", the behaviour the phone already
  * had. See `folders.tint` in the schema.
+ *
+ * `subject` is null the same way, and means "no subject" — the general note template, i.e. the
+ * shape every note in the database already has. See `folders.subject`.
  */
 export async function GET(request: Request): Promise<Response> {
   const db = getDb()
@@ -33,6 +36,11 @@ export async function GET(request: Request): Promise<Response> {
  * has. The server picks no default: choosing one here would mean a folder made from a quick
  * "new folder" tap arrives wearing a colour nobody selected, and the user could not tell that from
  * the derivation.
+ *
+ * `subject` is optional in the same way and absent means null, which means the general note
+ * template. The server infers nothing from the folder's name: a folder called "Maths" is not
+ * silently made a maths folder, because a guess that lands wrong reshapes a term of notes and
+ * there is nowhere on screen the user could have seen it being made.
  */
 export async function POST(request: Request): Promise<Response> {
   const db = getDb()
@@ -52,6 +60,6 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: 'invalid_payload', detail: parsed.error }, { status: 400 })
   }
 
-  const { name, tint } = parsed.value
-  return Response.json(await createFolder(db, name, tint), { status: 201 })
+  const { name, tint, subject } = parsed.value
+  return Response.json(await createFolder(db, name, tint, subject), { status: 201 })
 }

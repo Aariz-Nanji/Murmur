@@ -1,6 +1,6 @@
 import type { GeneratedNote, NoteGenerator, GenerationError } from '@/notes/generator'
 import type { Chunk } from '@/notes/chunking'
-import type { NoteCaptureType } from '@/notes/prompts'
+import type { NoteCaptureType, NoteSubject } from '@/notes/prompts'
 import type { NoteSections, ChunkSummary } from '@/db/types'
 
 /**
@@ -71,10 +71,16 @@ export class FakeNoteGenerator implements NoteGenerator {
     return { summary: `Summary of part ${chunk.index + 1}.`, points: [chunk.text.slice(0, 40)] }
   }
 
+  /**
+   * `subject` is recorded in the call label rather than used, which is the only thing a fake can
+   * honestly do with it: it is what lets `tests/noteJob.test.ts` prove the job machine read the
+   * folder's subject and handed it down, without pretending to generate subject-shaped notes.
+   */
   async synthesise(
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
+    subject: NoteSubject | null = null,
   ): Promise<GeneratedNote> {
-    this.check(`synthesise:${type}`)
+    this.check(`synthesise:${type}${suffix(subject)}`)
     return this.note({
       summary: `Synthesised ${summaries.length} parts of a ${type}.`,
       keyPoints: summaries.map((s) => s.summary),
@@ -83,13 +89,25 @@ export class FakeNoteGenerator implements NoteGenerator {
 
   async singlePass(
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
+    subject: NoteSubject | null = null,
   ): Promise<GeneratedNote> {
-    this.check(`singlePass:${type}`)
+    this.check(`singlePass:${type}${suffix(subject)}`)
     return this.note({
       summary: `Notes on a ${type}: ${stripTimestamps(chunk.text)}`,
       keyPoints: [stripTimestamps(chunk.text)],
     })
   }
+}
+
+/**
+ * The subject, appended to a call label only when there is one.
+ *
+ * Absent rather than `:none` for the no-subject case, so every existing assertion about what this
+ * fake was asked for keeps reading `singlePass:lecture` — the call is, byte for byte, the call it
+ * always was. A subject shows up in the label exactly when one was passed.
+ */
+function suffix(subject: NoteSubject | null): string {
+  return subject ? `:${subject}` : ''
 }
 
 function stripTimestamps(text: string): string {

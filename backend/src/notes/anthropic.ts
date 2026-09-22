@@ -5,7 +5,7 @@ import type {
 import {
   SYSTEM_PROMPT, noteSchemaFor, chunkSummarySchema,
   buildChunkPrompt, buildSynthesisPrompt, buildSinglePassPrompt,
-  type NoteCaptureType,
+  type NoteCaptureType, type NoteSubject,
 } from '@/notes/prompts'
 import { validateNoteSections, validateChunkSummary } from '@/notes/validate'
 import {
@@ -411,17 +411,21 @@ export class AnthropicNoteGenerator implements NoteGenerator {
 
   async synthesise(
     type: NoteCaptureType, summaries: ChunkSummary[], vocabulary: string[],
+    subject: NoteSubject | null = null,
   ): Promise<GeneratedNote> {
     return this.notes(
-      type, buildSynthesisPrompt(type, summaries, vocabulary), this.effortFor('synthesise'),
+      type, buildSynthesisPrompt(type, summaries, vocabulary, subject),
+      this.effortFor('synthesise'), subject,
     )
   }
 
   async singlePass(
     type: NoteCaptureType, chunk: Chunk, vocabulary: string[],
+    subject: NoteSubject | null = null,
   ): Promise<GeneratedNote> {
     return this.notes(
-      type, buildSinglePassPrompt(type, chunk, vocabulary), this.effortFor('singlePass'),
+      type, buildSinglePassPrompt(type, chunk, vocabulary, subject),
+      this.effortFor('singlePass'), subject,
     )
   }
 
@@ -431,8 +435,11 @@ export class AnthropicNoteGenerator implements NoteGenerator {
    */
   private async notes(
     type: NoteCaptureType, prompt: string, effort: GenerationEffort,
+    // Passed alongside the prompt rather than re-derived, so the schema the model must match and
+    // the prose explaining that schema can never describe two different shapes.
+    subject: NoteSubject | null,
   ): Promise<GeneratedNote> {
-    const { value, model } = await this.ask(prompt, noteSchemaFor(type), effort)
+    const { value, model } = await this.ask(prompt, noteSchemaFor(type, subject), effort)
     const validated = validateNoteSections(value)
     if (!validated.ok) throw new GenerationError(validated.error, true)
     return { sections: validated.value, ...(model ? { model } : {}) }

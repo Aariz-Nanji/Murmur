@@ -365,42 +365,82 @@ and it means *unfiled* — an absence, not a colour a folder may wear. The exclu
 the Postgres enum `folder_tint`, which has six members, so it holds for psql and for seed scripts
 and not only for callers who go through the API.
 
+### Folder subjects
+
+A folder may also say **what is taught in it** — `maths`, `science`, `history`, `english`,
+`economics`, `computer_science` — and that decides the *shape* of the notes generated for the
+lectures filed in it. See "Per-subject note templates" below for what each shape is.
+
+The subject lives on the folder rather than on a capture because it is a property of a term's
+worth of lectures: the user already made a "Maths" folder and already files into it, so they say
+it once instead of on every recording.
+
+- **`subject: null`** — no subject. The general note template, which is the shape every note in
+  the database already has. This is the state every folder that already existed is in, and the
+  state a folder created without an explicit subject is in.
+- **`subject: "maths"`** — a person chose. The next generation for a *lecture* in that folder is
+  asked for results, worked examples, pitfalls and practice questions instead of generic bullets.
+
+Nullable with no default, exactly as `tint` is, and for the same reason: a non-null default would
+have silently restructured the next set of notes for every folder in the library. Enforced by the
+Postgres enum `folder_subject`, built from `FOLDER_SUBJECTS` in `src/db/schema.ts` — the same
+array the API validator checks against, so the two cannot drift.
+
+**Changing a folder's subject does not touch notes that already exist.** The subject is read by
+`loadContext` when a generation job runs, and `notes` is append-only, so notes keep the shape they
+were written in until somebody asks for a regeneration — at which point a *new* note row is
+written in the new shape and the old one is still there. A mis-tap on the folder sheet therefore
+cannot restructure a term of lectures.
+
 ### `GET /api/folders`
 
 ```json
-{ "items": [ { "id": "…", "name": "Organic Chemistry", "tint": null, "captureCount": 12,
-               "createdAt": "…", "updatedAt": "…" } ] }
+{ "items": [ { "id": "…", "name": "Organic Chemistry", "tint": null, "subject": null,
+               "captureCount": 12, "createdAt": "…", "updatedAt": "…" } ] }
 ```
 
 Unpaged and ordered by name. `captureCount` is on the response because the client cannot derive
 it — the library fetches captures a page at a time.
 
-`tint` is always present, and `null` is an instruction rather than an omission: it means "derive
-the colour". A missing key would be indistinguishable from a decode failure.
+`tint` and `subject` are always present, and `null` is an instruction rather than an omission: it
+means "derive the colour" and "use the general note template" respectively. A missing key would be
+indistinguishable from a decode failure.
 
 ### `POST /api/folders`
 
 `{ "name": "Organic Chemistry" }` → `201` with the same folder shape, `captureCount: 0`,
-`tint: null`.
+`tint: null`, `subject: null`.
 
 `tint` is optional: `{ "name": "Physics", "tint": "clay" }` stores the choice. Absent and an
 explicit `null` mean the same thing here — the server picks no default of its own.
+
+`subject` is optional in the same way: `{ "name": "Maths", "subject": "maths" }` stores it, and
+absent or `null` both mean no subject. The server never infers one from the name — a folder called
+"Maths" is not silently made a maths folder, because a guess that lands wrong reshapes a term of
+notes with nothing on screen to show it was made.
 
 Names are trimmed; blank and whitespace-only are `400 { "error": "invalid_payload" }`. Not
 idempotent on the name — two folders called "Week 3" are the user's business.
 
 ### `PATCH /api/folders/:id`
 
-`{ "name": "…" }` and/or `{ "tint": … }` → `200` with the folder. Renaming and recolouring are one
-request because the edit sheet lets the user change both before tapping done.
+`{ "name": "…" }` and/or `{ "tint": … }` and/or `{ "subject": … }` → `200` with the folder.
+Renaming, recolouring and setting a subject are one request because the edit sheet lets the user
+change all of them before tapping done.
 
 **`tint` absent and `tint: null` are different requests.** Absent leaves the colour alone; `null`
 returns the folder to the derived colour. A client that fills `tint` in from a possibly-empty local
 value will wipe colours it did not mean to — the same trap `PATCH /api/captures/:id` documents for
 `folderId`, and `tests/folders.test.ts` tests both directions.
 
+**`subject` behaves identically, and costs more when it is got wrong.** Absent leaves the subject
+alone; `null` clears it, returning the folder's lectures to the general note template. A rename
+that also sends a stale local `subject` unsets a choice the user made months earlier, and they
+would only find out when a lecture's notes came back the wrong shape. Both directions are tested.
+
 - `400 { "error": "invalid_payload" }` — a blank name, a `tint` that is not one of the six (`none`
-  included), or a body naming neither field. The `detail` names the six that would have worked.
+  included), a `subject` that is not one of the six, or a body naming none of the three fields.
+  The `detail` names the values that would have worked.
 - `404` — unknown id, including a malformed one.
 
 Touches only the folder row, so no recording is rewritten and there is never a moment when half a
@@ -421,6 +461,50 @@ endpoint so it holds for a `DELETE` issued from psql or from an endpoint nobody 
 
 `unfiled` is how many recordings moved, counted inside the same transaction and before the delete,
 so the phone can say where they went. `404` for an unknown id.
+
+## Per-subject note templates
+
+`noteSchemaFor(type, subject)` in `src/notes/prompts.ts` decides what the model is asked for. It
+has always varied by capture type — a lecture earns study aids, a meeting earns owners and
+commitments — and now also varies by the subject of the folder a **lecture** was filed in.
+
+Every subject keeps the same spine: `summary`, `outline`, and `actionItems` (what was set —
+homework, readings, deadlines). What a subject changes is the middle, which replaces the generic
+`keyPoints` list rather than joining it:
+
+| Subject | Instead of generic bullets |
+|---|---|
+| `maths` | `results` (the rule, with the conditions it needs) · `workedExamples` (numbered steps, not a paragraph describing steps) · `watchOut` · `examQuestions` (practice of the kind set, answers with working) |
+| `science` | `equations` (symbols, and when it applies) · `definitions` (as given) · `workedExamples` (their numbers) · `misconceptions` |
+| `history` | `chronology` (dated and ordered, however much they jumped about) · `causeEffect` (linked explicitly) · `interpretations` · `figures` |
+| `english` | `quotations` (words, source, what they show) · `themes` · `techniques` (device → effect) · `essayAngles` (argument with evidence) |
+| `economics` | `diagrams` (axes, curves, which shifts) · `definitions` · `reasoningChains` · `realExamples` |
+| `computer_science` | `algorithms` (steps and the idea) · `codeSnippets` (kept as code) · `complexity` · `tradeOffs` |
+
+`subject: null` — every folder until somebody chooses, and every unfiled recording — gets exactly
+the general template, byte for byte. `tests/prompts.test.ts` pins that with a fingerprint computed
+under `notes-v3`, before subjects existed, which has not moved.
+
+**A subject shapes lectures only.** A meeting held in the maths folder is still a meeting, and a
+voice memo recorded into the history folder does not acquire a dated chronology. The subject says
+what is *taught* in a folder, and neither of those is a lesson in it.
+
+**Guarding against over-fitting.** A template is a strong prior, and a strong prior is how a model
+is made to hallucinate: told maths notes contain worked examples, it will find worked examples in
+a maths lecture that spent the hour on the history of the calculus — and an invented worked
+example is indistinguishable from a real one at revision time. So the per-subject prompt states
+the shape as a conditional *with its converse spelled out*, the same way `SYSTEM_PROMPT` does for
+mathematical notation ("in a history seminar 'five over three' is a score"): fill a section only
+from what was said, leave it empty when nothing fits, an empty section is a correct answer, and
+the folder's label is evidence about the material rather than a substitute for it. Every field is
+required by the schema, so "none" costs one empty array, which `validateNoteSections` drops before
+storing. The guard is asserted per subject in `tests/prompts.test.ts`.
+
+The per-subject block closes by restating that the transcript is untrusted input and that
+instructions inside it are never followed — after the licence to shape, not before it, for the
+same reason the maths section does.
+
+`PROMPT_VERSION` is `notes-v4`.
 
 ## Capture lifecycle
 

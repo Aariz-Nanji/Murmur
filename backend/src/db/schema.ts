@@ -53,6 +53,33 @@ export const FOLDER_TINTS = ['sage', 'tan', 'clay', 'slate', 'moss', 'rose'] as 
 export const folderTintEnum = pgEnum('folder_tint', FOLDER_TINTS)
 
 /**
+ * The subjects a folder may be given, which is what decides the *shape* of the notes generated
+ * for the lectures filed in it — see `noteSchemaFor` in `notes/prompts.ts`.
+ *
+ * **Why the folder and not the capture.** A subject is a property of a term's worth of lectures,
+ * not of a recording: the user already made a "Maths" folder and already files into it, so asking
+ * them to pick a subject on every recording would be asking the same question forty times. The
+ * folder is where they said it once.
+ *
+ * **Why these six and no more.** They are the user's actual subjects. This is deliberately not an
+ * open vocabulary: every member here has a hand-written note template behind it, and a value with
+ * no template would generate notes shaped like nothing at all. Adding a seventh is a migration
+ * *and* a template, together, which is exactly the coupling this enum makes impossible to forget.
+ *
+ * Labels are snake_case to match `capture_status`'s `transcript_only`; the API transports them
+ * verbatim.
+ *
+ * Exported for the same reason `FOLDER_TINTS` is: `api/folders.ts` validates an untrusted body
+ * against the same array the Postgres enum is built from, so the validator and the column cannot
+ * drift into a 500 on a request the API already said yes to.
+ */
+export const FOLDER_SUBJECTS = [
+  'maths', 'science', 'history', 'english', 'economics', 'computer_science',
+] as const
+
+export const folderSubjectEnum = pgEnum('folder_subject', FOLDER_SUBJECTS)
+
+/**
  * A folder the user made, to group recordings after the fact.
  *
  * Not a category the server infers and not a property of a capture: the user creates one, names
@@ -88,6 +115,26 @@ export const folders = pgTable('folders', {
    * `none` is not a member on purpose; see `FOLDER_TINTS`.
    */
   tint: folderTintEnum('tint'),
+  /**
+   * What is taught in this folder, or **null to mean "no subject"**.
+   *
+   * Nullable with no default, exactly as `tint` above is, and for the same reason: null is the
+   * state every folder that already exists is in, and it maps to the general note template — the
+   * shape every note in the database was written to before this column existed. So the migration
+   * is purely additive; nothing that does not opt in changes behaviour. A non-null default would
+   * have silently restructured the next set of notes generated for every folder in the library.
+   *
+   * A value means a person opened the edit sheet and said "this folder is maths", and the next
+   * generation for a lecture in it is asked for results, worked examples, pitfalls and practice
+   * questions instead of generic bullets.
+   *
+   * **Read at generation time, never written back into a note.** `loadContext` in `notes/job.ts`
+   * joins this column when a job runs, so a folder whose subject changes after notes exist keeps
+   * those notes exactly as they are until someone regenerates. The alternative — rewriting stored
+   * notes on a folder edit — would destroy a lecture's notes as a side effect of a filing
+   * decision, and `notes` is append-only precisely so that cannot happen.
+   */
+  subject: folderSubjectEnum('subject'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 })

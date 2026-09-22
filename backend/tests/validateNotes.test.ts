@@ -105,6 +105,122 @@ describe('validateNoteSections', () => {
   })
 })
 
+describe('validateNoteSections on subject sections', () => {
+  /**
+   * One payload carrying every section any subject can produce, as a provider would send it:
+   * every property present, because the schema makes them all required.
+   *
+   * Written out in full rather than generated, and that is the point of it. The validator names
+   * each field of each record by hand; a key spelled `conditons` there would silently drop the
+   * field forever, and nothing else in the suite would notice, because the section would still be
+   * present and still be non-empty.
+   */
+  const full = {
+    summary: 'A lecture.',
+    results: [{ name: 'Pythagoras', statement: 'a² + b² = c²', conditions: 'right-angled only' }],
+    workedExamples: [{ problem: 'Solve x² = 9', steps: ['x = ±3'], answer: 'x = ±3' }],
+    watchOut: ['The negative root is easy to lose.'],
+    equations: [{ name: 'Ohm', equation: 'V = IR', symbols: 'V volts', appliesWhen: 'ohmic' }],
+    misconceptions: [{ claim: 'Current is used up.', correction: 'It is conserved.' }],
+    chronology: [{ date: '1914', event: 'War begins.' }],
+    causeEffect: [{ cause: 'Alliances', consequence: 'Escalation', link: 'obligations' }],
+    interpretations: [{ question: 'Who is to blame?', positions: ['Fischer: Germany'] }],
+    figures: [{ name: 'Bismarck', did: 'Unified Germany.' }],
+    quotations: [{ text: 'Out, damned spot', source: 'Macbeth V.i', shows: 'her guilt' }],
+    themes: ['Guilt corrodes.'],
+    techniques: [{ device: 'Sibilance', example: 'snakes', effect: 'menace' }],
+    essayAngles: [{ argument: 'Guilt is the real punishment.', evidence: ['Out, damned spot'] }],
+    diagrams: [{ title: 'Supply and demand', axes: 'P against Q', curves: ['S', 'D'], shift: 'S left' }],
+    reasoningChains: [{ premise: 'Rates rise', steps: ['borrowing costs rise'], conclusion: 'investment falls' }],
+    realExamples: [{ example: 'UK 2022', relevance: 'inflation shock' }],
+    algorithms: [{ name: 'Mergesort', idea: 'divide and conquer', steps: ['split', 'merge'] }],
+    codeSnippets: [{ language: 'python', code: 'def f(x):\n    return x', purpose: 'identity' }],
+    complexity: [{ of: 'Mergesort', time: 'O(n log n)', space: 'O(n)', why: 'the merge buffer' }],
+    tradeOffs: [{ choice: 'Mergesort', useWhen: 'stability matters', avoidWhen: 'memory is tight' }],
+  }
+
+  it('carries every field of every subject section through unchanged', () => {
+    const result = validateNoteSections(full)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    // Compared against the input wholesale, so a dropped or renamed field fails here rather than
+    // being missed by a spot check on one property per section.
+    expect(result.value).toEqual(full)
+  })
+
+  it('drops an empty subject section rather than storing an empty array', () => {
+    // The schema makes every property required, so a lecture with no misconceptions in it arrives
+    // as `misconceptions: []`. Stored, that draws on the phone as a heading with nothing under it
+    // — which is exactly the "template became a quota" failure, rendered.
+    const result = validateNoteSections({
+      summary: 'A lecture.',
+      results: [], workedExamples: [], watchOut: [], equations: [], misconceptions: [],
+      chronology: [], causeEffect: [], interpretations: [], figures: [], quotations: [],
+      themes: [], techniques: [], essayAngles: [], diagrams: [], reasoningChains: [],
+      realExamples: [], algorithms: [], codeSnippets: [], complexity: [], tradeOffs: [],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toEqual({ summary: 'A lecture.' })
+  })
+
+  it('omits an optional field the speaker never supplied, rather than storing ""', () => {
+    // "No conditions were stated" has to be tellable from "the conditions are the empty string",
+    // because the client can only render the first if the key is absent. Same shape `actionItems`
+    // already uses for `owner`.
+    const result = validateNoteSections({
+      summary: 'A lecture.',
+      results: [{ name: '', statement: 'x > 0', conditions: '   ' }],
+      quotations: [{ text: 'Out, damned spot', source: '', shows: '' }],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.results).toEqual([{ statement: 'x > 0' }])
+    expect(result.value.quotations).toEqual([{ text: 'Out, damned spot' }])
+  })
+
+  it('drops an entry whose load-bearing field is missing, keeping the rest', () => {
+    // Malformed *entries* are dropped rather than failing the note, as everywhere else here:
+    // losing one bad quotation beats losing a lecture's notes.
+    const result = validateNoteSections({
+      summary: 'A lecture.',
+      results: [{ name: 'Named but empty', statement: '', conditions: 'x > 0' }, { statement: 'y > 0' }],
+      // The design's own rule: a device with nothing said about its effect earns nothing, so it
+      // is not stored as a bare device name either.
+      techniques: [
+        { device: 'Sibilance', example: 'snakes', effect: '' },
+        { device: 'Caesura', example: '—', effect: 'a pause that lands' },
+      ],
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value.results).toEqual([{ statement: 'y > 0' }])
+    expect(result.value.techniques).toEqual([
+      { device: 'Caesura', example: '—', effect: 'a pause that lands' },
+    ])
+  })
+
+  it('keeps a note written before subjects existed exactly as it was', () => {
+    // Every row already in `notes` was written to the old shape, and `notes` is append-only, so
+    // those rows are read back and rendered for as long as they live. Adding sections must not
+    // have made any of them invalid or changed what comes out.
+    const stored = {
+      summary: 'A lecture about cells.',
+      keyPoints: ['Mitochondria make ATP'],
+      outline: [{ heading: 'Intro', points: ['What cells are'], startMs: 0 }],
+      definitions: [{ term: 'ATP', definition: 'Adenosine triphosphate.' }],
+    }
+    const result = validateNoteSections(stored)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.value).toEqual(stored)
+  })
+})
+
 describe('validateChunkSummary', () => {
   it('accepts a well-formed summary', () => {
     const result = validateChunkSummary({ summary: 'Said things.', points: ['a', 'b'] })

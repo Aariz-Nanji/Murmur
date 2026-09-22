@@ -3,10 +3,10 @@ import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { folders, captures, transcripts, bookmarks, notes } from '@/db/schema'
 import {
-  parseFolderCreate, parseFolderUpdate, isFolderTint,
+  parseFolderCreate, parseFolderUpdate, isFolderTint, isFolderSubject,
   listFolders, createFolder, updateFolder, deleteFolder, folderExists,
 } from '@/api/folders'
-import { FOLDER_TINTS } from '@/db/schema'
+import { FOLDER_TINTS, FOLDER_SUBJECTS } from '@/db/schema'
 import { listCaptures } from '@/api/captures'
 import type { Database } from '@/db/client'
 
@@ -36,7 +36,7 @@ async function insertCapture(
 describe('parseFolderCreate', () => {
   it('trims the name before storing it', () => {
     expect(parseFolderCreate({ name: '  Organic Chemistry  ' }))
-      .toEqual({ ok: true, value: { name: 'Organic Chemistry', tint: null } })
+      .toEqual({ ok: true, value: { name: 'Organic Chemistry', tint: null, subject: null } })
   })
 
   it('rejects a name that renders as blank', () => {
@@ -61,15 +61,15 @@ describe('parseFolderCreate', () => {
     // out with no stored colour, so the phone derives it exactly as before. An explicit null on a
     // create asks the same question and gets the same answer.
     expect(parseFolderCreate({ name: 'Chem' }))
-      .toEqual({ ok: true, value: { name: 'Chem', tint: null } })
+      .toEqual({ ok: true, value: { name: 'Chem', tint: null, subject: null } })
     const explicit = parseFolderCreate({ name: 'Chem', tint: null })
-    expect(explicit).toEqual({ ok: true, value: { name: 'Chem', tint: null } })
+    expect(explicit).toEqual({ ok: true, value: { name: 'Chem', tint: null, subject: null } })
   })
 
   it('accepts each of the six assignable tints', () => {
     for (const tint of FOLDER_TINTS) {
       expect(parseFolderCreate({ name: 'Chem', tint }), tint)
-        .toEqual({ ok: true, value: { name: 'Chem', tint } })
+        .toEqual({ ok: true, value: { name: 'Chem', tint, subject: null } })
     }
   })
 
@@ -258,6 +258,169 @@ describe('updateFolder', () => {
     // `name: undefined` into the query builder would still be trusting it to drop the key.
     const folder = await createFolder(db, 'Chem')
     expect((await updateFolder(db, folder.id, { tint: 'tan' }))?.name).toBe('Chem')
+  })
+})
+
+describe('parseFolderCreate and parseFolderUpdate on subject', () => {
+  it('defaults an unmentioned subject to null, which is the general note template', () => {
+    // The additive claim at the parse layer: a folder made the way every folder has been made so
+    // far comes out with no subject, so its lectures keep getting the notes they always got.
+    expect(parseFolderCreate({ name: 'Chem' }).ok && parseFolderCreate({ name: 'Chem' }))
+      .toEqual({ ok: true, value: { name: 'Chem', tint: null, subject: null } })
+    expect(parseFolderCreate({ name: 'Chem', subject: null }))
+      .toEqual({ ok: true, value: { name: 'Chem', tint: null, subject: null } })
+  })
+
+  it('accepts each of the six subjects on a create, alongside a tint', () => {
+    for (const subject of FOLDER_SUBJECTS) {
+      expect(parseFolderCreate({ name: 'Chem', tint: 'sage', subject }), subject)
+        .toEqual({ ok: true, value: { name: 'Chem', tint: 'sage', subject } })
+    }
+  })
+
+  it('refuses a subject that has no template behind it', () => {
+    // Including the near misses, which are the ones that actually happen: a capitalised value
+    // from a picker, a plausible seventh subject, a Swift camelCase spelling of the enum label.
+    for (const subject of [
+      'physics', 'Maths', 'MATHS', ' maths', 'computerScience', 'computer science', 7, true, {},
+      ['maths'],
+    ]) {
+      expect(parseFolderCreate({ name: 'Chem', subject }).ok, JSON.stringify(subject)).toBe(false)
+      expect(parseFolderUpdate({ subject }).ok, JSON.stringify(subject)).toBe(false)
+    }
+    const rejected = parseFolderCreate({ name: 'Chem', subject: 'physics' })
+    expect(rejected.ok === false && rejected.error).toContain('subject must be one of')
+  })
+
+  it('**keeps absent and null apart on a patch**', () => {
+    // The distinction at the parse layer, where it has to survive first: `'subject' in patch` is
+    // what `updateFolder` branches on, so a parser that helpfully filled in `subject: null` here
+    // would make every rename unset the user's subject before the query builder ever saw it.
+    const renameOnly = parseFolderUpdate({ name: 'Chem' })
+    expect(renameOnly.ok && 'subject' in renameOnly.value).toBe(false)
+
+    const clear = parseFolderUpdate({ subject: null })
+    expect(clear).toEqual({ ok: true, value: { subject: null } })
+    expect(clear.ok && 'subject' in clear.value).toBe(true)
+  })
+
+  it('treats `subject: null` alone as a real edit rather than an empty body', () => {
+    // "This folder is not a subject any more" is a request, and the only way to undo a subject.
+    expect(parseFolderUpdate({ subject: null }).ok).toBe(true)
+    expect(parseFolderUpdate({}).ok).toBe(false)
+    const empty = parseFolderUpdate({})
+    expect(empty.ok === false && empty.error).toContain('subject')
+  })
+
+  it('isFolderSubject accepts exactly the six the column was built from', () => {
+    for (const subject of FOLDER_SUBJECTS) expect(isFolderSubject(subject), subject).toBe(true)
+    for (const other of ['physics', 'Maths', '', null, undefined, 7]) {
+      expect(isFolderSubject(other), JSON.stringify(other)).toBe(false)
+    }
+  })
+})
+
+describe('updateFolder on subject', () => {
+  it('**leaves a chosen subject alone when the patch does not mention it**', async () => {
+    // The assertion this feature's absent-vs-null trap is really about, and the one that fails
+    // under `subject: patch.subject ?? row.subject` at the wrong layer. A user sets Chem to
+    // science in September, fixes a typo in the name in November, and the January lecture must
+    // still come back with equations and misconceptions rather than generic bullets. Under a `??`
+    // collapse the rename silently unsets it and nothing on any screen says so.
+    const folder = await createFolder(db, 'Chem', null, 'science')
+
+    const renamed = await updateFolder(db, folder.id, { name: 'Organic Chemistry' })
+
+    expect(renamed?.name).toBe('Organic Chemistry')
+    expect(renamed?.subject).toBe('science')
+    const [stored] = await db.select().from(folders).where(eq(folders.id, folder.id))
+    expect(stored.subject).toBe('science')
+  })
+
+  it('**clears the subject when the patch says `subject: null`**', async () => {
+    // The other direction, and why absence cannot simply be read as null: this is the only way
+    // back to the general template once a subject has been chosen.
+    const folder = await createFolder(db, 'Chem', 'clay', 'science')
+
+    const cleared = await updateFolder(db, folder.id, { subject: null })
+
+    expect(cleared?.subject).toBeNull()
+    expect(cleared?.name).toBe('Chem')
+    expect(cleared?.tint).toBe('clay')   // …and the colour was not disturbed on the way past
+    const [stored] = await db.select().from(folders).where(eq(folders.id, folder.id))
+    expect(stored.subject).toBeNull()
+  })
+
+  it('leaves a subject alone when the patch only recolours, and vice versa', async () => {
+    // The two nullable columns must not reach through each other: setting one to null is not a
+    // statement about the other.
+    const folder = await createFolder(db, 'Chem', 'clay', 'science')
+
+    expect((await updateFolder(db, folder.id, { tint: null }))?.subject).toBe('science')
+    expect((await updateFolder(db, folder.id, { subject: 'maths' }))?.tint).toBeNull()
+  })
+
+  it('changes name, colour and subject in one write', async () => {
+    const folder = await createFolder(db, 'Chem', 'sage')
+    const updated = await updateFolder(db, folder.id, {
+      name: 'Further Maths', tint: 'moss', subject: 'maths',
+    })
+    expect(updated).toMatchObject({ name: 'Further Maths', tint: 'moss', subject: 'maths' })
+  })
+})
+
+describe('the subject column itself', () => {
+  it('stores the chosen subject, and null when nobody chose', async () => {
+    const chosen = await createFolder(db, 'Chem', null, 'science')
+    const none = await createFolder(db, 'Miscellany')
+
+    expect(chosen.subject).toBe('science')
+    expect(none.subject).toBeNull()
+
+    const listed = await listFolders(db)
+    expect(listed.map((f) => [f.name, f.subject]))
+      .toEqual([['Chem', 'science'], ['Miscellany', null]])
+  })
+
+  it('defaults to null on a raw insert that never heard of subjects', async () => {
+    // Additive means additive. Every insert written before this column existed — a seed script,
+    // a migration, `createFolder`'s own default — must keep producing a folder whose lectures get
+    // the general note template.
+    const [row] = await db.insert(folders).values({ name: 'Chem' }).returning()
+    expect(row.subject).toBeNull()
+  })
+
+  it('**refuses an unknown subject at the database, not merely in the validator**', async () => {
+    // The enum has six members, so a subject with no note template behind it is unstorable even
+    // by a caller that bypasses `parseFolderUpdate` entirely — psql, a seed script, an endpoint
+    // nobody has written yet. Putting the rule only in the API would make it a convention, and
+    // the failure mode is a folder whose lectures generate against a template that does not
+    // exist.
+    await expect(
+      db.insert(folders).values({ name: 'Physics', subject: 'physics' as never }).returning(),
+    ).rejects.toThrow()
+    // The camelCase spelling a client might send, which is *not* the enum label.
+    await expect(
+      db.insert(folders).values({ name: 'CS', subject: 'computerScience' as never }).returning(),
+    ).rejects.toThrow()
+    // And on the way in through an update, too.
+    const [row] = await db.insert(folders).values({ name: 'Maths' }).returning()
+    await expect(
+      db.update(folders).set({ subject: 'astrology' as never }).where(eq(folders.id, row.id)),
+    ).rejects.toThrow()
+    // The folder is untouched by the attempt, rather than left half-set.
+    const [after] = await db.select().from(folders).where(eq(folders.id, row.id))
+    expect(after.subject).toBeNull()
+  })
+
+  it('accepts every subject the API will hand it', async () => {
+    // The two lists are one list — `FOLDER_SUBJECTS` builds the Postgres enum and the validator —
+    // and this is what would catch them coming apart: a value the validator says yes to and the
+    // column says no to is a 500 on a request the API has already accepted.
+    for (const subject of FOLDER_SUBJECTS) {
+      const folder = await createFolder(db, `Folder ${subject}`, null, subject)
+      expect(folder.subject, subject).toBe(subject)
+    }
   })
 })
 

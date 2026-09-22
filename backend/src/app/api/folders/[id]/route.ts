@@ -3,7 +3,8 @@ import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
 import { updateFolder, deleteFolder, parseFolderUpdate } from '@/api/folders'
 
 /**
- * Rename a folder, recolour it, or both — the edit sheet's one request.
+ * Rename a folder, recolour it, set what is taught in it, or all three — the edit sheet's one
+ * request.
  *
  * Cheap and total: the folder row is the only thing that carries the name, so no capture is
  * rewritten and there is no window in which half a term's lectures answer to the old name.
@@ -13,6 +14,14 @@ import { updateFolder, deleteFolder, parseFolderUpdate } from '@/api/folders'
  * it is; null returns the folder to the derived colour. A client that fills `tint` in from a
  * possibly-empty local value will wipe colours it did not mean to — the same trap
  * `PATCH /api/captures/:id` documents for `folderId`.
+ *
+ * **`subject` behaves identically, and costs more when it is got wrong.** Absent leaves the
+ * subject alone; `null` clears it, returning the folder's lectures to the general note template.
+ * A client that always sends its local `subject` will unset one on the next rename.
+ *
+ * **Changing the subject never rewrites notes that already exist.** The new subject applies to
+ * the next generation and nothing before it, so a mis-tap here cannot restructure a term of
+ * lectures. See `updateFolder`.
  */
 export async function PATCH(
   request: Request,

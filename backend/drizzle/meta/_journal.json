@@ -43,6 +43,13 @@
       "when": 1789740321003,
       "tag": "0005_classy_tattoo",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1790086624109,
+      "tag": "0006_wooden_penance",
+      "breakpoints": true
     }
   ]
 }

@@ -1,11 +1,11 @@
 import { and, eq, or, lte, lt, asc, inArray, sql } from 'drizzle-orm'
 import {
-  captures, transcripts, notes, noteJobs, vocabularyTerms,
+  captures, transcripts, notes, noteJobs, vocabularyTerms, folders,
 } from '@/db/schema'
 import type { Database, DbClient } from '@/db/client'
 import type { ChunkSummary } from '@/db/types'
 import { chunkTranscript, type Chunk } from '@/notes/chunking'
-import { PROMPT_VERSION, type NoteCaptureType } from '@/notes/prompts'
+import { PROMPT_VERSION, type NoteCaptureType, type NoteSubject } from '@/notes/prompts'
 import { validateNoteSections } from '@/notes/validate'
 import {
   GenerationError, MAX_GENERATION_MS, GENERATION_PROFILES,
@@ -445,7 +445,7 @@ export async function advanceJob(
     return abandoned ? 'failed' : 'progressed'
   }
 
-  const { type, chunks, vocabulary } = context
+  const { type, subject, chunks, vocabulary } = context
 
   if (chunks.length === 0) {
     const abandoned = await tryAbandon(db, job, 'transcript is empty')
@@ -510,8 +510,8 @@ export async function advanceJob(
 
     // Step 3 — produce the notes.
     const produced = chunks.length > 1
-      ? await generator.synthesise(type, job.chunkSummaries, vocabulary)
-      : await generator.singlePass(type, chunks[0], vocabulary)
+      ? await generator.synthesise(type, job.chunkSummaries, vocabulary, subject)
+      : await generator.singlePass(type, chunks[0], vocabulary, subject)
 
     const validated = validateNoteSections(produced.sections)
     if (!validated.ok) {
@@ -732,6 +732,17 @@ export async function drainNoteJobs(
 
 interface JobContext {
   type: NoteCaptureType
+  /**
+   * What is taught in the folder this recording is filed in, or null for none.
+   *
+   * **A capture's subject is its folder's subject at the moment the notes are generated** — read
+   * here, on the job's own run, rather than copied onto the capture when it was filed. That is the
+   * whole of the rule, and both halves of it matter: a folder set to maths *after* a lecture was
+   * recorded shapes that lecture's next generation, and a folder whose subject changes after notes
+   * exist changes nothing at all, because `notes` is append-only and this function is never
+   * reached again unless somebody asks for a regeneration.
+   */
+  subject: NoteSubject | null
   chunks: Chunk[]
   vocabulary: string[]
 }
@@ -740,6 +751,15 @@ async function loadContext(db: Database, captureId: string): Promise<JobContext 
   const [capture] = await db.select().from(captures)
     .where(eq(captures.id, captureId)).limit(1)
   if (!capture) return null
+
+  // A second query rather than a join, and only when the capture is actually filed. An unfiled
+  // recording — the state every capture starts in — has no folder to ask, so the common case pays
+  // nothing, and a left join would have had to be spelled out column by column to avoid dragging
+  // two whole rows back for one nullable enum.
+  const folder = capture.folderId
+    ? (await db.select({ subject: folders.subject }).from(folders)
+      .where(eq(folders.id, capture.folderId)).limit(1))[0]
+    : undefined
 
   const [transcript] = await db.select().from(transcripts)
     .where(eq(transcripts.captureId, captureId)).limit(1)
@@ -750,6 +770,9 @@ async function loadContext(db: Database, captureId: string): Promise<JobContext 
 
   return {
     type: capture.type,
+    // `?? null`, so "no folder" and "a folder with no subject" reach the generator as the same
+    // thing — which they are: both mean the general note template.
+    subject: folder?.subject ?? null,
     chunks: chunkTranscript(transcript.segments, transcript.fullText),
     vocabulary: terms.map((t) => t.term),
   }

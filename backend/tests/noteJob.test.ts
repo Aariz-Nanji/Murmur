@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { eq, sql } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
-import { devices, captures, transcripts, notes, noteJobs, vocabularyTerms } from '@/db/schema'
+import {
+  devices, captures, transcripts, notes, noteJobs, vocabularyTerms, folders,
+} from '@/db/schema'
 import {
   enqueueNoteJob, claimNextJob, advanceJob, drainNoteJobs, queueOutlook, MAX_ATTEMPTS, backoffMs,
 } from '@/notes/job'
@@ -1106,5 +1108,93 @@ describe('queueOutlook', () => {
     const finished = await drainNoteJobs(db, () => new FakeNoteGenerator())
     expect(finished.done).toBe(1)
     expect(finished.outstanding).toBe(0)  // …and now, and only now, the caller may stop
+  })
+})
+
+// ---------------------------------------------------------------------------
+// The folder's subject
+//
+// A capture's subject is its folder's subject *at the moment the notes are generated*. Nothing
+// copies it onto the capture, and nothing rewrites a note that already exists.
+// ---------------------------------------------------------------------------
+
+/** Puts a capture in a folder, optionally one with a subject. Returns the folder id. */
+async function fileCapture(
+  captureId: string, subject: 'maths' | 'history' | null,
+): Promise<string> {
+  const [folder] = await db.insert(folders)
+    .values({ name: 'Term 1', ...(subject ? { subject } : {}) }).returning()
+  await db.update(captures).set({ folderId: folder.id }).where(eq(captures.id, captureId))
+  return folder.id
+}
+
+describe("advanceJob and the folder's subject", () => {
+  it('hands the generator the subject of the folder the recording is filed in', async () => {
+    const captureId = await seedCapture(shortTranscript)
+    await fileCapture(captureId, 'maths')
+    const generator = new FakeNoteGenerator()
+
+    await advanceJob(db, (await claimNextJob(db))!, generator)
+    await advanceJob(db, (await claimNextJob(db))!, generator)
+
+    expect(generator.calls).toEqual(['singlePass:lecture:maths'])
+  })
+
+  it('hands it no subject for an unfiled recording, or a folder nobody has set one on', async () => {
+    // Two different states that must reach the generator as the same thing, because they mean
+    // the same thing: the general note template. The call is byte-for-byte the call the pipeline
+    // made before subjects existed.
+    for (const file of [false, true]) {
+      const captureId = await seedCapture(shortTranscript)
+      if (file) await fileCapture(captureId, null)
+      const generator = new FakeNoteGenerator()
+
+      await advanceJob(db, (await claimNextJob(db))!, generator)
+      await advanceJob(db, (await claimNextJob(db))!, generator)
+
+      expect(generator.calls, file ? 'filed, no subject' : 'unfiled').toEqual(['singlePass:lecture'])
+    }
+  })
+
+  it('reaches the synthesis pass on a lecture too long to read at once', async () => {
+    // The path a real 90-minute lecture takes. A subject wired into the single pass alone would
+    // apply to short recordings and silently not to long ones.
+    const captureId = await seedCapture(longTranscript)
+    await fileCapture(captureId, 'history')
+
+    const generator = new FakeNoteGenerator()
+    await drainNoteJobs(db, () => generator)
+
+    expect(generator.calls.at(-1)).toBe('synthesise:lecture:history')
+  })
+
+  it('**changes nothing about notes that already exist**', async () => {
+    // The rule the API documents: a folder switched to a different subject after notes were
+    // written leaves those notes alone until somebody regenerates. `notes` is append-only and
+    // the subject is read only when a job runs, so this is structural rather than a promise —
+    // but it is the promise a user is relying on when they tidy their library, and a silent
+    // rewrite would destroy notes that cannot be re-derived.
+    const captureId = await seedCapture(shortTranscript)
+    const folderId = await fileCapture(captureId, null)
+    await drainNoteJobs(db, () => new FakeNoteGenerator())
+
+    const [before] = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(before).toBeDefined()
+
+    await db.update(folders).set({ subject: 'maths' }).where(eq(folders.id, folderId))
+
+    const after = await db.select().from(notes).where(eq(notes.captureId, captureId))
+    expect(after).toHaveLength(1)
+    expect(after[0].sections).toEqual(before.sections)
+    expect(after[0].generatedAt).toEqual(before.generatedAt)
+
+    // …and the new subject applies to the *next* generation, which is what makes "until
+    // regenerated" a real answer rather than "never".
+    const generator = new FakeNoteGenerator()
+    await enqueueNoteJob(db, captureId, { reason: 'user-requested' })
+    await drainNoteJobs(db, () => generator)
+    expect(generator.calls).toContain('singlePass:lecture:maths')
+    // A second note row, rather than the first one overwritten.
+    expect(await db.select().from(notes).where(eq(notes.captureId, captureId))).toHaveLength(2)
   })
 })
