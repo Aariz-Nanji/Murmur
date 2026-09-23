@@ -21,9 +21,8 @@ nothing at all when headphones are on. It needs system-audio capture.
 
 Non-goals, decided rather than deferred:
 
-- **No auto-detection of meetings.** Guessing when a call starts, and being wrong, is worse than
-  a button — both directions are bad. A missed class is a lost lecture; a recording that starts
-  itself during something private is worse.
+- **Nothing ever starts recording on its own.** See *Noticing a meeting* below: the app may
+  notice and offer, but only a tap begins a recording.
 - **No separate Mac note format.** Subject templates are server-side, so the Mac inherits them.
 - **No Catalyst port of the iPhone app.** It cannot capture system audio, it would abandon the
   dictation app, and it would look like a phone in a window.
@@ -72,6 +71,45 @@ Output must match what the transcription pipeline expects: **16 kHz mono Float32
 `AudioFormat` on iOS. ScreenCaptureKit delivers `CMSampleBuffer`s at the device's rate, so the
 conversion happens in capture, not in the pipeline.
 
+## Noticing a meeting
+
+The app notices a call has started and **offers** to record. It never starts by itself.
+
+That distinction is the whole design. Auto-starting is unacceptable in both directions: a
+recording that begins during something private is a serious failure, and one that silently does
+not begin costs a lecture. A prompt makes being wrong cheap — a false positive is a dismissal.
+
+**The signal is the microphone, confirmed by a meeting app.** CoreAudio's
+`kAudioDevicePropertyDeviceIsRunningSomewhere` reports when another process holds the input
+device. That is the strongest available evidence that a call is happening *right now*, and it is
+app-agnostic — Zoom, Teams, Meet in a browser, anything. Confirming that a known meeting
+application is running removes the obvious false positives (Voice Memos, a dictation tool, this
+app's own dictation path).
+
+Rejected alternatives:
+
+- **Meeting app running, alone.** Teams is always running. Useless.
+- **Calendar events.** What Granola leans on. Accurate for people who keep a calendar, useless
+  otherwise, and it costs a Calendar permission this design otherwise does not need.
+- **Audio playing from a meeting app.** Misses a class joined muted before anyone has spoken.
+
+### What the prompt must do
+
+- **Never steal focus.** The user is in a class. A modal that grabs the keyboard mid-lecture is
+  worse than not having the feature. It reuses the existing floating HUD, which already knows
+  how to be unobtrusive.
+- **Time out.** Roughly 30 seconds, then it disappears. An unanswered prompt is an answer.
+- **Distinguish "Not now" from "Never for this app".** Dismissing the same prompt every week for
+  a recurring private call turns a feature into an irritation.
+- **Never imply recording has started.** Nothing is captured until the user says so, and the
+  wording must not suggest otherwise.
+
+It will occasionally fire during a personal call. That is acceptable precisely because nothing
+happens until a deliberate tap.
+
+Belongs in **Phase 1**: it is the difference between a feature the user remembers to use and one
+they forget until after the class.
+
 ### Durability, designed in rather than fixed later
 
 **A recording must be durably recorded before anything that can fail.** On 2026-09-22 the iPhone
@@ -93,9 +131,11 @@ The Mac shares that pipeline and would reproduce the bug faithfully. So:
 
 Each phase is shippable on its own.
 
-**Phase 1 — capture.** System audio plus microphone, mixed, written durably, synced to the same
-server. Uses the existing menu bar and HUD. No library. This is the phase that delivers the
-value: record an online class on the Mac, read the notes on the phone.
+**Phase 1 — capture, and noticing.** System audio plus microphone, mixed, written durably,
+synced to the same server. The meeting prompt ships here too: it is the difference between a
+feature remembered and one discovered after the class. Uses the existing menu bar and HUD. No
+library. This is the phase that delivers the value: record an online class on the Mac, read the
+notes on the phone.
 
 **Phase 2 — the library window.** Folder sidebar, lecture list, note detail pane. Reading only.
 
@@ -107,11 +147,15 @@ value: record an online class on the Mac, read the notes on the phone.
 2. The user's own spoken question appears in the transcript.
 3. Killing the app mid-recording costs seconds, not the recording — verified by actually killing it.
 4. A missing speech model produces a visible, retryable state, never a silent loss.
-5. Dictation continues to work exactly as it does now.
+5. Dictation continues to work exactly as it does now — including that its own use of the
+   microphone never triggers the meeting prompt.
 6. The Mac library is recognisably the same product as the phone, without sharing a view.
+7. Joining a Teams call raises the prompt without stealing focus, and dismissing it records
+   nothing at all.
 
 ## Open questions
 
 - Is `FrostedBackdrop` portable, or does the Mac want a quieter treatment behind a window?
 - Does the HUD need a different shape for a 90-minute class than for a 5-second dictation?
 - Where does the Mac put audio, and does an 8× LPCM file change the disk-guard arithmetic?
+- Which applications count as "a meeting app", and is that list user-editable or fixed?
