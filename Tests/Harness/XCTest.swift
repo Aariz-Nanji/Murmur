@@ -340,3 +340,35 @@ public func runTestCase(
         TestReporter.record("tearDownWithError threw: \(error)", file: #filePath, line: #line)
     }
 }
+
+/// The `@MainActor`-suite counterpart of `runTestCase(_:_:)`.
+///
+/// A suite marked `@MainActor` isolates its instances, so building one in the registry's
+/// nonisolated closure and only later calling into it — the shape `runTestCase(_:_:)` uses —
+/// makes the instance a non-`Sendable` value crossing into this actor mid-flight, which Swift 6's
+/// region checker rejects as a data-race risk. Taking the *type* instead and constructing the
+/// instance in here, already on the actor, means nothing non-`Sendable` ever crosses a boundary.
+@MainActor
+public func runTestCase<T: XCTestCase>(
+    onMainActor type: T.Type,
+    _ body: @MainActor (T) async throws -> Void
+) async {
+    let instance = type.init()
+    do {
+        try instance.setUpWithError()
+        instance.setUp()
+        try await body(instance)
+    } catch is XCTUnwrapError {
+        // Already recorded at the XCTUnwrap call site, with the right line. Recording again here
+        // would report the same failure twice.
+    } catch {
+        TestReporter.record("test threw an unexpected error: \(error)", file: #filePath, line: #line)
+    }
+
+    instance.tearDown()
+    do {
+        try instance.tearDownWithError()
+    } catch {
+        TestReporter.record("tearDownWithError threw: \(error)", file: #filePath, line: #line)
+    }
+}

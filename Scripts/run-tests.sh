@@ -74,6 +74,7 @@ EXCLUDED_SOURCES=(
 SOURCES=(
   Sources/MurmurCore/Input/HotkeyStateMachine.swift
   Sources/MurmurCore/Meetings/MeetingSignal.swift
+  Sources/MurmurCore/Meetings/MeetingWatcher.swift
 )
 
 while IFS= read -r found; do
@@ -124,10 +125,21 @@ REGISTRY="$OUT/tests/GeneratedRegistry.swift"
   echo "func makeRegisteredTests() -> [RegisteredTest] {"
   echo "    ["
   awk '
+    # A bare "@MainActor" line immediately before the class decl means every method on it —
+    # even a plain synchronous `func test...()` — is actor-isolated, so calling it from the
+    # registry (which runs outside that actor) is itself a suspension point and needs `await`,
+    # exactly as if the method had been declared `async`. Reset once consumed by the class line
+    # below so it does not leak onto the next suite.
+    /^[[:space:]]*@MainActor[[:space:]]*$/ {
+      suiteIsMainActor = 1
+      next
+    }
     # Track the suite currently being read. Matches "final class X: XCTestCase" and friends.
     /^[[:space:]]*(public |internal |private |fileprivate )?(final )?class [A-Za-z0-9_]+[[:space:]]*:[[:space:]]*XCTestCase/ {
       match($0, /class [A-Za-z0-9_]+/)
       suite = substr($0, RSTART + 6, RLENGTH - 6)
+      classIsMainActor = suiteIsMainActor
+      suiteIsMainActor = 0
       next
     }
     # Zero-argument methods named test*. Helper methods (`private func produce()`) do not match,
@@ -143,7 +155,13 @@ REGISTRY="$OUT/tests/GeneratedRegistry.swift"
       if ($0 ~ /throws/) prefix = "try "
       if ($0 ~ /\)[[:space:]]*(async|async throws)/) prefix = prefix "await "
 
-      printf "        RegisteredTest(suite: \"%s\", name: \"%s\", run: { let instance = %s(); await runTestCase(instance) { %sinstance.%s() } }),\n", suite, name, suite, prefix, name
+      # A `@MainActor` suite needs its instance constructed on the actor too — see
+      # `runTestCase(onMainActor:_:)` in XCTest.swift for why the plain form does not typecheck.
+      if (classIsMainActor) {
+        printf "        RegisteredTest(suite: \"%s\", name: \"%s\", run: { await runTestCase(onMainActor: %s.self) { %s$0.%s() } }),\n", suite, name, suite, prefix, name
+      } else {
+        printf "        RegisteredTest(suite: \"%s\", name: \"%s\", run: { let instance = %s(); await runTestCase(instance) { %sinstance.%s() } }),\n", suite, name, suite, prefix, name
+      }
     }
   ' "$OUT/tests"/*.swift
   echo "    ]"
