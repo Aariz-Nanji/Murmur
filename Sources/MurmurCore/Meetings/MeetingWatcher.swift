@@ -97,8 +97,11 @@ public final class MeetingWatcher {
             ourOwnDictationActive: dictationIsActive,
             suppressed: suppressed
         ) else {
-            // The call ended (or never qualified). Arm for the next one.
-            if !micInUse { offering = false }
+            // The call ended, or never qualified — including the case where the mic is still
+            // held but the meeting app went away (Zoom quit mid-call while a browser tab kept
+            // the input device). Reset unconditionally: keying this on `micInUse` alone leaves
+            // `offering` stuck true and the next real meeting is never offered.
+            offering = false
             return
         }
 

@@ -57,6 +57,26 @@ final class MeetingWatcherTests: XCTestCase {
         XCTAssertTrue(offers.isEmpty)
     }
 
+    /// The mic can stay held after the meeting app that triggered the offer goes away — Zoom
+    /// quits mid-call while a browser tab keeps the input device. Resetting `offering` only when
+    /// the mic itself drops would leave it stuck true, and the next real meeting would never be
+    /// offered.
+    func testOffersAgainIfTheAppDisappearsWhileTheMicStaysHeld() {
+        let env = FakeEnvironment()
+        let watcher = MeetingWatcher(environment: env)
+        var offers: [String] = []
+        watcher.onOffer = { offers.append($0) }
+
+        env.micInUse = true; env.running = ["us.zoom.xos"]
+        watcher.poll()
+        env.running = []
+        watcher.poll()
+        env.running = ["us.zoom.xos"]
+        watcher.poll()
+
+        XCTAssertEqual(offers.count, 2)
+    }
+
     func testDictationNeverOffers() {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env)

@@ -128,8 +128,7 @@ REGISTRY="$OUT/tests/GeneratedRegistry.swift"
     # A bare "@MainActor" line immediately before the class decl means every method on it —
     # even a plain synchronous `func test...()` — is actor-isolated, so calling it from the
     # registry (which runs outside that actor) is itself a suspension point and needs `await`,
-    # exactly as if the method had been declared `async`. Reset once consumed by the class line
-    # below so it does not leak onto the next suite.
+    # exactly as if the method had been declared `async`.
     /^[[:space:]]*@MainActor[[:space:]]*$/ {
       suiteIsMainActor = 1
       next
@@ -142,6 +141,15 @@ REGISTRY="$OUT/tests/GeneratedRegistry.swift"
       suiteIsMainActor = 0
       next
     }
+    # A pending "@MainActor" is only meant to describe the very next declaration. Left alone it
+    # survives blank lines and other attributes and then attaches itself to the next XCTestCase
+    # class the awk pass happens to reach — a helper class or a free function marked
+    # `@MainActor` earlier in the file, or even in an earlier file in the glob, would otherwise
+    # mislabel an unrelated suite. Clear it on anything that is not blank and not another
+    # attribute line.
+    /^[[:space:]]*$/ { next }
+    /^[[:space:]]*@[A-Za-z_]/ { next }
+    { suiteIsMainActor = 0 }
     # Zero-argument methods named test*. Helper methods (`private func produce()`) do not match,
     # and neither do setUp/tearDown overrides.
     /^[[:space:]]*func test[A-Za-z0-9_]*\(\)/ {
