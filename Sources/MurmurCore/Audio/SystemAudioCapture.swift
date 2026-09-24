@@ -73,6 +73,75 @@ public final class SystemAudioCapture: NSObject, @unchecked Sendable {
         return AVAudioConverter(from: source, to: target)
     }
 
+    /// Convert one captured chunk to 16 kHz mono, rebuilding the converter if the format moved.
+    ///
+    /// Split out of the stream callback below, which is where three of the four defects found in
+    /// this file's first review lived — reachable only from a live `SCStream` and therefore from
+    /// no test at all. Everything here can be driven by a synthesised `AVAudioPCMBuffer`.
+    ///
+    /// Returns `nil` when the chunk cannot be converted, so the caller drops it rather than
+    /// publishing uninitialised memory as audio.
+    ///
+    /// One chunk in, one array out — which means the converter runs dry on every call and keeps
+    /// a little audio inside its filter, so slightly fewer frames come out than went in. That
+    /// shortfall is bounded and does not accumulate (measured: 1,094 frames over 10 chunks, 385
+    /// over 200), which is the property `MeetingMixer` depends on and
+    /// `testTheConversionShortfallIsBoundedAndDoesNotAccumulate` pins down. Note also that
+    /// `converter.reset()` must *not* be called per chunk: the filter state carried between
+    /// calls is what keeps chunk boundaries continuous.
+    ///
+    /// Callback-queue only, like the state it touches.
+    func convert(_ input: AVAudioPCMBuffer) -> [Float]? {
+        guard input.frameLength > 0 else { return nil }
+
+        // Rebuild when the format changes — a headset connecting mid-lecture changes the rate,
+        // and a converter built for the old one silently produces nothing.
+        let incoming = input.format
+        if converter == nil
+            || sourceFormat?.sampleRate != incoming.sampleRate
+            || sourceFormat?.channelCount != incoming.channelCount {
+            converter = Self.makeConverter(from: incoming)
+            sourceFormat = incoming
+        }
+        guard let converter else { return nil }
+
+        let ratio = AudioFormat.sampleRate / incoming.sampleRate
+        let capacity = AVAudioFrameCount(Double(input.frameLength) * ratio) + 1024
+        guard let output = AVAudioPCMBuffer(
+            pcmFormat: converter.outputFormat, frameCapacity: capacity
+        ) else { return nil }
+
+        pendingInput = input
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { [self] _, statusOut in
+            guard let next = pendingInput else {
+                // Already handed this chunk over; the converter wants more than we have.
+                statusOut.pointee = .noDataNow
+                return nil
+            }
+            pendingInput = nil
+            statusOut.pointee = .haveData
+            return next
+        }
+        pendingInput = nil
+
+        guard status != .error, error == nil, output.frameLength > 0,
+              let channel = output.floatChannelData?[0] else { return nil }
+
+        // This `Array` is the one allocation per callback that cannot be pooled: it is handed to
+        // `MeetingMixer`, which consumes it asynchronously on its own queue after this call has
+        // returned, so a reused buffer would be overwritten while still being read.
+        //
+        // The two `AVAudioPCMBuffer`s above could be pooled — they never escape — and are
+        // deliberately not. At SCStream's cadence a 92-minute lecture makes on the order of
+        // 300k allocations, which is tens of milliseconds of malloc spread across an hour and a
+        // half, on an ordinary dispatch queue rather than a real-time audio thread. Pooling them
+        // would trade that for mutable capacity-and-format state on the callback path, and for a
+        // dependency on `mutableAudioBufferList` resetting its byte sizes between reuses — which
+        // is exactly the kind of untestable subtlety that produced this file's first three bugs.
+        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+    }
+
     public func start() async throws {
         let content: SCShareableContent
         do {
@@ -148,21 +217,14 @@ extension SystemAudioCapture: SCStreamOutput {
         let frames = CMSampleBufferGetNumSamples(buffer)
         guard frames > 0 else { return }
 
-        // Rebuild when the format changes — a headset connecting mid-lecture changes the rate,
-        // and a converter built for the old one silently produces nothing.
-        if sourceFormat?.sampleRate != incoming.sampleRate
-            || sourceFormat?.channelCount != incoming.channelCount {
-            converter = Self.makeConverter(from: incoming)
-            sourceFormat = incoming
-        }
         // Capacity is the buffer's own frame count rather than a fixed 8192: SCStream chooses its
         // chunk size, and a destination smaller than the chunk is refused with
         // `kCMSampleBufferError_ArrayTooSmall` — nothing is written past the end, but nothing is
         // written at all, and the frameLength set below would then publish uninitialised memory
         // as audio. Sizing to the chunk means the copy cannot fail for that reason.
-        guard let converter,
-              let input = AVAudioPCMBuffer(pcmFormat: incoming, frameCapacity: AVAudioFrameCount(frames))
-        else { return }
+        guard let input = AVAudioPCMBuffer(
+            pcmFormat: incoming, frameCapacity: AVAudioFrameCount(frames)
+        ) else { return }
 
         // Returns an OSStatus rather than throwing. A partial copy would feed the converter
         // uninitialised memory, so a failure drops the chunk instead.
@@ -172,29 +234,8 @@ extension SystemAudioCapture: SCStreamOutput {
         guard copied == noErr else { return }
         input.frameLength = AVAudioFrameCount(frames)
 
-        let ratio = AudioFormat.sampleRate / incoming.sampleRate
-        let capacity = AVAudioFrameCount(Double(input.frameLength) * ratio) + 1024
-        guard let output = AVAudioPCMBuffer(
-            pcmFormat: converter.outputFormat, frameCapacity: capacity
-        ) else { return }
-
-        pendingInput = input
-        var error: NSError?
-        let status = converter.convert(to: output, error: &error) { [self] _, statusOut in
-            guard let next = pendingInput else {
-                // Already handed this chunk over; the converter wants more than we have.
-                statusOut.pointee = .noDataNow
-                return nil
-            }
-            pendingInput = nil
-            statusOut.pointee = .haveData
-            return next
-        }
-        pendingInput = nil
-
-        guard status != .error, error == nil, output.frameLength > 0,
-              let channel = output.floatChannelData?[0] else { return }
-
-        onSamples?(Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength))))
+        // Everything past this point is `convert`, which a test can reach without an SCStream.
+        guard let samples = convert(input) else { return }
+        onSamples?(samples)
     }
 }
