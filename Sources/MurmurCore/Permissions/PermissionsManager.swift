@@ -111,11 +111,13 @@ public final class PermissionsManager {
     private var pollTimer: Timer?
     private var lastAccessibility: Status = .notDetermined
     private var lastInputMonitoring: Status = .notDetermined
+    private var lastScreenRecording = false
 
     public init() {
         refresh()
         lastAccessibility = accessibility
         lastInputMonitoring = inputMonitoring
+        lastScreenRecording = screenRecordingGranted
     }
 
     // MARK: - Reading state
@@ -148,8 +150,15 @@ public final class PermissionsManager {
         // A grant that appears while we're running means our event tap was created without it.
         if lastAccessibility != .granted && accessibility == .granted { needsRelaunch = true }
         if lastInputMonitoring != .granted && inputMonitoring == .granted { needsRelaunch = true }
+        // Screen Recording is the same story and is detected the same way — and this, not the
+        // return value of `CGRequestScreenCaptureAccess()`, is where it is normally caught. That
+        // call returns before the user has answered its alert, so the realistic sequence is:
+        // alert appears (or the user goes to System Settings), the 1 Hz poll keeps calling
+        // `refresh()`, and the flip is seen here several ticks later.
+        if !lastScreenRecording && screenRecordingGranted { needsRelaunch = true }
         lastAccessibility = accessibility
         lastInputMonitoring = inputMonitoring
+        lastScreenRecording = screenRecordingGranted
     }
 
     private static func microphoneStatus() -> Status {
@@ -236,14 +245,14 @@ public final class PermissionsManager {
     ///
     /// Screen Recording also shares Accessibility's relaunch problem: macOS decides what a
     /// process may capture when it first asks, so ticking the box mid-session does not bless the
-    /// running copy. That reuses `needsRelaunch` and `relaunch()` — there is no second mechanism.
+    /// running copy. Setting `needsRelaunch` is `refresh()`'s job, not this method's — by the
+    /// time the user has answered the alert this call has long since returned, so the flip is
+    /// seen by the poll. There is no second mechanism; `relaunch()` still does the work.
     @discardableResult
     public func requestScreenRecording() -> Bool {
         if !screenRecordingGranted {
             _ = CGRequestScreenCaptureAccess()
-            let wasGranted = screenRecordingGranted
             refresh()
-            if !wasGranted && screenRecordingGranted { needsRelaunch = true }
             if !screenRecordingGranted { openScreenRecordingSettings() }
         }
         murmurLog(.info, Log.permissions, "permissions",

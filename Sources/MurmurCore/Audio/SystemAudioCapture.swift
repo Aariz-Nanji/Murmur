@@ -2,6 +2,7 @@
 // synchronously on the calling thread despite being typed @Sendable — same reason
 // `AudioRecorder` reaches for @preconcurrency.
 @preconcurrency import AVFoundation
+import CoreGraphics
 import Foundation
 import MurmurKit
 import ScreenCaptureKit
@@ -52,7 +53,12 @@ public final class SystemAudioCapture: NSObject, @unchecked Sendable {
     /// concerned. Confining it to the sample-handler queue is both correct and quiet.
     private var pendingInput: AVAudioPCMBuffer?
 
-    /// Delivered as samples arrive, on the stream's own queue.
+    /// Delivered as samples arrive, on the stream's own queue — not the main actor.
+    ///
+    /// Set this before `start()` and never reassign it while capture is running: it is read on
+    /// the sample-handler queue, so a reassignment from another thread mid-lecture is a race the
+    /// `@unchecked` above is promising does not happen. Stopping and restarting is the safe way
+    /// to change where samples go.
     public var onSamples: (([Float]) -> Void)?
 
     /// Built once per source format. Exposed so the conversion — where the bugs are — is testable
@@ -74,12 +80,28 @@ public final class SystemAudioCapture: NSObject, @unchecked Sendable {
                 false, onScreenWindowsOnly: false
             )
         } catch {
-            // SCShareableContent is the call that fails when Screen Recording is not granted.
             murmurLog(.error, Log.audio, "audio",
                       "shareable content unavailable: \(error.localizedDescription)")
-            throw CaptureError.permissionDenied
+            // SCShareableContent is the call that fails when Screen Recording is not granted,
+            // but it is not the *only* reason it fails — the window server can decline for
+            // transient reasons too. Telling someone to go grant a permission they already
+            // granted sends them into System Settings to stare at a ticked box, so the missing
+            // permission has to be established rather than assumed. Preflight is the direct
+            // answer; `userDeclined` is ScreenCaptureKit's own way of saying the same thing and
+            // covers a denial that lands between the preflight and the throw.
+            if !CGPreflightScreenCaptureAccess()
+                || (error as NSError).code == SCStreamError.Code.userDeclined.rawValue {
+                throw CaptureError.permissionDenied
+            }
+            throw CaptureError.streamFailed(error.localizedDescription)
         }
-        guard let display = content.displays.first else { throw CaptureError.noDisplay }
+        guard let display = content.displays.first else {
+            // An empty display list is the other face of a denial: on some macOS versions
+            // SCShareableContent returns successfully with nothing in it rather than throwing.
+            // Preflight is what tells the two apart, so the user gets "grant the permission"
+            // instead of the baffling "no display was available" on a Mac with a screen.
+            throw CGPreflightScreenCaptureAccess() ? CaptureError.noDisplay : .permissionDenied
+        }
 
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let config = SCStreamConfiguration()
@@ -134,7 +156,10 @@ extension SystemAudioCapture: SCStreamOutput {
             sourceFormat = incoming
         }
         // Capacity is the buffer's own frame count rather than a fixed 8192: SCStream chooses its
-        // chunk size, and a copy into a buffer smaller than the chunk would be a silent overrun.
+        // chunk size, and a destination smaller than the chunk is refused with
+        // `kCMSampleBufferError_ArrayTooSmall` — nothing is written past the end, but nothing is
+        // written at all, and the frameLength set below would then publish uninitialised memory
+        // as audio. Sizing to the chunk means the copy cannot fail for that reason.
         guard let converter,
               let input = AVAudioPCMBuffer(pcmFormat: incoming, frameCapacity: AVAudioFrameCount(frames))
         else { return }
