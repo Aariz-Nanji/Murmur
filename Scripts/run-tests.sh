@@ -145,10 +145,12 @@ REGISTRY="$OUT/tests/GeneratedRegistry.swift"
     # survives blank lines and other attributes and then attaches itself to the next XCTestCase
     # class the awk pass happens to reach — a helper class or a free function marked
     # `@MainActor` earlier in the file, or even in an earlier file in the glob, would otherwise
-    # mislabel an unrelated suite. Clear it on anything that is not blank and not another
-    # attribute line.
+    # mislabel an unrelated suite. Clear it on anything that is not blank, not another attribute,
+    # and not a comment — a doc comment between the attribute and the class it documents
+    # (`@MainActor` / `/// why` / `final class X`) is ordinary Swift and must not drop the flag.
     /^[[:space:]]*$/ { next }
     /^[[:space:]]*@[A-Za-z_]/ { next }
+    /^[[:space:]]*(\/\/|\/\*)/ { next }
     { suiteIsMainActor = 0 }
     # Zero-argument methods named test*. Helper methods (`private func produce()`) do not match,
     # and neither do setUp/tearDown overrides.
