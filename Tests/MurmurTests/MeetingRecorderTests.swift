@@ -113,6 +113,71 @@ final class MeetingRecorderTests: XCTestCase {
         XCTAssertEqual(try Self.samples(of: url).count, 400)
     }
 
+    /// The case that decides whether a stall costs alignment permanently.
+    ///
+    /// The microphone delivers a little, then stalls long enough to overflow the lead tolerance
+    /// — so some of its span is written with silence standing in for it — and then comes back.
+    /// Its returning audio must land at the position the padding advanced the timeline to. If a
+    /// stall left the two streams offset from each other, every later sample would sit at the
+    /// wrong moment and a second stall would double the error.
+    func testAudioAfterAStallLandsWhereTheSilenceLeftOff() throws {
+        let url = MeetingAudioFile.url(for: UUID())
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
+        let stall = MeetingMixer.maxLeadFrames
+        let before = 100
+
+        // 100 frames of microphone, then three seconds of system audio with nothing to mix into
+        // most of it.
+        mixer.appendMicrophone([Float](repeating: 0.25, count: before))
+        mixer.appendSystem([Float](repeating: 0.5, count: 48_000))
+        mixer.waitForPendingWrites()
+
+        // Everything past the tolerance is released: mixed where the microphone reached, system
+        // alone after that.
+        let released = 48_000 - stall
+        XCTAssertEqual(mixer.framesWritten, released)
+
+        // The microphone returns and covers the rest.
+        mixer.appendMicrophone([Float](repeating: 0.25, count: 48_000 - released))
+        try mixer.finish()
+
+        let samples = try Self.samples(of: url)
+        XCTAssertEqual(samples.count, 48_000)
+        XCTAssertEqual(samples[0], 0.75, accuracy: 0.0001, "the microphone was present here")
+        XCTAssertEqual(samples[before - 1], 0.75, accuracy: 0.0001)
+        XCTAssertEqual(samples[before], 0.5, accuracy: 0.0001, "the stall starts here")
+        XCTAssertEqual(samples[released - 1], 0.5, accuracy: 0.0001, "the stall ends here")
+        XCTAssertEqual(samples[released], 0.75, accuracy: 0.0001,
+                       "returning microphone audio must resume exactly where the silence ended")
+        XCTAssertEqual(samples[47_999], 0.75, accuracy: 0.0001)
+    }
+
+    /// Repeated stalls must not compound. If each one left a residual offset, the third would be
+    /// three times as wrong as the first.
+    func testRepeatedStallsDoNotCompound() throws {
+        let url = MeetingAudioFile.url(for: UUID())
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
+        for round in 1...3 {
+            mixer.appendMicrophone([Float](repeating: 0.25, count: 100))
+            mixer.appendSystem([Float](repeating: 0.5, count: 48_000))
+            mixer.waitForPendingWrites()
+
+            // The lag behind the leading source is a *constant* — one tolerance, never one per
+            // stall. A residual offset left by each stall would show up here as a shortfall
+            // growing by the same amount every round.
+            XCTAssertEqual(mixer.framesWritten, round * 48_000 - MeetingMixer.maxLeadFrames,
+                           "stall \(round) left the streams further apart than stall \(round - 1)")
+        }
+        try mixer.finish()
+
+        // Three seconds of system audio three times over, nothing gained and nothing lost.
+        XCTAssertEqual(try Self.samples(of: url).count, 3 * 48_000)
+    }
+
     /// A source that stops delivering must not hold the recording hostage, and must not let the
     /// other source's backlog grow without bound — 90 minutes of held-back audio is the very
     /// in-memory accumulation this recorder exists to avoid.
@@ -150,6 +215,68 @@ final class MeetingRecorderTests: XCTestCase {
 
         try mixer.finish()
         XCTAssertEqual(try Self.samples(of: url), [Float](repeating: 0.5, count: 320))
+    }
+
+    /// Writing the microphone off must not throw away what it already delivered. Up to the full
+    /// stall tolerance can be sitting in its buffer at that moment — two seconds of the user's
+    /// question, discarded at the exact moment the app decides the microphone is gone.
+    func testWritingOffTheMicrophoneKeepsTheAudioItAlreadyDelivered() throws {
+        let url = MeetingAudioFile.url(for: UUID())
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
+        mixer.appendMicrophone([Float](repeating: 0.25, count: 100))
+        mixer.appendSystem([Float](repeating: 0.5, count: 50))
+        mixer.waitForPendingWrites()
+        XCTAssertEqual(mixer.framesWritten, 50, "only the span the system has covered so far")
+
+        mixer.microphoneWillNotArrive()
+        try mixer.finish()
+
+        let samples = try Self.samples(of: url)
+        XCTAssertEqual(samples.count, 100, "the microphone's remaining 50 frames were dropped")
+        XCTAssertEqual(samples[0], 0.75, accuracy: 0.0001)
+        XCTAssertEqual(samples[49], 0.75, accuracy: 0.0001)
+        XCTAssertEqual(samples[50], 0.25, accuracy: 0.0001, "microphone alone past the system's end")
+        XCTAssertEqual(samples[99], 0.25, accuracy: 0.0001)
+    }
+
+    /// A microphone written off after one failed device change can come back on the next one.
+    ///
+    /// If being written off were a one-way latch, the revived tap would feed a buffer the drain
+    /// no longer reads: ~345 MB of growth over 90 minutes *and* the user's voice silently absent
+    /// from the whole lecture. While it is out of the mix its audio is dropped, not queued.
+    func testAMicrophoneThatComesBackIsMixedAgain() throws {
+        let url = MeetingAudioFile.url(for: UUID())
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
+        mixer.appendMicrophone([Float](repeating: 0.25, count: 100))
+        mixer.appendSystem([Float](repeating: 0.5, count: 100))
+        mixer.waitForPendingWrites()
+        XCTAssertEqual(mixer.framesWritten, 100)
+
+        mixer.microphoneWillNotArrive()
+        // A tap still firing after it was written off. Deliberately a different amplitude: if it
+        // were queued rather than dropped it would resurface later as 0.5 + 0.5 clamped to 1.0.
+        mixer.appendMicrophone([Float](repeating: 0.5, count: 200))
+        mixer.appendSystem([Float](repeating: 0.5, count: 200))
+        mixer.waitForPendingWrites()
+        XCTAssertEqual(mixer.framesWritten, 300, "system audio must not wait for a dead microphone")
+
+        mixer.microphoneDidResume()
+        mixer.appendSystem([Float](repeating: 0.5, count: 300))
+        mixer.appendMicrophone([Float](repeating: 0.25, count: 300))
+        try mixer.finish()
+
+        let samples = try Self.samples(of: url)
+        XCTAssertEqual(samples.count, 600)
+        XCTAssertEqual(samples[0], 0.75, accuracy: 0.0001, "mixed before the microphone died")
+        XCTAssertEqual(samples[100], 0.5, accuracy: 0.0001, "system alone while it was gone")
+        XCTAssertEqual(samples[299], 0.5, accuracy: 0.0001)
+        XCTAssertEqual(samples[300], 0.75, accuracy: 0.0001,
+                       "mixed again once it came back, and not against stale audio")
+        XCTAssertEqual(samples[599], 0.75, accuracy: 0.0001)
     }
 
     /// Summing two loud sources exceeds 1.0 constantly; a wrapped sample is a click the

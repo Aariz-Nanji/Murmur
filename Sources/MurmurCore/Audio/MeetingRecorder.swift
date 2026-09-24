@@ -51,16 +51,24 @@ public final class MeetingRecorder {
     /// HUD keeps claiming to be recording; this number stops, which is the truth.
     public private(set) var elapsed: TimeInterval = 0
 
-    /// The first write error of the session, if there was one, so the caller can warn about a
-    /// full disk. The recording is *not* abandoned when this is set — a partially written
-    /// lecture is still a lecture, and throwing the URL away is the failure this file exists to
-    /// prevent.
+    /// The first write error of the session, set **as it happens** rather than at the end.
+    ///
+    /// A disk that fills at minute 3 has to be visible at minute 3. Reporting it only from
+    /// `stop()` would let the user go on believing an hour is being captured while every write
+    /// fails, which is the same silent loss in a slower form. `onWriteFailure` is the push
+    /// version for a HUD that needs to react.
+    ///
+    /// The recording is *not* abandoned when this is set — a partially written lecture is still
+    /// a lecture, and throwing the URL away is the failure this file exists to prevent.
     public private(set) var writeFailure: Error?
 
     public private(set) var isRecording = false
 
     /// Called on the main actor whenever `level` or `elapsed` changes (~30×/second).
     public var onProgress: (@MainActor (Float, TimeInterval) -> Void)?
+
+    /// Called on the main actor once, the moment a write first fails.
+    public var onWriteFailure: (@MainActor (Error) -> Void)?
 
     public init() {}
 
@@ -78,6 +86,12 @@ public final class MeetingRecorder {
         let writer = try MeetingAudioFile.open(at: url)
 
         wantsMicrophone = captureMicrophone
+        // Cleared here rather than at the end of `start`: the mixer reports failures the moment
+        // they happen, and the microphone tap can be delivering before `start` has returned.
+        writeFailure = nil
+        level = 0
+        elapsed = 0
+
         let microphone = captureMicrophone ? prepareMicrophone() : nil
         if captureMicrophone && microphone == nil {
             murmurLog(.error, Log.audio, "audio",
@@ -93,6 +107,13 @@ public final class MeetingRecorder {
                     self.level = level
                     self.elapsed = Double(frames) / AudioFormat.sampleRate
                     self.onProgress?(self.level, self.elapsed)
+                }
+            },
+            onFailure: { [weak self] error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.writeFailure = error
+                    self.onWriteFailure?(error)
                 }
             }
         )
@@ -125,9 +146,6 @@ public final class MeetingRecorder {
         systemAudio = capture
         self.mixer = mixer
         currentURL = url
-        writeFailure = nil
-        level = 0
-        elapsed = 0
         isRecording = true
         observeConfigurationChanges()
         murmurLog(.info, Log.audio, "audio",
@@ -185,10 +203,14 @@ public final class MeetingRecorder {
         // missing microphone permission looks like from the audio engine's side.
         guard format.channelCount > 0, format.sampleRate > 0 else { return nil }
 
+        // Resample only; the channel count is left alone and `AudioDownmix` flattens it after.
+        // A stereo input — a USB interface, an aggregate device — handed to a converter with a
+        // mono output format loses its second channel silently. See `AudioDownmix` for the
+        // measurement.
         guard let target = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: AudioFormat.sampleRate,
-            channels: AVAudioChannelCount(AudioFormat.channelCount),
+            channels: format.channelCount,
             interleaved: false
         ), let converter = AVAudioConverter(from: format, to: target) else { return nil }
         converter.reset()
@@ -205,6 +227,10 @@ public final class MeetingRecorder {
             onSamples: { samples in mixer.appendMicrophone(samples) }
         )
         microphoneTap = tap
+        // Before the tap, never after. The mixer drops microphone audio while the microphone is
+        // written off, and enqueuing this first is what guarantees the flag is back on by the
+        // time the first revived chunk reaches the queue. A no-op on the initial start.
+        mixer.microphoneDidResume()
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: microphone.format) { buffer, _ in
             tap.process(buffer)
         }
@@ -289,6 +315,12 @@ public final class MeetingRecorder {
 /// counts mean equal elapsed time — a premise that rests on neither converter losing frames as
 /// it goes, which `SystemAudioCaptureTests` measures rather than assumes.
 ///
+/// One caveat on "equal": each `AVAudioConverter` absorbs a one-time priming latency before it
+/// starts returning as many frames as it takes — about 1,094 frames, 68 ms, on the system path.
+/// The two sources therefore *begin* a fixed fraction of a syllable apart and nothing here
+/// corrects it. It is a constant, it does not grow, and it is well under the length of a word;
+/// alignment from that offset onwards is exact, which is what a 90-minute lecture needs.
+///
 /// ### When one source stalls
 /// Waiting forever would let the other source's backlog grow to the size of the lecture — the
 /// in-memory accumulation this whole recorder exists to avoid. So the lead is bounded: once one
@@ -308,6 +340,12 @@ public final class MeetingRecorder {
 /// enqueue, so neither the audio thread nor ScreenCaptureKit's queue ever blocks on a disk
 /// write. `@unchecked Sendable` rather than an actor for the same reason `TapProcessor` is:
 /// `installTap` and `SCStreamOutput` hand us synchronous callbacks that cannot be actor isolated.
+///
+/// A callback that races `finish()` loses: `finished` is set inside the same `queue.sync` that
+/// flushes and closes, so anything enqueued after it is dropped by the `guard !finished` in the
+/// append methods. That is bounded at one chunk per source — tens of milliseconds at the very
+/// end of a recording the user has already stopped — and is the right trade against writing to
+/// a file that has been closed.
 final class MeetingMixer: @unchecked Sendable {
 
     /// Two seconds. See "When one source stalls" above for why this number and not a smaller one.
@@ -316,6 +354,9 @@ final class MeetingMixer: @unchecked Sendable {
     private let writer: MeetingAudioFile.Writer
     private let queue = DispatchQueue(label: "com.murmur.meeting-mixer", qos: .userInitiated)
     private let onProgress: (@Sendable (Float, Int) -> Void)?
+    /// Fired once, on the first failed write, so a disk that fills at minute 3 is known at
+    /// minute 3 rather than at the end of the lecture.
+    private let onFailure: (@Sendable (Error) -> Void)?
 
     // MARK: Queue-confined state. Nothing below is touched off `queue`.
     private var system = PendingSamples()
@@ -330,11 +371,13 @@ final class MeetingMixer: @unchecked Sendable {
     init(
         writer: MeetingAudioFile.Writer,
         capturesMicrophone: Bool,
-        onProgress: (@Sendable (Float, Int) -> Void)? = nil
+        onProgress: (@Sendable (Float, Int) -> Void)? = nil,
+        onFailure: (@Sendable (Error) -> Void)? = nil
     ) {
         self.writer = writer
         self.capturesMicrophone = capturesMicrophone
         self.onProgress = onProgress
+        self.onFailure = onFailure
     }
 
     /// Delivered on ScreenCaptureKit's sample-handler queue.
@@ -348,10 +391,16 @@ final class MeetingMixer: @unchecked Sendable {
     }
 
     /// Delivered on the AVAudioEngine tap thread.
+    ///
+    /// Discarded outright while the microphone is not part of the mix. A tap that has been
+    /// declared gone but is somehow still firing — a revived engine after a device change, a
+    /// callback in flight when it was written off — would otherwise pile into a buffer that
+    /// `drainOnQueue` no longer looks at: unbounded growth *and* a voice that never reaches the
+    /// file. Dropping it is the honest half of that choice; `microphoneDidResume` is the other.
     func appendMicrophone(_ samples: [Float]) {
         guard !samples.isEmpty else { return }
         queue.async { [self] in
-            guard !finished else { return }
+            guard !finished, capturesMicrophone else { return }
             microphone.append(samples)
             drainOnQueue(flushing: false)
         }
@@ -362,10 +411,33 @@ final class MeetingMixer: @unchecked Sendable {
     func microphoneWillNotArrive() {
         queue.async { [self] in
             guard !finished, capturesMicrophone else { return }
+            // Drain *before* clearing the flag, so the backlog the microphone did manage to
+            // deliver is still mixed into the span it covers. Clearing first would send the
+            // drain down the system-only branch and throw up to two seconds of the user's voice
+            // away. Flushing rather than a partial drain because the system audio past that span
+            // is genuinely un-mixable — the microphone produced nothing for it — so holding it
+            // back would only delay it.
+            drainOnQueue(flushing: true)
             capturesMicrophone = false
-            // Whatever the microphone did manage to deliver is still real audio; mix it into the
-            // span it covers before switching to system-only.
-            drainOnQueue(flushing: false)
+        }
+    }
+
+    /// A microphone that was written off has come back — a device change that failed and then
+    /// succeeded on a later one.
+    ///
+    /// Must be called *before* the tap is installed. The serial queue gives that ordering
+    /// meaning: this runs before any sample the revived tap enqueues, so no chunk is dropped by
+    /// `appendMicrophone`'s guard and none is mixed against system audio from before the gap.
+    ///
+    /// Nothing has to be released first: both pending buffers are necessarily empty here. With
+    /// the microphone out of the mix, system audio is written the moment it arrives and
+    /// microphone audio is dropped rather than queued. So the returning voice cannot be paired
+    /// with audio from before the gap — it starts at the next output frame, which is exactly
+    /// where the timeline already is.
+    func microphoneDidResume() {
+        queue.async { [self] in
+            guard !finished, !capturesMicrophone else { return }
+            capturesMicrophone = true
         }
     }
 
@@ -400,6 +472,9 @@ final class MeetingMixer: @unchecked Sendable {
 
     // MARK: - Draining
 
+    /// `flushing` means "release everything both sources have, padding whichever is short" —
+    /// used at the end of the recording and at either edge of the microphone being dropped from
+    /// or added back to the mix.
     private func drainOnQueue(flushing: Bool) {
         let ready = readyFrames(flushing: flushing)
         guard ready > 0 else { return }
@@ -412,6 +487,17 @@ final class MeetingMixer: @unchecked Sendable {
         let fromMicrophone = microphone.take(ready)
         // `AudioMix.sum` keeps the longer of the two in full and treats the shorter as ending in
         // silence, which is exactly the stall policy — so the padding needs no separate code.
+        //
+        // It is worth being explicit about why padding the *result* is enough, and why the
+        // shorter source does not also need those silent frames pushed into its own buffer to
+        // keep the two streams aligned afterwards. `readyFrames` never asks for more than the
+        // leading source holds, so the laggard is always drained to empty here — `take` returns
+        // everything it has. An empty buffer has no position left to be wrong about: the next
+        // chunk that source delivers starts at index 0 and is written at the next output frame,
+        // which is precisely where the padding just advanced the timeline to. A stall therefore
+        // costs the silence it really was and nothing after it.
+        // `testAudioAfterAStallLandsWhereTheSilenceLeftOff` and `testRepeatedStallsDoNotCompound`
+        // are what hold that true.
         write(AudioMix.sum(fromSystem, fromMicrophone))
     }
 
@@ -436,6 +522,7 @@ final class MeetingMixer: @unchecked Sendable {
                 failure = error
                 murmurLog(.error, Log.audio, "audio",
                           "could not write meeting audio: \(error.localizedDescription)")
+                onFailure?(error)
             }
             return
         }
@@ -531,9 +618,9 @@ private final class MeetingMicrophoneTap: @unchecked Sendable {
         pendingInput = nil
 
         guard status != .error, error == nil, output.frameLength > 0,
-              let channel = output.floatChannelData?[0]
+              let samples = AudioDownmix.monoSamples(of: output)
         else { return }
 
-        onSamples(Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength))))
+        onSamples(samples)
     }
 }
