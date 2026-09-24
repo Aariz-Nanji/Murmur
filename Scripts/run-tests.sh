@@ -72,6 +72,7 @@ EXCLUDED_SOURCES=(
 )
 
 SOURCES=(
+  Sources/MurmurCore/Audio/SystemAudioCapture.swift
   Sources/MurmurCore/Input/HotkeyStateMachine.swift
   Sources/MurmurCore/Meetings/MeetingSignal.swift
   Sources/MurmurCore/Meetings/MeetingWatcher.swift
@@ -99,10 +100,16 @@ HARNESS=(Tests/Harness/XCTest.swift Tests/Harness/main.swift)
 
 # `@testable import MurmurCore` / `MurmurKit` in the test files needs a module of that name to
 # exist, so the sources under test are compiled into the same module and the imports are
-# neutralised. MurmurKit's own sources carry no `import MurmurKit`, so nothing else to strip.
+# neutralised.
+#
+# The same applies to the sources themselves: a MurmurCore file that says `import MurmurKit` is
+# correct under SwiftPM and a hard error here, where both targets are one flat module and no
+# module named MurmurKit is ever built. Stripping the line rather than forbidding it keeps the
+# two runners compiling the same file — the alternative was for MurmurCore sources in the harness
+# to avoid MurmurKit entirely, which quietly rules out shared constants like `AudioFormat`.
 mkdir -p "$OUT/src"
 for file in "${SOURCES[@]}"; do
-  cp "$file" "$OUT/src/$(basename "$file")"
+  sed -E 's/^import MurmurKit$//' "$file" > "$OUT/src/$(basename "$file")"
 done
 mkdir -p "$OUT/tests"
 for file in "${TESTS[@]}"; do
