@@ -73,6 +73,7 @@ EXCLUDED_SOURCES=(
 
 SOURCES=(
   Sources/MurmurCore/Input/HotkeyStateMachine.swift
+  Sources/MurmurCore/Meetings/MeetingSignal.swift
 )
 
 while IFS= read -r found; do
