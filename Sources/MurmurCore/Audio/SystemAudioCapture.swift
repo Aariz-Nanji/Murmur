@@ -63,11 +63,18 @@ public final class SystemAudioCapture: NSObject, @unchecked Sendable {
 
     /// Built once per source format. Exposed so the conversion — where the bugs are — is testable
     /// without a live stream.
+    ///
+    /// **Resamples only; it does not change the channel count.** Asking `AVAudioConverter` to go
+    /// from two channels to one does not mix them: measured 2026-09-24, it keeps channel 0 and
+    /// silently discards channel 1, so a lecturer the conferencing app had panned right came out
+    /// of a stereo capture as pure silence. It reports no error and the frame count looks right,
+    /// which is how that survived a review. The downmix is therefore done explicitly in
+    /// `convert`, where `testStereoIsDownmixedRatherThanDropped` can see it.
     static func makeConverter(from source: AVAudioFormat) -> AVAudioConverter? {
         guard let target = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: AudioFormat.sampleRate,
-            channels: AVAudioChannelCount(AudioFormat.channelCount),
+            channels: source.channelCount,
             interleaved: false
         ) else { return nil }
         return AVAudioConverter(from: source, to: target)
@@ -125,8 +132,7 @@ public final class SystemAudioCapture: NSObject, @unchecked Sendable {
         }
         pendingInput = nil
 
-        guard status != .error, error == nil, output.frameLength > 0,
-              let channel = output.floatChannelData?[0] else { return nil }
+        guard status != .error, error == nil, output.frameLength > 0 else { return nil }
 
         // This `Array` is the one allocation per callback that cannot be pooled: it is handed to
         // `MeetingMixer`, which consumes it asynchronously on its own queue after this call has
@@ -139,7 +145,7 @@ public final class SystemAudioCapture: NSObject, @unchecked Sendable {
         // would trade that for mutable capacity-and-format state on the callback path, and for a
         // dependency on `mutableAudioBufferList` resetting its byte sizes between reuses — which
         // is exactly the kind of untestable subtlety that produced this file's first three bugs.
-        return Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
+        return AudioDownmix.monoSamples(of: output)
     }
 
     public func start() async throws {

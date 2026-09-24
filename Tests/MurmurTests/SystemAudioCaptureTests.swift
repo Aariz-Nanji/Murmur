@@ -8,14 +8,31 @@ final class SystemAudioCaptureTests: XCTestCase {
     /// ScreenCaptureKit delivers the device's rate — 48 kHz on every Mac tested. Handing that to
     /// a 16 kHz model produces chipmunk audio and a garbage transcript, which is the exact
     /// failure the existing AudioRecorder's comment warns about.
-    func testConvertsDeviceRateToSixteenKilohertzMono() throws {
+    ///
+    /// The converter resamples and nothing else: it keeps the source's channel count, because
+    /// asking it for one channel out of two makes it *discard* the second rather than mix it.
+    /// `convert` does the downmix afterwards, where a test can watch it happen.
+    func testTheConverterResamplesWithoutTouchingTheChannelCount() throws {
         let source = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         let converter = try XCTUnwrap(SystemAudioCapture.makeConverter(from: source))
 
         XCTAssertEqual(converter.outputFormat.sampleRate, AudioFormat.sampleRate)
-        XCTAssertEqual(converter.outputFormat.channelCount,
-                       AVAudioChannelCount(AudioFormat.channelCount))
+        XCTAssertEqual(converter.outputFormat.channelCount, 2)
         XCTAssertEqual(converter.outputFormat.commonFormat, .pcmFormatFloat32)
+    }
+
+    /// Whatever the stream's channel layout, what leaves `convert` is the one format everything
+    /// downstream agrees on.
+    func testWhatLeavesTheConversionIsAlwaysSixteenKilohertzMono() throws {
+        for channels in [AVAudioChannelCount(1), 2] {
+            let capture = SystemAudioCapture()
+            let samples = try XCTUnwrap(capture.convert(
+                try Self.buffer(rate: 48_000, channels: channels, frames: 4_800, value: 0.5)),
+                "\(channels) channels")
+            // One array of scalars is mono by construction; the count is what proves the rate.
+            XCTAssertGreaterThan(samples.count, 1_280, "\(channels) channels")
+            XCTAssertLessThanOrEqual(samples.count, 1_600, "\(channels) channels")
+        }
     }
 
     /// A converter built for the wrong input silently produces nothing. Rebuilding per format
@@ -38,7 +55,7 @@ final class SystemAudioCaptureTests: XCTestCase {
     /// chipmunk audio and a garbage transcript.
     ///
     /// 100 ms in gives slightly under 100 ms out, because the resampler holds back roughly a
-    /// filter length on the first call. `testConversionDelaysByAFilterLengthButLosesNothing`
+    /// filter length on the first call. `testTheConversionShortfallIsBoundedAndDoesNotAccumulate`
     /// is where that is pinned down; here it is only tolerated.
     func testAChunkIsResampledToSixteenKilohertz() throws {
         let capture = SystemAudioCapture()
@@ -75,13 +92,21 @@ final class SystemAudioCaptureTests: XCTestCase {
 
         let overTenChunks = try shortfall(chunks: 10)
         let overTwoHundred = try shortfall(chunks: 200)
+        let overTwoThousand = try shortfall(chunks: 2_000)
 
         XCTAssertGreaterThanOrEqual(overTenChunks, 0)
-        // Under one chunk's worth however long the recording runs. A per-chunk loss would put
-        // this in the thousands at 200 chunks.
-        XCTAssertLessThan(overTwoHundred, 1_600,
-                          "the shortfall grows with length — audio is being dropped per chunk")
         XCTAssertLessThanOrEqual(overTwoHundred, overTenChunks + 320)
+
+        // The same *absolute* bound at every length, which is what makes this a bound and not a
+        // ratio. Two hundred chunks alone would not do: a small proportional leak of five frames
+        // a chunk is only 1,000 frames there and slips under, yet it is 0.3% — sixteen seconds
+        // of divergence across a 90-minute lecture, precisely the premise-breaking case. At
+        // 2,000 chunks the same leak is 10,000 frames and cannot hide.
+        for (chunks, shortfall) in [(10, overTenChunks), (200, overTwoHundred), (2_000, overTwoThousand)] {
+            XCTAssertLessThan(shortfall, 1_600,
+                              "at \(chunks) chunks the shortfall is \(shortfall) — it grows with "
+                              + "length, so audio is being dropped per chunk rather than held")
+        }
     }
 
     /// Chunk boundaries must not show up as dropouts. `converter.reset()` per chunk would
@@ -132,26 +157,49 @@ final class SystemAudioCaptureTests: XCTestCase {
         XCTAssertEqual(atSixteen.min() ?? 0, 0.5, accuracy: 0.001)
     }
 
-    /// System audio is stereo. Silently keeping one channel would drop half a lecture whenever
-    /// the conferencing app panned a speaker.
+    /// System audio is stereo. Keeping one channel and discarding the other would silence
+    /// whichever speaker the conferencing app had panned away — half a lecture, on one side.
+    ///
+    /// Asymmetric channels are the whole test. Filling both with the same value cannot fail for
+    /// its stated reason: dropping a channel returns exactly what averaging does. Signal on one
+    /// side only, tried on *each* side, is what a dropped channel cannot survive — whichever
+    /// channel it kept, one of the two cases would come back silent.
     func testStereoIsDownmixedRatherThanDropped() throws {
-        let capture = SystemAudioCapture()
-        let input = try Self.buffer(rate: 48_000, channels: 2, frames: 4_800, value: 0.5)
+        var levels: [Float] = []
+        for loudChannel in 0..<2 {
+            let capture = SystemAudioCapture()
+            let input = try Self.buffer(
+                rate: 48_000, channels: 2, frames: 4_800,
+                values: loudChannel == 0 ? [0.5, 0] : [0, 0.5]
+            )
 
-        let samples = try XCTUnwrap(capture.convert(input))
-        XCTAssertGreaterThan(samples.count, 1_280)
-        XCTAssertGreaterThan(samples[320...].min() ?? 0, 0.2, "the signal was lost entirely")
+            let samples = try XCTUnwrap(capture.convert(input))
+            XCTAssertGreaterThan(samples.count, 1_280)
+            let settled = samples[320...]
+            XCTAssertGreaterThan(settled.min() ?? 0, 0.1,
+                                 "channel \(loudChannel) was discarded rather than mixed in")
+            levels.append(settled.min() ?? 0)
+        }
+        XCTAssertEqual(levels[0], levels[1], accuracy: 0.01,
+                       "the two channels are not contributing equally")
     }
 
     private static func buffer(
         rate: Double, channels: AVAudioChannelCount, frames: AVAudioFrameCount, value: Float
+    ) throws -> AVAudioPCMBuffer {
+        try buffer(rate: rate, channels: channels, frames: frames,
+                   values: [Float](repeating: value, count: Int(channels)))
+    }
+
+    private static func buffer(
+        rate: Double, channels: AVAudioChannelCount, frames: AVAudioFrameCount, values: [Float]
     ) throws -> AVAudioPCMBuffer {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: channels))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames
         let data = try XCTUnwrap(buffer.floatChannelData)
         for channel in 0..<Int(channels) {
-            for frame in 0..<Int(frames) { data[channel][frame] = value }
+            for frame in 0..<Int(frames) { data[channel][frame] = values[channel] }
         }
         return buffer
     }
