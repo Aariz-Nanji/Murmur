@@ -171,9 +171,25 @@ public actor MeetingSync {
         await queue.drain()
     }
 
-    /// What this Mac is still holding, for the menu bar to say so.
+    /// What this Mac is still holding for the account it is signed in to, for the menu bar to say
+    /// so.
+    ///
+    /// Excludes anything recorded for a different account: those cannot be sent from here and
+    /// listing them under "waiting to upload" would promise something that is not going to happen.
+    /// They are `stranded()` instead, which says why.
     public func waiting() async -> [QueuedCapture] {
-        await queue.unsent()
+        let stranded = Set(await queue.strandedByAccountChange().map(\.payload.clientId))
+        return await queue.unsent().filter { !stranded.contains($0.payload.clientId) }
+    }
+
+    /// Classes this Mac is holding for an account it is no longer signed in to.
+    ///
+    /// Kept, never purged. The alternative considered was deleting the outbox on disconnect, and
+    /// it is the wrong trade: this sub-project exists because lectures vanished, and a sign-out is
+    /// not a statement about a recording the user may still want. They stay, they are refused by
+    /// `drain`, and signing back in makes them sendable again with nothing lost.
+    public func stranded() async -> [QueuedCapture] {
+        await queue.strandedByAccountChange()
     }
 
     /// Un-park everything and try again — the action behind "Try uploading again".

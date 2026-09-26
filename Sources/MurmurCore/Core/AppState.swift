@@ -70,7 +70,14 @@ public final class AppState {
                 queue: SyncQueue(
                     directory: AppPaths.applicationSupport
                         .appendingPathComponent("SyncQueue", isDirectory: true),
-                    client: MurmurAPIClient(baseURL: MacEnrolment.baseURL, deviceKey: key)
+                    client: MurmurAPIClient(baseURL: MacEnrolment.baseURL, deviceKey: key),
+                    // Read live, per drain, rather than captured here. **This is what makes a
+                    // disconnect take effect on work that is already running**: a `finish()` that
+                    // started before the user signed out holds this queue across minutes of
+                    // transcription, and its drain at the end asks again rather than using what
+                    // was true when the recording stopped. The outbox on disk is shared by every
+                    // account this Mac has ever had, and the stamp is what keeps them apart.
+                    account: { MacEnrolment.accountFingerprint }
                 ),
                 pipeline: MeetingTranscriptionPipeline(models: engine.models),
                 recordingsDirectory: MeetingAudioFile.directory()
@@ -83,6 +90,13 @@ public final class AppState {
     ///
     /// Held here rather than read on demand because SwiftUI cannot await an actor while drawing.
     public private(set) var waitingMeetings: [QueuedCapture] = []
+
+    /// Classes recorded for an account this Mac is no longer signed in to. Almost always empty.
+    ///
+    /// Separate from `waitingMeetings` because they are waiting on a different thing and no button
+    /// here can move them: listing them as "waiting to upload" would promise an upload that is
+    /// refused by design. See `WaitingSectionText.strandedNote`.
+    public private(set) var strandedMeetings: [QueuedCapture] = []
 
     /// Set while a resume is running, so the menu can say so rather than offering the button twice.
     public private(set) var isFinishingTranscription = false
@@ -277,6 +291,7 @@ public final class AppState {
         MacEnrolment.signOut()
         syncCache.clear()
         waitingMeetings = []
+        strandedMeetings = []
         murmurLog(.info, Log.app, "app", "this Mac was disconnected from Murmur")
     }
 
@@ -287,9 +302,11 @@ public final class AppState {
     public func refreshWaiting() async {
         guard let meetingSync else {
             waitingMeetings = []
+            strandedMeetings = []
             return
         }
         waitingMeetings = await meetingSync.waiting()
+        strandedMeetings = await meetingSync.stranded()
     }
 
     /// Transcribe every class on this Mac that still owes a transcript, then send them.

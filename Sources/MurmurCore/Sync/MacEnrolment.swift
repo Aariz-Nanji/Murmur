@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MurmurKit
 import Security
@@ -31,6 +32,25 @@ public enum MacEnrolment {
 
     public static var deviceKey: String? { read(account) }
     public static var isEnrolled: Bool { deviceKey != nil }
+
+    /// Which account this Mac is signed in to, in a form that is safe to write to disk.
+    ///
+    /// Stamped onto every outbox entry so that a class recorded for one account cannot be drained
+    /// into another's library after a disconnect-and-reconnect — see `QueuedCapture.account`.
+    ///
+    /// **A digest, never the key.** The outbox is plain JSON in Application Support; putting the
+    /// bearer credential in it would file "can read every lecture" beside the lectures, which is
+    /// precisely why the key is in the Keychain in the first place. SHA-256, truncated to 16 hex
+    /// characters: this only ever has to distinguish one account from another on one Mac, and 64
+    /// bits is far past the point where two keys collide.
+    ///
+    /// Nil when signed out, which `belongsTo` reads as "nobody may send these" rather than as
+    /// "anybody may".
+    public static var accountFingerprint: String? {
+        guard let deviceKey else { return nil }
+        let digest = SHA256.hash(data: Data(deviceKey.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
 
     /// The bootstrap secret is typed by the user once, during setup, and is never stored — it
     /// gates registration only. Keeping it out of the Keychain means a stolen Mac cannot be used

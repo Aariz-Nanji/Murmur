@@ -327,6 +327,18 @@ private struct AccountSettingsTab: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
+
+                // The one thing this window must say that the connection status does not: this
+                // Mac is holding classes for an account it is not signed in to, and they are not
+                // going anywhere until it is. They are never deleted, so this is a statement about
+                // where they are rather than a warning about losing them.
+                if let note = WaitingSectionText.strandedNote(
+                    state.strandedMeetings.count, on: .mac
+                ) {
+                    Label(note, systemImage: "tray.full")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             // The same list the menu bar draws, in a window that has room for it. A user who has
