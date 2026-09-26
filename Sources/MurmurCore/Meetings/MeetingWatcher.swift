@@ -166,7 +166,12 @@ public final class MeetingWatcher {
 
     /// Carries the bundle ID that triggered the offer, so "Never for this app" has something to
     /// name.
-    public var onOffer: ((String) -> Void)?
+    ///
+    /// **Returns whether the offer actually went on screen.** A handler that refuses — because
+    /// something the user has not read yet is in the way — leaves this call un-offered, so the
+    /// next poll tries again rather than spending the one offer a call gets on a panel nobody
+    /// ever saw. See `poll`.
+    public var onOffer: ((String) -> Bool)?
 
     public init(
         environment: MeetingEnvironment = SystemMeetingEnvironment(),
@@ -196,7 +201,23 @@ public final class MeetingWatcher {
         suppressionStore.save(suppressed)
     }
 
-    /// Forget every suppression, for a Settings switch that undoes a "Never" clicked by mistake.
+    /// The apps the user has clicked "Never" for, named for a screen that lists them.
+    ///
+    /// Sorted, because it is drawn.
+    public var suppressedAppNames: [String] {
+        suppressed
+            .map { MeetingPromptText.knownNames[$0] ?? $0 }
+            .sorted()
+    }
+
+    /// Forget every suppression — the undo for a "Never" clicked by mistake.
+    ///
+    /// This was documented for "a Settings switch" that did not exist, which made it dead code;
+    /// the switch exists now, in Settings → General. Building it rather than deleting this was the
+    /// choice, because "Never for Zoom" is one click, is easy to hit by accident on a panel that
+    /// appears mid-sentence, and without an undo it silently turns meeting capture off for that
+    /// app for the life of the install — the user's next Zoom lecture simply is never offered, and
+    /// nothing anywhere tells them why.
     public func clearSuppressions() {
         suppressed = []
         suppressionStore.save(suppressed)
@@ -232,15 +253,30 @@ public final class MeetingWatcher {
         }
 
         guard !offering else { return }
-        offering = true
 
-        if let trigger = Self.trigger(
+        guard let trigger = Self.trigger(
             running: running,
             usingMicrophone: environment.bundleIDsUsingMicrophone(),
             suppressed: suppressed
-        ) {
-            onOffer?(trigger)
+        ) else {
+            // Nothing worth naming — a qualifying call whose app cannot be identified. Latch
+            // anyway, so this does not re-derive the same answer every five seconds.
+            offering = true
+            return
         }
+
+        // **Latched only when the offer actually reached the screen.**
+        //
+        // This used to be set before the call, so an offer the handler *refused* still consumed
+        // the one offer a call gets. The handler does refuse: the prompt will not paint over an
+        // unread message, such as the explanation of why the last attempt did not start. Together
+        // those two produced the worst combination — the user reads why it failed, fixes it, and
+        // is then never offered again for the rest of the lecture, with no manual Start anywhere
+        // in the app by design.
+        //
+        // `?? true` for an unset handler: with nobody listening there is nothing to wait for, and
+        // re-deriving this every tick would be pointless work.
+        offering = onOffer?(trigger) ?? true
     }
 
     /// Which app the offer should name.

@@ -48,6 +48,9 @@ public final class MeetingPromptPanelController {
         panel.contentView = hosting
         panel.setFrame(frame(height: height), display: false)
 
+        // Bumped on every show, so a fade-out completion from a moment ago can recognise that
+        // what is on screen is no longer the thing it was fading. See `hide`.
+        generation += 1
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
@@ -59,19 +62,30 @@ public final class MeetingPromptPanelController {
     public func hide() {
         guard let panel, panel.isVisible else { return }
         let duration = fadeDuration
+        let fading = generation
         NSAnimationContext.runAnimationGroup { context in
             context.duration = duration
             panel.animator().alphaValue = 0
-        } completionHandler: {
+        } completionHandler: { [weak self] in
             // AppKit runs this on the main thread but types it as a plain `@Sendable` closure,
             // so hop explicitly rather than asserting isolation we cannot prove.
             Task { @MainActor in
                 // Only actually hide if nothing brought the panel back during the fade.
-                guard panel.alphaValue == 0 else { return }
+                //
+                // Asking the *generation* rather than the alpha, because alpha cannot answer this
+                // question: a `show` that started inside the 0.12 s fade is itself still near
+                // zero, having just set `alphaValue = 0` before its own fade in. That read as
+                // "nothing brought it back", and the panel was ordered out with a live message on
+                // it — a write-failure warning, the one that says a lecture is not reaching the
+                // disk — and nothing would bring it back.
+                guard let self, self.generation == fading else { return }
                 panel.orderOut(nil)
             }
         }
     }
+
+    /// Incremented by every `show`. See `hide`.
+    private var generation = 0
 
     public var isVisible: Bool { panel?.isVisible ?? false }
 

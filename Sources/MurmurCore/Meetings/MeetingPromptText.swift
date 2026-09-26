@@ -85,6 +85,24 @@ public enum MeetingPromptText {
         + "connected to your account. Open Settings → Account to connect it, and this class will "
         + "be picked up."
 
+    // MARK: - The permission the lecture actually needs
+
+    /// Said at the click, not written to a log nobody reads.
+    ///
+    /// System audio capture is the lecture — without Screen Recording there is nothing worth
+    /// keeping — and this is the only sentence that ever tells the user so. The flow behind it
+    /// (`PermissionsManager.requestScreenRecording`) existed from Task 4 with **no call sites at
+    /// all**, so a user whose permission was missing got a `CaptureError` in a panel that the next
+    /// five-second poll replaced with another offer to record.
+    public static let noScreenRecordingTitle = "Murmur needs permission to hear the call"
+
+    /// Names the relaunch, because macOS does not apply this grant to a running app and a user who
+    /// grants it and clicks Record again would otherwise be refused a second time with no idea why.
+    public static let noScreenRecordingBody =
+        "Recording a class means capturing what your Mac is playing, which macOS calls Screen "
+        + "Recording. Turn Murmur on in System Settings → Privacy & Security → Screen Recording, "
+        + "then quit and reopen Murmur. Nothing has been recorded."
+
     /// Every message about a failed transcription ends by saying the recording is safe, because
     /// after this change it always is — that is what the outbox entry written at Stop guarantees,
     /// and it is the one thing a user needs to know when transcription fails.

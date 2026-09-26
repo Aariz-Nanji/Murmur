@@ -73,7 +73,16 @@ public final class MeetingPromptController {
     /// with the recorder.
     public var isRecording: @MainActor () -> Bool = { false }
 
-    public var onStartRecording: (@MainActor () -> Void)?
+    /// Called with the app the offer was about, which may be nil for a `Record` click on an
+    /// offer whose app this build has no name for.
+    ///
+    /// **It is an argument rather than something the callee reads back off this object**, and that
+    /// is a fix rather than a preference: every path to here calls `dismiss()` first, `dismiss()`
+    /// clears `offeredBundleID`, so a caller reaching for it afterwards always found nil and every
+    /// class on the Mac was titled "Meeting — …" with `MeetingPromptText.knownNames` dead code.
+    /// Passing it forward means the name cannot be cleared out from under the one caller that
+    /// needs it.
+    public var onStartRecording: (@MainActor (String?) -> Void)?
     public var onStopRecording: (@MainActor () -> Void)?
     public var onSuppress: (@MainActor (String) -> Void)?
     /// The view's hook: called with whatever should now be on screen, `nil` to take it away.
@@ -95,10 +104,23 @@ public final class MeetingPromptController {
     // MARK: - Being offered a meeting
 
     /// The watcher noticed a call. Offer to record it — and do nothing else.
-    public func offer(bundleID: String) {
+    ///
+    /// - Returns: whether the offer went on screen. False means something that must be read is
+    ///   already there; the watcher keeps the offer for its next tick rather than spending it.
+    @discardableResult
+    public func offer(bundleID: String) -> Bool {
         // Already recording this class: a second offer would be noise, and its "Record" button
         // would be a second `start` on a recorder that is already running.
-        guard !isRecording() else { return }
+        guard !isRecording() else { return false }
+
+        // **Never over the top of something that does not expire.** A message with no timeout is
+        // one of exactly two things: a warning about a recording that is failing right now, or the
+        // explanation of why the last attempt did not start — a missing Screen Recording
+        // permission, most often. Both are things the user has to read and act on, and the watcher
+        // polls every five seconds, so without this guard the only explanation they are ever given
+        // is replaced by a fresh "Record it?" before they can finish reading it. The offer is not
+        // lost: the watcher re-offers on its next tick after the message is dismissed.
+        guard presentation == nil || currentExpires else { return false }
 
         offeredBundleID = bundleID
         present(
@@ -109,6 +131,7 @@ public final class MeetingPromptController {
             ),
             expiresAfter: timeout
         )
+        return true
     }
 
     /// A recording is underway and its writes are failing. Say so now, while there is still a
@@ -148,8 +171,10 @@ public final class MeetingPromptController {
         case .record:
             recordIfThereIsRoom()
         case .recordAnyway:
+            // Read before `dismiss`, which clears it.
+            let app = offeredBundleID
             dismiss()
-            onStartRecording?()
+            onStartRecording?(app)
         case .notNow:
             dismiss()
         case .never(let bundleID):
@@ -186,9 +211,13 @@ public final class MeetingPromptController {
 
     private func recordIfThereIsRoom() {
         let guardian = diskSpace()
+        // Read before `dismiss`, which clears it. The "not enough room" branch below keeps the
+        // panel up and so keeps `offeredBundleID` with it, which is what lets a later
+        // `.recordAnyway` still name the app.
+        let app = offeredBundleID
         guard !guardian.canRecord(forSeconds: Self.lectureSeconds) else {
             dismiss()
-            onStartRecording?()
+            onStartRecording?(app)
             return
         }
 

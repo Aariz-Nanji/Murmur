@@ -307,6 +307,69 @@ final class MeetingSyncTests: XCTestCase {
         XCTAssertTrue(first === again)
     }
 
+    // MARK: - The end of the file's life
+
+    /// **A class the server has taken must not still be on this Mac**, or the next launch finds a
+    /// file with no queue entry — an orphan by definition — and re-adopts, re-transcribes and
+    /// re-uploads it, for ever, while 346 MB a lecture accumulates until nothing can record.
+    func testAudioIsThrownAwayOnceTheServerHasTheClass() async throws {
+        let queue = makeQueue()
+        let sync = MeetingSync(
+            queue: queue, pipeline: StubMeetingPipeline(), recordingsDirectory: recordings()
+        )
+        let id = UUID()
+        let audio = try writeRecording(id: id)
+
+        try await sync.finish(recording: audio, startedAt: Date(), duration: 600)
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: audio.path),
+            "the audio of a class that reached the server has no reader left"
+        )
+        // And so the launch after this one finds nothing to adopt, which is the whole point.
+        let adopted = await sync.adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty, "a sent class must never be re-adopted")
+    }
+
+    /// The other half, and the more important one: audio is thrown away **only** because the
+    /// server took it. A recording that did not sync keeps its file — deleting on any other
+    /// signal is how a lecture is lost rather than merely delayed.
+    func testAudioSurvivesEverythingShortOfReachingTheServer() async throws {
+        let recordingsDirectory = recordings()
+
+        // 1. The upload failed.
+        let unsent = MeetingSync(
+            queue: makeQueue(client: FakeSyncClient(.refuseToReach)),
+            pipeline: StubMeetingPipeline(), recordingsDirectory: recordingsDirectory
+        )
+        let unsentAudio = try writeRecording()
+        try await unsent.finish(recording: unsentAudio, startedAt: Date(), duration: 600)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unsentAudio.path))
+
+        // 2. Transcription failed, so it never became sendable at all.
+        let untranscribed = MeetingSync(
+            queue: makeQueue(), pipeline: StubMeetingPipeline(failAt: .prepare),
+            recordingsDirectory: recordingsDirectory
+        )
+        let untranscribedAudio = try writeRecording()
+        _ = try? await untranscribed.finish(
+            recording: untranscribedAudio, startedAt: Date(), duration: 600
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: untranscribedAudio.path))
+
+        // 3. A class being recorded right now: on disk, no entry, and no drain of its own.
+        let live = try writeRecording()
+        let other = MeetingSync(
+            queue: makeQueue(), pipeline: StubMeetingPipeline(),
+            recordingsDirectory: recordingsDirectory
+        )
+        await other.drain()
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: live.path),
+            "a drain must never touch a file it did not just send"
+        )
+    }
+
     // MARK: - Disconnecting, and connecting again
 
     /// **The property that must hold however the user comes and goes: nothing they can do leaves a

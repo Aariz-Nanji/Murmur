@@ -25,7 +25,7 @@ final class MeetingWatcherTests: XCTestCase {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
         var offers: [String] = []
-        watcher.onOffer = { offers.append($0) }
+        watcher.onOffer = { offers.append($0); return true }
 
         env.micInUse = true
         env.running = ["us.zoom.xos"]
@@ -42,7 +42,7 @@ final class MeetingWatcherTests: XCTestCase {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
         var offers: [String] = []
-        watcher.onOffer = { offers.append($0) }
+        watcher.onOffer = { offers.append($0); return true }
 
         env.micInUse = true; env.running = ["us.zoom.xos"]
         watcher.poll()
@@ -58,7 +58,7 @@ final class MeetingWatcherTests: XCTestCase {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
         var offers: [String] = []
-        watcher.onOffer = { offers.append($0) }
+        watcher.onOffer = { offers.append($0); return true }
 
         watcher.suppress("us.zoom.xos")
         env.micInUse = true; env.running = ["us.zoom.xos"]
@@ -75,7 +75,7 @@ final class MeetingWatcherTests: XCTestCase {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
         var offers: [String] = []
-        watcher.onOffer = { offers.append($0) }
+        watcher.onOffer = { offers.append($0); return true }
 
         env.micInUse = true; env.running = ["us.zoom.xos"]
         watcher.poll()
@@ -96,7 +96,7 @@ final class MeetingWatcherTests: XCTestCase {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
         var offers: [String] = []
-        watcher.onOffer = { offers.append($0) }
+        watcher.onOffer = { offers.append($0); return true }
 
         env.micInUse = true
         env.running = ["us.zoom.xos", "com.apple.Safari"]
@@ -158,7 +158,7 @@ final class MeetingWatcherTests: XCTestCase {
         // A second watcher is what the next launch of the app looks like.
         let relaunched = MeetingWatcher(environment: env, suppressionStore: store)
         var offers: [String] = []
-        relaunched.onOffer = { offers.append($0) }
+        relaunched.onOffer = { offers.append($0); return true }
         relaunched.poll()
 
         XCTAssertTrue(offers.isEmpty, "\"Never\" did not survive a relaunch")
@@ -188,7 +188,7 @@ final class MeetingWatcherTests: XCTestCase {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
         var offers: [String] = []
-        watcher.onOffer = { offers.append($0) }
+        watcher.onOffer = { offers.append($0); return true }
 
         env.micInUse = true
         env.running = ["us.zoom.xos"]
@@ -199,11 +199,39 @@ final class MeetingWatcherTests: XCTestCase {
         XCTAssertEqual(offers.count, 2)
     }
 
+    /// **An offer that never reached the screen must not count as one.**
+    ///
+    /// The prompt refuses to paint over a message the user has not read — the explanation of why
+    /// the last start failed, for instance. The latch used to be set before the handler ran, so
+    /// that refusal spent the one offer a call gets: the user reads the explanation, fixes the
+    /// permission, and is never offered again for the rest of the lecture, with no manual Start
+    /// anywhere in the app by design.
+    func testAnOfferTheScreenRefusedIsNotSpent() {
+        let env = FakeEnvironment()
+        let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
+        var attempts = 0
+        var accepted = false
+        watcher.onOffer = { _ in
+            attempts += 1
+            // Refused on the first tick, taken on the second — a message being dismissed in
+            // between.
+            defer { accepted = true }
+            return accepted
+        }
+
+        env.micInUse = true
+        env.running = ["us.zoom.xos"]
+        watcher.poll()
+        watcher.poll()
+
+        XCTAssertEqual(attempts, 2, "the call is offered again until an offer actually lands")
+    }
+
     func testDictationNeverOffers() {
         let env = FakeEnvironment()
         let watcher = MeetingWatcher(environment: env, suppressionStore: FakeSuppressionStore())
         var offers: [String] = []
-        watcher.onOffer = { offers.append($0) }
+        watcher.onOffer = { offers.append($0); return true }
 
         watcher.dictationIsActive = true
         env.micInUse = true; env.running = ["us.zoom.xos"]

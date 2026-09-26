@@ -65,6 +65,10 @@ public final class MeetingRecorder {
 
     public private(set) var isRecording = false
 
+    /// True from the first line of `start` until it has either failed or set `isRecording`. See
+    /// the guard at the top of `start`.
+    private var isStarting = false
+
     /// The capture id of the class being recorded **right now**, or nil.
     ///
     /// Read by orphan adoption, and it is not optional politeness there: the mixer writes
@@ -94,7 +98,17 @@ public final class MeetingRecorder {
     /// unavailable the class is still worth recording, so the failure is logged and capture
     /// continues without it rather than losing the hour.
     public func start(captureMicrophone: Bool) async throws {
-        guard !isRecording else { throw RecorderError.alreadyRecording }
+        // Both flags, and `isStarting` is why this is not one. `isRecording` is not set until the
+        // bottom of this method, which is two `await`s away — the microphone is prepared and
+        // ScreenCaptureKit is started in between — so a second call arriving in that window passed
+        // the guard, overwrote `mixer`, `systemAudio` and `currentURL`, and left the first
+        // recording's file being written by a mixer nothing could reach and its `SCStream` running
+        // for the life of the process. Unreachable today, because the only caller is a click on an
+        // offer that is dismissed before it fires; `alreadyRecording` should still mean what its
+        // name says.
+        guard !isRecording, !isStarting else { throw RecorderError.alreadyRecording }
+        isStarting = true
+        defer { isStarting = false }
 
         let url = MeetingAudioFile.url(for: UUID())
         let writer = try MeetingAudioFile.open(at: url)

@@ -54,6 +54,23 @@ private struct GeneralSettingsTab: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Meetings") {
+                // The undo for a "Never" clicked by mistake. One click on a panel that appears
+                // mid-sentence turns capture off for that app for good, and before this there was
+                // no way back: the next lecture in it is simply never offered.
+                let never = state.meetingWatcher.suppressedAppNames
+                if never.isEmpty {
+                    Text("Murmur offers to record when a call starts. It never starts on its own.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Never offered for", value: never.joined(separator: ", "))
+                    Button("Offer for these again") {
+                        state.meetingWatcher.clearSuppressions()
+                    }
+                }
+            }
+
             Section("Recording indicator") {
                 Picker("Position", selection: Binding(
                     get: { state.settings.hudPosition },

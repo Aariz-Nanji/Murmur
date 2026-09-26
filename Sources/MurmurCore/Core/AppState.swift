@@ -141,7 +141,9 @@ public final class AppState {
     /// the recorder that only ever runs because somebody clicked.
     private func connectMeetings() {
         meetingWatcher.onOffer = { [weak self] bundleID in
-            self?.meetingPromptController.offer(bundleID: bundleID)
+            // The controller's answer, passed straight back: it refuses while something the user
+            // has not read is on screen, and the watcher must not count that as an offer made.
+            self?.meetingPromptController.offer(bundleID: bundleID) ?? false
         }
 
         meetingPromptController.isRecording = { [weak self] in
@@ -150,8 +152,8 @@ public final class AppState {
         meetingPromptController.onSuppress = { [weak self] bundleID in
             self?.meetingWatcher.suppress(bundleID)
         }
-        meetingPromptController.onStartRecording = { [weak self] in
-            self?.startMeetingRecording()
+        meetingPromptController.onStartRecording = { [weak self] bundleID in
+            self?.startMeetingRecording(bundleID: bundleID)
         }
         meetingPromptController.onStopRecording = { [weak self] in
             Task { await self?.stopMeetingRecording() }
@@ -180,10 +182,34 @@ public final class AppState {
     }
 
     /// Only ever reached from `MeetingPromptController`, which only ever reaches it from a click.
-    private func startMeetingRecording() {
-        // Read before the `await`, because the offer is dismissed as soon as recording begins and
-        // this is the only moment the app's name is still known.
-        let appName = meetingPromptController.offeredBundleID.flatMap { MeetingPromptText.knownNames[$0] }
+    private func startMeetingRecording(bundleID: String?) {
+        // Carried in from the click rather than read back off the controller. The offer is
+        // dismissed before this runs — that is what `perform(.record)` does — and dismissing
+        // clears `offeredBundleID`, so reading it here found nil every time and every class was
+        // titled "Meeting — …". See `MeetingPromptController.onStartRecording`.
+        let appName = bundleID.flatMap { MeetingPromptText.knownNames[$0] }
+
+        // **Asked for at the click, which is the only moment it makes sense to ask.**
+        //
+        // System audio is the lecture, and this permission is what makes it available. The check
+        // is here rather than at launch because a dictation-only user should never be asked for
+        // it, and it is `request` rather than `preflight` so the first click shows the system
+        // prompt instead of an error about something the user has never heard of.
+        //
+        // Returning false does not start anything — and cannot, since this is the only path to
+        // `MeetingRecorder.start`. The offer is re-armed so that granting the permission and
+        // trying again does not mean waiting for the next class.
+        guard engine.permissions.requestScreenRecording() else {
+            murmurLog(.error, Log.audio, "audio",
+                      "meeting recording needs Screen Recording, which is not granted")
+            meetingWatcher.allowAnotherOffer()
+            meetingPromptController.showProblem(
+                title: MeetingPromptText.noScreenRecordingTitle,
+                detail: MeetingPromptText.noScreenRecordingBody
+            )
+            return
+        }
+
         Task {
             do {
                 try await meetingRecorder.start(captureMicrophone: true)

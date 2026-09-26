@@ -42,6 +42,9 @@ final class MeetingPromptTests: XCTestCase {
     /// recording?" is a question the tests can actually answer.
     private final class Spy {
         var starts = 0
+        /// The app each start was told it was for. The title of every class on the Mac is built
+        /// from this, and it was nil every time until the bundle id was passed forward.
+        var startedFor: [String?] = []
         var stops = 0
         var suppressed: [String] = []
         var recording = false
@@ -57,11 +60,97 @@ final class MeetingPromptTests: XCTestCase {
                 provider: { freeBytes }
             )
         })
-        controller.onStartRecording = { spy.starts += 1 }
+        controller.onStartRecording = { bundleID in
+            spy.starts += 1
+            spy.startedFor.append(bundleID)
+        }
         controller.onStopRecording = { spy.stops += 1 }
         controller.onSuppress = { spy.suppressed.append($0) }
         controller.isRecording = { spy.recording }
         return controller
+    }
+
+    // MARK: - The app the class was in
+
+    /// **Every class on the Mac was called "Meeting — …" and `knownNames` was dead code.**
+    ///
+    /// The bundle id used to be read back off the controller after the click, and every path to
+    /// `onStartRecording` dismisses first — which clears it. So the name was always nil, and the
+    /// comment claiming "this is the only moment the app's name is still known" described a
+    /// moment that had already passed.
+    func testRecordingIsToldWhichAppTheCallWasIn() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+
+        controller.offer(bundleID: "us.zoom.xos")
+        controller.perform(.record)
+
+        XCTAssertEqual(spy.startedFor, ["us.zoom.xos"])
+    }
+
+    /// The same through the "not enough room, start anyway" detour, which is a second panel and a
+    /// second click — and so the path most likely to lose what the first click knew.
+    func testStartingAnywayStillKnowsWhichAppTheCallWasIn() {
+        let spy = Spy()
+        // Room for about eight minutes: enough that starting anyway is offered, far short of a
+        // lecture.
+        let controller = makeController(freeBytes: 32_000_000, spy: spy)
+
+        controller.offer(bundleID: "com.microsoft.teams2")
+        controller.perform(.record)
+        controller.perform(.recordAnyway)
+
+        XCTAssertEqual(spy.starts, 1)
+        XCTAssertEqual(spy.startedFor, ["com.microsoft.teams2"])
+    }
+
+    // MARK: - A message the user has to read
+
+    /// **The watcher polls every five seconds, and an explanation is worth nothing if the next
+    /// tick paints over it.**
+    ///
+    /// The panel that says why recording did not start — a missing Screen Recording permission,
+    /// most often — is the only channel that ever explains it. It has no timeout precisely because
+    /// it must be read; that has to mean the offer cannot replace it either.
+    func testAFreshOfferDoesNotPaintOverAnUnreadExplanation() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+
+        controller.showProblem(
+            title: MeetingPromptText.noScreenRecordingTitle,
+            detail: MeetingPromptText.noScreenRecordingBody
+        )
+        controller.offer(bundleID: "us.zoom.xos")
+
+        XCTAssertEqual(controller.presentation?.title, MeetingPromptText.noScreenRecordingTitle)
+    }
+
+    /// And the warning about a recording that is failing right now, which is the same rule and the
+    /// more expensive one to get wrong: it is on screen while there is still a lecture to save.
+    func testAFreshOfferDoesNotPaintOverALiveWriteFailureWarning() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+
+        controller.showWriteFailure("The disk is full.")
+        controller.offer(bundleID: "us.zoom.xos")
+
+        XCTAssertEqual(controller.presentation?.title, MeetingPromptText.writeFailureTitle)
+    }
+
+    /// The offer is held back, not lost: once the message has been dealt with, the next tick of
+    /// the watcher offers as usual.
+    func testTheOfferReturnsOnceTheMessageHasBeenDismissed() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+
+        controller.showProblem(title: "Could not start", detail: "why")
+        controller.offer(bundleID: "us.zoom.xos")
+        controller.perform(.dismiss)
+        controller.offer(bundleID: "us.zoom.xos")
+
+        XCTAssertEqual(
+            controller.presentation?.title, MeetingPromptText.title(for: "us.zoom.xos")
+        )
     }
 
     // MARK: - Nothing starts without a click

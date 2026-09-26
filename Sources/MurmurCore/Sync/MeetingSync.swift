@@ -63,6 +63,7 @@ public actor MeetingSync {
 
     private let queue: SyncQueue
     private let finisher: CaptureFinisher
+    private let recordingsDirectory: URL
 
     /// - Parameters:
     ///   - queue: the outbox. Shared, not owned: one process, one outbox.
@@ -76,6 +77,7 @@ public actor MeetingSync {
         recordingsDirectory: URL
     ) {
         self.queue = queue
+        self.recordingsDirectory = recordingsDirectory
         self.finisher = CaptureFinisher(
             queue: queue,
             pipeline: pipeline,
@@ -199,11 +201,61 @@ public actor MeetingSync {
 
     // MARK: - The outbox
 
-    /// Send whatever is ready. Safe to call as often as a screen likes: items inside their backoff
-    /// are skipped, parked ones are skipped, and sync is idempotent on `clientId`.
+    /// Send whatever is ready, and throw away the audio of whatever got there.
+    ///
+    /// Safe to call as often as a screen likes: items inside their backoff are skipped, parked
+    /// ones are skipped, and sync is idempotent on `clientId`.
+    ///
+    /// ### Why the deletion is here, and why it is a diff rather than a sweep
+    ///
+    /// **Without it the Mac re-records history for ever.** `drain` removes an entry the instant
+    /// the server has it, and until now nothing removed the CAF beside it — so a class that
+    /// uploaded perfectly became, on the next launch, a file with no queue entry, which is
+    /// precisely `OrphanedRecordings.identify`'s definition of an orphan. Adoption would enqueue
+    /// it again with `durationSeconds: 0` and a title made from the file's creation date, and
+    /// "Finish transcribing" would re-run ninety minutes of inference and re-`sync` on the same
+    /// `clientId` — which on the server deletes and rewrites the transcript rows, resets the note
+    /// job, discards chunk summaries already paid for, and overwrites the title the user gave it.
+    /// Every launch, for every class ever recorded, while 346 MB per lecture accumulated until
+    /// `DiskSpaceGuard` refused to record anything at all.
+    ///
+    /// `CaptureFinisher.adoptOrphans` calls this case "close to unheard of — a failed `unlink`".
+    /// That is true on the iPhone, where `CaptureCoordinator` deletes the audio. On the Mac it was
+    /// the default path, because no one owned the end of the file's life: one task wrote the file,
+    /// another sent it.
+    ///
+    /// **The set is the difference across this drain, never a listing of the directory**, and that
+    /// distinction is load-bearing in the same way it is on the iPhone. A file with no queue entry
+    /// is also what a class being recorded right now looks like, and what a class killed
+    /// mid-transcription looks like. A sweep would delete both. A diff can only ever name entries
+    /// that were in the outbox a moment ago and are not now, and the only way out of the outbox is
+    /// `remove()` on a successful sync — including the one branch that gives up on a *filing*,
+    /// which keeps the entry only when `syncedId == nil`. So every id in this set names a capture
+    /// the server has acknowledged.
+    ///
+    /// Considered and rejected: marking the file "sent" — renaming it, or writing a sidecar — and
+    /// teaching adoption to skip marked files. It keeps the audio, which sounds safer, but it puts
+    /// a second record of "has this reached the server?" on disk beside the outbox, free to
+    /// disagree with it, and it never frees a byte. The audio has no reader left once the
+    /// transcript is up: there is no player on the Mac, and re-transcribing produces something the
+    /// server already has.
     @discardableResult
     public func drain() async -> DrainReport {
-        await queue.drain()
+        let before = Set(await queue.pending().map(\.payload.clientId))
+        let report = await queue.drain()
+        let after = Set(await queue.pending().map(\.payload.clientId))
+
+        for id in before.subtracting(after) {
+            // Every extension this app has ever written, not just the current one, for the reason
+            // `RecordingFile.removeAll` exists: rebuilding one path walks past a file written by
+            // an older build and leaves it for the life of the install.
+            let removed = RecordingFile.removeAll(for: id, in: recordingsDirectory)
+            if !removed.isEmpty {
+                murmurLog(.info, Log.audio, "audio",
+                          "\(id) reached the server; its audio is no longer needed here")
+            }
+        }
+        return report
     }
 
     /// What this Mac is still holding, for the menu bar to say so.
