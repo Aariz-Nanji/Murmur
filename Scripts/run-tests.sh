@@ -77,6 +77,8 @@ SOURCES=(
   Sources/MurmurCore/Audio/MeetingRecorder.swift
   Sources/MurmurCore/Audio/SystemAudioCapture.swift
   Sources/MurmurCore/Input/HotkeyStateMachine.swift
+  Sources/MurmurCore/Meetings/MeetingPromptController.swift
+  Sources/MurmurCore/Meetings/MeetingPromptText.swift
   Sources/MurmurCore/Meetings/MeetingSignal.swift
   Sources/MurmurCore/Meetings/MeetingWatcher.swift
 )
