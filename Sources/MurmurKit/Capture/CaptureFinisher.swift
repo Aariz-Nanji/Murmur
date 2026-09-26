@@ -98,9 +98,42 @@ public struct TranscriptionAttemptFailure: LocalizedError {
 /// this process is in the middle of. One set, one isolation domain, no locks.
 public actor CaptureFinisher {
 
+    /// What an adopted orphan becomes, for the platform doing the adopting.
+    ///
+    /// Adoption is the one path that has to *invent* a payload — the session that knew what this
+    /// recording was died with the process — and the three things it invents are not the same on
+    /// every device. An iPhone finds a lecture it recorded itself; a Mac finds a meeting it
+    /// captured from a call, and sending that up as `type: .lecture, source: .ios` would file a
+    /// class under the wrong kind and credit it to the wrong device, in rows the user cannot
+    /// correct. Parameterising it here rather than writing a second adopter is the point: the
+    /// exclusion rules — which are the part that can lose a recording, or enqueue one out from
+    /// under a live recorder — stay in one place with one test suite.
+    public struct Adoption: Sendable {
+        public let type: CaptureType
+        public let source: CaptureSource
+        /// What to call it, given the only timestamp that survived: the file's creation date.
+        public let title: @Sendable (Date) -> String
+
+        public init(
+            type: CaptureType,
+            source: CaptureSource,
+            title: @escaping @Sendable (Date) -> String
+        ) {
+            self.type = type
+            self.source = source
+            self.title = title
+        }
+
+        /// What every caller meant before this was a parameter, spelled out so it keeps meaning it.
+        public static let lecture = Adoption(type: .lecture, source: .ios) { startedAt in
+            CaptureNaming.suggestedTitle(folderName: nil, at: startedAt)
+        }
+    }
+
     private let queue: SyncQueue
     private let pipeline: any TranscriptionPipeline
     private let recordingsDirectory: URL
+    private let adoption: Adoption
 
     /// Recordings this process is transcribing right now.
     ///
@@ -114,11 +147,13 @@ public actor CaptureFinisher {
     public init(
         queue: SyncQueue,
         pipeline: any TranscriptionPipeline,
-        recordingsDirectory: URL
+        recordingsDirectory: URL,
+        adopting adoption: Adoption = .lecture
     ) {
         self.queue = queue
         self.pipeline = pipeline
         self.recordingsDirectory = recordingsDirectory
+        self.adoption = adoption
     }
 
     /// What this process is currently working on. Exposed so a caller assembling the "do not
@@ -325,17 +360,18 @@ public actor CaptureFinisher {
                 ?? Date()
             let payload = CapturePayload(
                 clientId: id,
-                type: .lecture,
+                type: adoption.type,
                 // The same function that names a recording nobody typed a name for, so an adopted
                 // lecture is called what it would have been called had nothing gone wrong. No
                 // folder: whatever folder was chosen at the tap died with the process, and
                 // inventing one would file a lecture somewhere the user did not ask for.
-                title: CaptureNaming.suggestedTitle(folderName: nil, at: startedAt),
+                title: adoption.title(startedAt),
                 startedAt: startedAt,
                 // Unknown until the audio is decoded; filled in from the sample count when the
                 // transcript lands. Zero is what "not measured" is spelled as here, and
                 // `attachTranscript` is the only thing that reads it that way.
                 durationSeconds: 0,
+                source: adoption.source,
                 transcript: .notYetTranscribed
             )
             do {

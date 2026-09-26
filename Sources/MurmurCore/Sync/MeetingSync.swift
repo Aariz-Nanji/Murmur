@@ -1,0 +1,185 @@
+import Foundation
+import MurmurKit
+
+/// Everything that happens to a recorded class after Stop, on the Mac, in an order that cannot
+/// lose one.
+///
+/// ### Why this type is so thin
+///
+/// It is thin on purpose. The ordering it is built around — **write the outbox entry first, then
+/// transcribe, then attach the transcript** — is the fix for a bug that cost a real user four real
+/// lectures (18, 92, 45 and 26 minutes, on 2026-09-22). The phone used to run model preparation,
+/// the decode and the whole transcription pass *before* the first durable write, so every failure
+/// in between left audio in a folder no screen read: not in the library, which lists what the
+/// server has, and not in the outbox, which is what "waiting" means. The recording was invisible
+/// rather than deleted, which is worse, because nobody goes looking until the lecture is wanted.
+///
+/// That ordering now lives in `CaptureFinisher`, and this type **does not restate it** — it holds
+/// one and calls it. A second implementation of the same ordering would be a second place for the
+/// bug to come back, in the target where it would be least visible. What is genuinely new here is
+/// the Mac's half: what a meeting's payload says (`type: .meeting`, `source: .macos`), where its
+/// audio lives, and the drain that follows.
+///
+/// ### An actor
+///
+/// Because `CaptureFinisher` is one, `SyncQueue` is one, and `AppState` — the only caller — is on
+/// the main actor and must not wait on a ninety-minute transcription there.
+public actor MeetingSync {
+
+    private let queue: SyncQueue
+    private let finisher: CaptureFinisher
+
+    /// - Parameters:
+    ///   - queue: the outbox. Shared, not owned: one process, one outbox.
+    ///   - pipeline: the three fallible steps. Injected so a test can make a model download fail
+    ///     on demand, which is the only way to assert on the bug above.
+    ///   - recordingsDirectory: where meeting audio is written — `MeetingAudioFile.directory()`
+    ///     in the app, a temporary directory in a test.
+    public init(
+        queue: SyncQueue,
+        pipeline: any TranscriptionPipeline,
+        recordingsDirectory: URL
+    ) {
+        self.queue = queue
+        self.finisher = CaptureFinisher(
+            queue: queue,
+            pipeline: pipeline,
+            recordingsDirectory: recordingsDirectory,
+            // A meeting from this Mac, and both halves matter on the server: `type` picks which of
+            // the six note shapes the class is written up in, and `source` is how the phone's
+            // library says where a recording came from.
+            adopting: CaptureFinisher.Adoption(type: .meeting, source: .macos) { startedAt in
+                CaptureNaming.titled(MeetingSync.defaultKind, at: startedAt)
+            }
+        )
+    }
+
+    /// What a meeting is called when nothing knew which app it was in — an adopted orphan, or a
+    /// recording of an app not in `MeetingPromptText.knownNames`.
+    public static let defaultKind = "Meeting"
+
+    /// The name for a class recorded from a known app: "Zoom meeting — 24 Sep 2026 at 14:00".
+    ///
+    /// The app is worth naming because it is the one thing about a meeting recording the user did
+    /// not type and would recognise. Falls back to the plain form rather than to "Lecture", which
+    /// is what the phone calls something recorded with its own microphone.
+    public static func title(appNamed appName: String?, at date: Date) -> String {
+        guard let appName, !appName.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return CaptureNaming.titled(defaultKind, at: date)
+        }
+        return CaptureNaming.titled("\(appName) meeting", at: date)
+    }
+
+    // MARK: - Stop
+
+    /// Record that the class exists, transcribe it, then send it.
+    ///
+    /// The first of those three is a single atomic write to local storage and cannot reach the
+    /// network; the second is a 600 MB model download, a file read and minutes of inference, any
+    /// of which can fail; the third needs a server. They are in that order, and `CaptureFinisher`
+    /// is what holds them in it. A throw from here always leaves a visible, named, retryable
+    /// entry behind — see `WaitingSectionText.status(for:)` for what the user is told.
+    ///
+    /// - Parameters:
+    ///   - recording: the CAF `MeetingRecorder` just closed. **Its file name is the capture's
+    ///     identity** — see the `clientId` below.
+    ///   - duration: seconds that actually reached the file, not wall clock. `MeetingRecorder`
+    ///     measures it that way so a capture that died mid-lecture reports what it really has.
+    ///   - appName: the app the call was in, if it was recognised.
+    public func finish(
+        recording: URL,
+        startedAt: Date,
+        duration: TimeInterval,
+        appName: String? = nil,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws {
+        // Taken from the file rather than generated, and that is what makes a retry idempotent:
+        // the server keys a capture on `clientId`, so the id has to be the same on every attempt,
+        // including an attempt made by a later launch that has only the file to go on. A file this
+        // app did not name has no id to recover, so it gets a fresh one — the transcript still
+        // attaches, because `finish` is handed the audio URL directly.
+        let clientId = RecordingFile.clientId(forFileName: recording.lastPathComponent) ?? UUID()
+
+        let payload = CapturePayload(
+            clientId: clientId,
+            type: .meeting,
+            title: Self.title(appNamed: appName, at: startedAt),
+            startedAt: startedAt,
+            durationSeconds: Int(duration.rounded()),
+            source: .macos,
+            // There is no transcript at this instant, and not waiting for one is the entire point.
+            // `needsTranscription` on the queue entry is what stops this placeholder being sent;
+            // see `QueuedCapture.needsTranscription`.
+            transcript: .notYetTranscribed
+        )
+
+        do {
+            try await finisher.finish(payload, filing: .unchanged, audio: recording, progress: progress)
+        } catch {
+            // Drained anyway, because the outbox can be holding *other* classes that are ready to
+            // go and this one failing says nothing about them. An entry that still owes a
+            // transcript is skipped by `drain()` itself, so this cannot send a placeholder.
+            await drain()
+            throw error
+        }
+        await drain()
+    }
+
+    // MARK: - Picking up what was left
+
+    /// Transcribe and send everything in the outbox that still owes a transcript.
+    ///
+    /// Deliberately not run at launch. The failure this whole task is about was a *missing model*,
+    /// and an automatic resume would answer it with minutes of failing inference on every launch
+    /// for ever. This is what a button calls once the user has the model.
+    public func resumeUnfinished(
+        progress: @escaping @Sendable (UUID, Double) -> Void = { _, _ in }
+    ) async throws {
+        do {
+            try await finisher.resumeUnfinished(progress: progress)
+        } catch {
+            await drain()
+            throw error
+        }
+        await drain()
+    }
+
+    /// Give a queue entry to meeting audio that has none.
+    ///
+    /// **This is what makes the durability claim true on the Mac rather than merely intended.**
+    /// `applicationWillTerminate` cannot stop the recorder — it is synchronous and `stop()` is
+    /// not — and `kill -9` does not call it at all, so a quit or a crash mid-lecture leaves a CAF
+    /// on disk that nothing references. CAF is readable in that state by design (see
+    /// `MeetingAudioFile`), so the audio is fine; what was missing was anything that looks for it.
+    ///
+    /// `live` is the meeting being recorded **right now**, and passing it is not politeness. The
+    /// mixer writes continuously, so a class in progress is on disk from its first second and has
+    /// no outbox entry until Stop: by the file alone it is indistinguishable from an orphan.
+    /// Adopting it would enqueue a recording the writer still has open. `CaptureFinisher.adoptOrphans`
+    /// states the full rule and holds the other two exclusions.
+    @discardableResult
+    public func adoptOrphans(excluding live: Set<UUID> = []) async -> [UUID] {
+        await finisher.adoptOrphans(excluding: live)
+    }
+
+    // MARK: - The outbox
+
+    /// Send whatever is ready. Safe to call as often as a screen likes: items inside their backoff
+    /// are skipped, parked ones are skipped, and sync is idempotent on `clientId`.
+    @discardableResult
+    public func drain() async -> DrainReport {
+        await queue.drain()
+    }
+
+    /// What this Mac is still holding, for the menu bar to say so.
+    public func waiting() async -> [QueuedCapture] {
+        await queue.unsent()
+    }
+
+    /// Un-park everything and try again — the action behind "Try uploading again".
+    @discardableResult
+    public func retryParked() async -> DrainReport {
+        await queue.retryParked()
+        return await drain()
+    }
+}

@@ -1,0 +1,292 @@
+import XCTest
+@testable import MurmurCore
+@testable import MurmurKit
+
+/// A client that never reaches a network, because none of these tests are about the network.
+///
+/// `SyncQueue` will not build without one — its whole purpose is to hold things for a server —
+/// and a double that answers "synced" is what lets the drain half of `MeetingSync` be exercised
+/// without a device key.
+private actor FakeSyncClient: CaptureSyncing {
+    enum Behaviour: Sendable { case succeed, refuseToReach }
+
+    private let behaviour: Behaviour
+    private(set) var synced: [CapturePayload] = []
+
+    init(_ behaviour: Behaviour = .succeed) { self.behaviour = behaviour }
+
+    func sync(_ payload: CapturePayload) async throws -> SyncOutcome {
+        switch behaviour {
+        case .succeed:
+            synced.append(payload)
+            return SyncOutcome(id: "cap_\(synced.count)", created: true)
+        case .refuseToReach:
+            throw APIError.transport("the network is not here")
+        }
+    }
+
+    func updateCapture(id: String, _ update: CaptureUpdate) async throws -> CaptureEdited {
+        CaptureEdited(id: id, title: "Meeting", folderId: nil)
+    }
+}
+
+final class MeetingSyncTests: XCTestCase {
+
+    private var root: URL!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("murmur-meeting-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: - The ordering that is the whole point
+
+    /// The bug that cost four lectures on the phone, asserted on the Mac before it can happen:
+    /// the outbox entry must exist even when transcription throws.
+    func testAFailedTranscriptionStillLeavesARecoverableEntry() async throws {
+        let queue = makeQueue()
+        let sync = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(failAt: .prepare),
+            recordingsDirectory: recordings()
+        )
+
+        let audio = try writeRecording()
+        _ = try? await sync.finish(recording: audio, startedAt: Date(), duration: 600)
+
+        let pending = await queue.pending()
+        XCTAssertEqual(pending.count, 1, "the meeting must still be in the outbox")
+        // `first`, not `[0]`: with the enqueue moved after the transcribe — which is the bug this
+        // asserts against — the list is empty, and a subscript would trap before the assertion
+        // above could say what went wrong.
+        XCTAssertEqual(pending.first?.needsTranscription, true)
+    }
+
+    /// The failure is not merely recorded, it is *named* — which is what lets one card say the
+    /// speech model is missing and offer the one button that can fix it.
+    func testAMissingSpeechModelIsRecordedAsSuchRatherThanAsAGenericFailure() async throws {
+        let queue = makeQueue()
+        let sync = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(failAt: .prepare),
+            recordingsDirectory: recordings()
+        )
+
+        _ = try? await sync.finish(recording: try writeRecording(), startedAt: Date(), duration: 600)
+
+        let pending = await queue.pending()
+        XCTAssertEqual(pending.first?.transcriptionFailure, .speechModelUnavailable)
+        // The vocabulary the iPhone already uses for exactly this state, rather than a second one
+        // invented for the Mac.
+        XCTAssertEqual(
+            WaitingSectionText.status(for: try XCTUnwrap(pending.first)).label,
+            "Not transcribed — the speech model is not on this phone"
+        )
+    }
+
+    /// The happy path, and the two facts the server needs from a Mac recording.
+    func testASuccessfulMeetingGoesUpAsAMeetingFromThisMac() async throws {
+        let client = FakeSyncClient()
+        let queue = makeQueue(client: client)
+        let sync = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(),
+            recordingsDirectory: recordings()
+        )
+
+        try await sync.finish(recording: try writeRecording(), startedAt: Date(), duration: 600)
+
+        let synced = await client.synced
+        XCTAssertEqual(synced.count, 1)
+        XCTAssertEqual(synced.first?.type, .meeting)
+        XCTAssertEqual(synced.first?.source, .macos)
+        XCTAssertEqual(synced.first?.transcript.fullText, "The lecture, as it was heard.")
+        let pending = await queue.pending()
+        XCTAssertTrue(pending.isEmpty, "a meeting the server has taken leaves the outbox")
+    }
+
+    /// The identity the server keys on comes from the file, so a resend is an update rather than
+    /// a second copy of the same class.
+    func testTheCaptureIsIdentifiedByTheAudioFileItWasRecordedInto() async throws {
+        let queue = makeQueue(client: FakeSyncClient(.refuseToReach))
+        let sync = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(),
+            recordingsDirectory: recordings()
+        )
+
+        let id = UUID()
+        let audio = try writeRecording(id: id)
+        try await sync.finish(recording: audio, startedAt: Date(), duration: 600)
+
+        let pending = await queue.pending()
+        XCTAssertEqual(pending.first?.payload.clientId, id)
+    }
+
+    // MARK: - What a kill leaves behind
+
+    /// `kill -9` mid-lecture leaves audio on disk and no entry anywhere. Nothing on the Mac
+    /// adopted it before this, so the durability the outbox promises did not actually hold.
+    func testAudioLeftByAKilledProcessIsAdopted() async throws {
+        let queue = makeQueue()
+        let sync = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(),
+            recordingsDirectory: recordings()
+        )
+
+        let id = UUID()
+        _ = try writeRecording(id: id)
+
+        let adopted = await sync.adoptOrphans()
+
+        XCTAssertEqual(adopted, [id])
+        let pending = await queue.pending()
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertTrue(pending[0].needsTranscription)
+        XCTAssertEqual(pending[0].payload.type, .meeting)
+        XCTAssertEqual(pending[0].payload.source, .macos)
+    }
+
+    /// The exclusion that matters: audio for a meeting being recorded *right now* is on disk from
+    /// its first second and has no entry until Stop, so it is indistinguishable from an orphan by
+    /// the file alone. Adopting it would enqueue a recording the mixer still has open.
+    func testTheMeetingBeingRecordedRightNowIsNotAdopted() async throws {
+        let queue = makeQueue()
+        let sync = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(),
+            recordingsDirectory: recordings()
+        )
+
+        let live = UUID()
+        _ = try writeRecording(id: live)
+
+        let adopted = await sync.adoptOrphans(excluding: [live])
+
+        XCTAssertTrue(adopted.isEmpty)
+        let pending = await queue.pending()
+        XCTAssertTrue(pending.isEmpty, "a lecture in progress must not be enqueued under the recorder")
+    }
+
+    /// Adoption runs on every launch, so it has to be idempotent: a recording already in the
+    /// outbox is not an orphan, whatever state that entry is in.
+    func testAdoptionDoesNotDuplicateAnEntryThatAlreadyExists() async throws {
+        let queue = makeQueue()
+        let sync = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(failAt: .prepare),
+            recordingsDirectory: recordings()
+        )
+
+        let audio = try writeRecording()
+        _ = try? await sync.finish(recording: audio, startedAt: Date(), duration: 600)
+
+        let adopted = await sync.adoptOrphans()
+
+        XCTAssertTrue(adopted.isEmpty)
+        let pending = await queue.pending()
+        XCTAssertEqual(pending.count, 1)
+    }
+
+    // MARK: - Finishing what was left
+
+    /// A resume fills in the missing transcript on the entry that already exists, rather than
+    /// writing a second lecture with a fresh id.
+    func testAResumeFinishesTheEntryThatIsAlreadyThere() async throws {
+        let queue = makeQueue()
+        let failing = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(failAt: .prepare),
+            recordingsDirectory: recordings()
+        )
+        let id = UUID()
+        _ = try? await failing.finish(
+            recording: try writeRecording(id: id), startedAt: Date(), duration: 600
+        )
+
+        let working = MeetingSync(
+            queue: queue,
+            pipeline: StubMeetingPipeline(),
+            recordingsDirectory: recordings()
+        )
+        try await working.resumeUnfinished()
+
+        let pending = await queue.pending()
+        XCTAssertTrue(pending.isEmpty, "the resumed meeting synced and left the outbox")
+    }
+
+    // MARK: - Helpers
+
+    private func makeQueue(client: FakeSyncClient = FakeSyncClient()) -> SyncQueue {
+        SyncQueue(
+            directory: root.appendingPathComponent("SyncQueue", isDirectory: true),
+            client: client,
+            // A throwaway broadcaster, so a test does not publish into the shared one that a
+            // real app's screens subscribe to.
+            activity: SyncActivity()
+        )
+    }
+
+    private func recordings() -> URL {
+        let url = root.appendingPathComponent("Meetings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// A file where a recording would be. Its contents are never read — the pipeline is a stub —
+    /// but its *name* is the capture's identity and its presence is what adoption looks for.
+    @discardableResult
+    private func writeRecording(id: UUID = UUID()) throws -> URL {
+        let url = RecordingFile.url(for: id, in: recordings())
+        try Data("not really audio".utf8).write(to: url)
+        return url
+    }
+}
+
+/// The three fallible steps, made to fail on demand.
+///
+/// Its own double rather than `UnfinishedRecordingTests`'s: that one is `private` to its file, and
+/// sharing it would couple two suites that are about different things.
+private actor StubMeetingPipeline: TranscriptionPipeline {
+
+    enum FailAt: Sendable { case nothing, prepare, decode, transcribe }
+
+    private let failAt: FailAt
+
+    init(failAt: FailAt = .nothing) { self.failAt = failAt }
+
+    func prepare() async throws {
+        if failAt == .prepare {
+            throw TranscriptionError.engineFailed("the speech model has not been downloaded")
+        }
+    }
+
+    nonisolated func decode(_ audio: URL) throws -> [Float] {
+        if failAt == .decode {
+            throw TranscriptionError.engineFailed("that is not a CAF file")
+        }
+        return [Float](repeating: 0, count: 16_000)
+    }
+
+    func transcribe(
+        _ samples: [Float], progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> TranscriptPayload {
+        if failAt == .transcribe {
+            throw TranscriptionError.engineFailed("the Neural Engine is busy")
+        }
+        progress(1)
+        return TranscriptPayload(
+            fullText: "The lecture, as it was heard.",
+            segments: [TranscriptSegment(text: "The lecture, as it was heard.", startMs: 0, endMs: 1_000)],
+            engine: "parakeet-tdt-v3"
+        )
+    }
+
+    func finishedPass() async {}
+}

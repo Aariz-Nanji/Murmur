@@ -81,6 +81,7 @@ SOURCES=(
   Sources/MurmurCore/Meetings/MeetingPromptText.swift
   Sources/MurmurCore/Meetings/MeetingSignal.swift
   Sources/MurmurCore/Meetings/MeetingWatcher.swift
+  Sources/MurmurCore/Sync/MeetingSync.swift
 )
 
 while IFS= read -r found; do

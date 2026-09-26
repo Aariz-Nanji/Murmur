@@ -99,18 +99,37 @@ public enum CaptureNaming {
         // falls through to the general form rather than producing " — 17 Sep".
         let trimmed = (folderName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            // Byte-for-byte what `LibraryView.defaultTitle()` produced before any of this
-            // existed. Changing it would rename nothing already recorded but would put a visible
-            // seam through the middle of a user's library.
-            let style = Date.FormatStyle(
-                date: .abbreviated, time: .shortened,
-                locale: locale, calendar: calendar, timeZone: timeZone
-            )
-            return "Lecture — " + date.formatted(style)
+            return titled("Lecture", at: date, locale: locale, timeZone: timeZone)
         }
 
         let dayAndMonth = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone)
             .day().month(.abbreviated)
         return trimmed + " — " + date.formatted(dayAndMonth)
+    }
+
+    /// "<kind> — 17 Sep 2025 at 16:00", the format this app has always named an unnamed recording
+    /// with.
+    ///
+    /// Extracted from the function above rather than copied, because a second recording kind now
+    /// needs it: a meeting captured on the Mac is not a "Lecture", and writing the date style out
+    /// again there would be two opinions about how a Murmur recording is named, drifting the first
+    /// time one of them is adjusted. The lecture wording is byte-for-byte what
+    /// `LibraryView.defaultTitle()` produced before any of this existed — changing it would rename
+    /// nothing already recorded but would put a visible seam through the middle of a user's
+    /// library.
+    public static func titled(
+        _ kind: String,
+        at date: Date,
+        locale: Locale = .autoupdatingCurrent,
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        calendar.timeZone = timeZone
+        let style = Date.FormatStyle(
+            date: .abbreviated, time: .shortened,
+            locale: locale, calendar: calendar, timeZone: timeZone
+        )
+        return kind + " — " + date.formatted(style)
     }
 }
