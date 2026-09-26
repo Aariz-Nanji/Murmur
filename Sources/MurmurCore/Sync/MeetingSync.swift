@@ -182,4 +182,69 @@ public actor MeetingSync {
         await queue.retryParked()
         return await drain()
     }
+
+    // MARK: - What to say when it did not work
+
+    /// What to tell the user about a transcription that did not finish.
+    ///
+    /// Here rather than on `AppState` — where it was first written, with a comment claiming it was
+    /// `static` "so the wording can be checked without an app" — because that claim was false:
+    /// `AppState` imports AppKit and is in neither test runner, so nothing could check it. This
+    /// file is in both.
+    ///
+    /// Anything that is not a `TranscriptionAttemptFailure` falls through to its own description:
+    /// that is a failure from outside the three steps, and inventing a reassuring sentence for it
+    /// would be a guess.
+    public static func failureMessage(_ error: any Error) -> String {
+        guard let attempt = error as? TranscriptionAttemptFailure else {
+            return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+        return WaitingSectionText.explanation(for: attempt.reason, on: .mac)
+    }
+}
+
+/// The process's one `MeetingSync`, and **the device key it was built for**.
+///
+/// ### Why the key is part of the cache and not just a `nil` check
+///
+/// A `MeetingSync` holds a `MurmurAPIClient` holding a device key, and that key is a bearer
+/// credential for one account. Memoising the sync on "have we built one yet?" alone — which is
+/// what this replaced — meant the object outlived the key it was built from: after "Disconnect
+/// this Mac" deleted the Keychain item, the cached sync was still there, still non-nil, still
+/// pointed at the account the user had just left. Every class recorded afterwards would have been
+/// enqueued and uploaded to it, and the menu bar would have gone on listing them, until the app
+/// happened to be relaunched. Connecting to a *different* account was worse: the stale client won.
+///
+/// Keying the cache on the credential makes that unrepresentable rather than merely remembered. A
+/// changed key builds a new sync; an absent key answers nil and drops what it was holding, which
+/// is what "not connected" has to mean the instant it becomes true.
+///
+/// A `struct` with no isolation of its own: it lives on `AppState`, on the main actor, and the
+/// value it hands out is an actor that does the work off it.
+struct MeetingSyncCache {
+
+    private var builtForKey: String?
+    private var cached: MeetingSync?
+
+    /// - Parameters:
+    ///   - key: the device key as it is **right now**, or nil when this Mac is not connected.
+    ///   - build: makes one for a key. Only called when there is nothing usable to hand back.
+    mutating func value(for key: String?, build: (String) -> MeetingSync) -> MeetingSync? {
+        guard let key else {
+            clear()
+            return nil
+        }
+        if let cached, builtForKey == key { return cached }
+        let built = build(key)
+        cached = built
+        builtForKey = key
+        return built
+    }
+
+    /// Drop whatever is held. Called on sign-out, so that nothing is still pointed at the account
+    /// the user just left even for the moment before the next read.
+    mutating func clear() {
+        cached = nil
+        builtForKey = nil
+    }
 }

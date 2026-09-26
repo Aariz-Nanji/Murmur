@@ -266,7 +266,92 @@ final class MeetingSyncTests: XCTestCase {
         XCTAssertTrue(pending.isEmpty, "the resumed meeting synced and left the outbox")
     }
 
+    // MARK: - Leaving an account
+
+    /// **Disconnecting has to mean it immediately.**
+    ///
+    /// The cache used to be keyed on "have we built one yet?", so deleting the device key left a
+    /// live `MeetingSync` holding a client built with it — still non-nil, still pointed at the
+    /// account the user had just left, for the rest of the process. Every class recorded after
+    /// that would have been enqueued and uploaded to it.
+    func testSigningOutDropsTheSyncThatHeldTheOldKey() {
+        var cache = MeetingSyncCache()
+        let first = cache.value(for: "key-one") { _ in self.makeSync() }
+        XCTAssertNotNil(first)
+
+        XCTAssertNil(
+            cache.value(for: nil) { _ in self.makeSync() },
+            "with no key there is no outbox, which is what being disconnected means"
+        )
+        // And it is not merely hidden: the next read with a key builds a new one rather than
+        // handing back what it was holding.
+        let afterReconnect = cache.value(for: "key-one") { _ in self.makeSync() }
+        XCTAssertFalse(first === afterReconnect)
+    }
+
+    /// Connecting to a *different* account must not be served by the previous account's client,
+    /// which is the same bug pointed the other way and the more expensive one: classes would go
+    /// to the library the user just left.
+    func testADifferentKeyBuildsADifferentSync() {
+        var cache = MeetingSyncCache()
+        let first = cache.value(for: "key-one") { _ in self.makeSync() }
+        let second = cache.value(for: "key-two") { _ in self.makeSync() }
+        XCTAssertFalse(first === second)
+    }
+
+    /// The reason there is a cache at all: one outbox per process, not one per read.
+    func testTheSameKeyIsServedTheSameSync() {
+        var cache = MeetingSyncCache()
+        let first = cache.value(for: "key-one") { _ in self.makeSync() }
+        let again = cache.value(for: "key-one") { _ in self.makeSync() }
+        XCTAssertTrue(first === again)
+    }
+
+    // MARK: - What the user is told
+
+    /// The alert shown at Stop says the same thing the card will say, on the right machine.
+    func testAFailureIsReportedInTheSameWordsTheCardUses() {
+        let message = MeetingSync.failureMessage(
+            TranscriptionAttemptFailure(
+                .speechModelUnavailable, TranscriptionError.engineFailed("timed out")
+            )
+        )
+        XCTAssertTrue(message.contains("this Mac"))
+        XCTAssertFalse(message.contains("phone"))
+
+        // Anything from outside the three steps keeps its own words rather than being given a
+        // reassuring sentence that may not be true.
+        XCTAssertEqual(
+            MeetingSync.failureMessage(APIError.transport("the network is not here")),
+            "Could not reach the server: the network is not here"
+        )
+    }
+
+    /// The heading is drawn largest and first, so it is the one place a wrong device noun cannot
+    /// be missed.
+    func testTheHeadingNamesTheMachineTheRecordingsAreOn() {
+        let waiting = QueuedCapture(
+            payload: CapturePayload(
+                clientId: UUID(), type: .meeting, title: "Meeting", startedAt: Date(),
+                durationSeconds: 60, source: .macos, transcript: .notYetTranscribed
+            ),
+            needsTranscription: true
+        )
+        XCTAssertEqual(WaitingSectionText.heading([waiting], on: .mac), "ON THIS MAC")
+        // Unchanged for every caller that does not say otherwise — the iPhone's library among
+        // them.
+        XCTAssertEqual(WaitingSectionText.heading([waiting]), "ON THIS PHONE")
+    }
+
     // MARK: - Helpers
+
+    /// A `MeetingSync` whose only job is to be a distinct object. Nothing in the cache tests
+    /// touches the network, the disk or a model.
+    private func makeSync() -> MeetingSync {
+        MeetingSync(
+            queue: makeQueue(), pipeline: StubMeetingPipeline(), recordingsDirectory: recordings()
+        )
+    }
 
     private func makeQueue(client: FakeSyncClient = FakeSyncClient()) -> SyncQueue {
         SyncQueue(

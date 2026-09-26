@@ -54,8 +54,13 @@ public enum WaitingSectionText {
     /// "ON THIS PHONE" the moment anything in it still owes a transcript, because at that point
     /// "waiting to upload" names the wrong half of the pipeline. Not "NOT UPLOADED", which reads
     /// as a failure notice over recordings that are merely in a queue and perfectly fine.
-    public static func heading(_ items: [QueuedCapture]) -> String {
-        needsThisPhone(items) ? "ON THIS PHONE" : "WAITING TO UPLOAD"
+    ///
+    /// Takes the device for the same reason its siblings do, and it matters most here: this is the
+    /// string drawn largest and first, so "ON THIS PHONE" over a Mac's outbox is the one untruth
+    /// nobody could miss. Uppercased from `Device.noun` rather than written out twice, so the two
+    /// forms cannot drift.
+    public static func heading(_ items: [QueuedCapture], on device: Device = .phone) -> String {
+        needsThisPhone(items) ? "ON \(device.noun.uppercased())" : "WAITING TO UPLOAD"
     }
 
     /// The sentence under the cards.

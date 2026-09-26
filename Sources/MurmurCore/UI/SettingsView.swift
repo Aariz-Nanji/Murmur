@@ -304,8 +304,11 @@ private struct AccountSettingsTab: View {
                          + "this Mac's account, alongside the ones recorded on your phone.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    // Through `AppState`, never `MacEnrolment.signOut()` directly: deleting the
+                    // key without dropping the sync built from it leaves a live client pointed at
+                    // the account the user has just left. See `AppState.disconnectFromServer`.
                     Button("Disconnect this Mac") {
-                        MacEnrolment.signOut()
+                        state.disconnectFromServer()
                         isEnrolled = false
                     }
                 } else {
@@ -330,7 +333,7 @@ private struct AccountSettingsTab: View {
             // just connected wants to see that the classes recorded before they did are now on
             // their way, and this is where that becomes visible.
             if !state.waitingMeetings.isEmpty {
-                Section(WaitingSectionText.heading(state.waitingMeetings).capitalized) {
+                Section(WaitingSectionText.heading(state.waitingMeetings, on: .mac).capitalized) {
                     ForEach(state.waitingMeetings, id: \.payload.clientId) { item in
                         LabeledContent(
                             item.payload.title,

@@ -50,30 +50,32 @@ public final class AppState {
 
     // MARK: - Reaching the server
 
-    /// Nil until this Mac has been registered. Built on demand and cached rather than `lazy`: a
-    /// `lazy var` read before enrolment would memoise `nil` for the life of the process, so every
-    /// class recorded afterwards would silently have nowhere durable to go.
+    /// Nil until this Mac has been registered, and rebuilt whenever the key changes.
     ///
-    /// `@ObservationIgnored` because the memoisation below writes to it, and a stored property
-    /// that `@Observable` is watching must not be written while a view is being drawn. Nothing on
+    /// Not a `lazy var`: one read before enrolment would memoise `nil` for the life of the
+    /// process, so every class recorded afterwards would silently have nowhere durable to go. Not
+    /// a plain `if let cached` either — see `MeetingSyncCache`, which is where the rule and its
+    /// test live: the thing being cached holds a credential for one account, so it must not
+    /// outlive that credential.
+    ///
+    /// `@ObservationIgnored` because the getter below writes to it, and a stored property that
+    /// `@Observable` is watching must not be written while a view is being drawn. Nothing on
     /// screen depends on *which* `MeetingSync` this is, only on `waitingMeetings`, which is
     /// observed.
-    @ObservationIgnored private var cachedMeetingSync: MeetingSync?
+    @ObservationIgnored private var syncCache = MeetingSyncCache()
 
     public var meetingSync: MeetingSync? {
-        if let cachedMeetingSync { return cachedMeetingSync }
-        guard let key = MacEnrolment.deviceKey else { return nil }
-        let built = MeetingSync(
-            queue: SyncQueue(
-                directory: AppPaths.applicationSupport
-                    .appendingPathComponent("SyncQueue", isDirectory: true),
-                client: MurmurAPIClient(baseURL: MacEnrolment.baseURL, deviceKey: key)
-            ),
-            pipeline: MeetingTranscriptionPipeline(models: engine.models),
-            recordingsDirectory: MeetingAudioFile.directory()
-        )
-        cachedMeetingSync = built
-        return built
+        syncCache.value(for: MacEnrolment.deviceKey) { key in
+            MeetingSync(
+                queue: SyncQueue(
+                    directory: AppPaths.applicationSupport
+                        .appendingPathComponent("SyncQueue", isDirectory: true),
+                    client: MurmurAPIClient(baseURL: MacEnrolment.baseURL, deviceKey: key)
+                ),
+                pipeline: MeetingTranscriptionPipeline(models: engine.models),
+                recordingsDirectory: MeetingAudioFile.directory()
+            )
+        }
     }
 
     /// What this Mac is still holding: classes that have not reached the server, and classes that
@@ -244,7 +246,7 @@ public final class AppState {
             // on a Mac rather than on "this phone". `TranscriptionAttemptFailure` carries the step
             // that failed, which is the part worth knowing; its own `errorDescription` is the
             // iPhone's wording and is not shown here.
-            let message = Self.meetingFailureMessage(error)
+            let message = MeetingSync.failureMessage(error)
             murmurLog(.error, Log.audio, "audio", "meeting was not transcribed: \(message)")
             meetingPromptController.showProblem(
                 title: MeetingPromptText.transcriptionFailedTitle, detail: message
@@ -263,16 +265,19 @@ public final class AppState {
         recoverMeetings()
     }
 
-    /// What to tell the user about a transcription that did not finish.
+    /// Forget this Mac's device key, and stop using it in the same statement.
     ///
-    /// `static` and pure so the wording can be checked without an app. Anything that is not a
-    /// `TranscriptionAttemptFailure` falls through to its own description — that is a failure from
-    /// outside the three steps, and inventing a reassuring sentence for it would be a guess.
-    static func meetingFailureMessage(_ error: any Error) -> String {
-        guard let attempt = error as? TranscriptionAttemptFailure else {
-            return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        }
-        return WaitingSectionText.explanation(for: attempt.reason, on: .mac)
+    /// **One method rather than a `MacEnrolment.signOut()` at the call site**, because doing only
+    /// the first half is exactly the bug this replaces: deleting the Keychain item while a built
+    /// `MeetingSync` survives leaves a live client pointed at the account the user has just left,
+    /// and classes recorded afterwards would have gone on reaching it. `MeetingSyncCache` makes
+    /// that structurally impossible — it is keyed on the credential — and this clears the list on
+    /// screen so the window agrees.
+    public func disconnectFromServer() {
+        MacEnrolment.signOut()
+        syncCache.clear()
+        waitingMeetings = []
+        murmurLog(.info, Log.app, "app", "this Mac was disconnected from Murmur")
     }
 
     // MARK: - What this Mac is still holding
@@ -300,7 +305,9 @@ public final class AppState {
             do {
                 try await meetingSync.resumeUnfinished()
             } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                // Same words as the card the user is about to look at, and the same words a
+                // failure at Stop is reported in. One vocabulary, one place.
+                let message = MeetingSync.failureMessage(error)
                 murmurLog(.error, Log.app, "app", "finishing transcription: \(message)")
                 meetingPromptController.showProblem(
                     title: MeetingPromptText.transcriptionFailedTitle, detail: message

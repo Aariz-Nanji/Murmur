@@ -89,7 +89,7 @@ struct MenuBarView: View {
         if !state.waitingMeetings.isEmpty {
             Divider()
 
-            Text(WaitingSectionText.heading(state.waitingMeetings))
+            Text(WaitingSectionText.heading(state.waitingMeetings, on: .mac))
                 .font(.caption)
 
             // Every one of them, not a count. The user recorded these individually and the
