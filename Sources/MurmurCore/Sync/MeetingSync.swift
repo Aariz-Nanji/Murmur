@@ -24,6 +24,41 @@ import MurmurKit
 ///
 /// Because `CaptureFinisher` is one, `SyncQueue` is one, and `AppState` — the only caller — is on
 /// the main actor and must not wait on a ninety-minute transcription there.
+///
+/// ### Why entries are not stamped with the account that recorded them
+///
+/// Written down because it was tried, shipped for two commits, and removed — and because the
+/// reasoning depends on facts about the backend that are not visible from here.
+///
+/// The worry was real: the outbox on disk outlives any one enrolment, so a Mac that disconnects
+/// and reconnects finds the previous session's classes still in it. Stamping each entry with a
+/// fingerprint of the device key and refusing anything that did not match looked like the careful
+/// answer. It is not, for two reasons that only show up in `backend/`.
+///
+/// **There is nothing stable to stamp.** `POST /api/devices` mints a brand-new key on every
+/// enrolment and stores only its hash, so the old key is unrecoverable by anyone, including its
+/// owner. Reconnecting *the same Mac to the same account* therefore produces a different
+/// fingerprint every time. The stamp does not distinguish "somebody else" from "you, yesterday" —
+/// it cannot, because the backend has no account identity to ask for: `schema.ts` says in as many
+/// words that a device row *is* the identity and there is no users table. So the ordinary path —
+/// Disconnect, Connect again — refused the user's own lectures, for ever, with a note telling them
+/// to sign in to an account that no longer has a name. **That is this sub-project's founding
+/// failure wearing a different costume: a lecture on disk that no action can send.**
+///
+/// **And it was guarding a door with no room behind it.** The base URL is a compile-time constant,
+/// so every device talks to the same deployment; `listCaptures` filters on type and folder and
+/// *not* on `deviceId`, so every enrolled device already reads every capture there. Two keys on
+/// this backend are two devices of one person, by that schema's own design. The cross-account
+/// leak the stamp existed to prevent cannot occur until the server grows real accounts.
+///
+/// What survives is the half that needed no identity: `SyncQueue` asks, per item, whether this Mac
+/// is connected **at all**, so disconnecting stops an upload that was about to happen. Being
+/// refused for that reason is lifted by reconnecting, by any means, with any key — which is what
+/// makes a permanently unsendable recording unrepresentable rather than merely unlikely.
+///
+/// **If the server ever filters reads by device or grows a users table, this has to come back** —
+/// and it will then need an account id that survives re-enrolment, which is exactly what does not
+/// exist today.
 public actor MeetingSync {
 
     private let queue: SyncQueue
@@ -171,25 +206,9 @@ public actor MeetingSync {
         await queue.drain()
     }
 
-    /// What this Mac is still holding for the account it is signed in to, for the menu bar to say
-    /// so.
-    ///
-    /// Excludes anything recorded for a different account: those cannot be sent from here and
-    /// listing them under "waiting to upload" would promise something that is not going to happen.
-    /// They are `stranded()` instead, which says why.
+    /// What this Mac is still holding, for the menu bar to say so.
     public func waiting() async -> [QueuedCapture] {
-        let stranded = Set(await queue.strandedByAccountChange().map(\.payload.clientId))
-        return await queue.unsent().filter { !stranded.contains($0.payload.clientId) }
-    }
-
-    /// Classes this Mac is holding for an account it is no longer signed in to.
-    ///
-    /// Kept, never purged. The alternative considered was deleting the outbox on disconnect, and
-    /// it is the wrong trade: this sub-project exists because lectures vanished, and a sign-out is
-    /// not a statement about a recording the user may still want. They stay, they are refused by
-    /// `drain`, and signing back in makes them sendable again with nothing lost.
-    public func stranded() async -> [QueuedCapture] {
-        await queue.strandedByAccountChange()
+        await queue.unsent()
     }
 
     /// Un-park everything and try again — the action behind "Try uploading again".

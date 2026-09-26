@@ -307,81 +307,63 @@ final class MeetingSyncTests: XCTestCase {
         XCTAssertTrue(first === again)
     }
 
-    // MARK: - One outbox, more than one account
+    // MARK: - Disconnecting, and connecting again
 
-    /// **The scenario the account stamp exists for.** Sign out, sign in as somebody else, and the
-    /// outbox on disk still holds the first account's classes. Draining them now would put one
-    /// person's lecture in another person's library — which, unlike a failed upload, cannot be
-    /// taken back.
-    func testAClassIsNotDrainedIntoAnAccountItWasNotRecordedFor() async throws {
+    /// **The property that must hold however the user comes and goes: nothing they can do leaves a
+    /// recording permanently unsendable.**
+    ///
+    /// This is the test the account stamp could not have passed. That design refused any entry
+    /// whose stamp did not match the key in use — and `POST /api/devices` mints a *new* key on
+    /// every enrolment, so reconnecting the same Mac to the same account produced a different
+    /// stamp and refused the user's own lectures for ever. The sequence below is the ordinary one:
+    /// record, disconnect, connect again. It must end with the class on the server.
+    func testARecordingSurvivesDisconnectingAndConnectingAgain() async throws {
         let client = FakeSyncClient()
-        let signedIn = LiveAccount("account-one")
-        let queue = makeQueue(client: client, account: signedIn)
-        let sync = MeetingSync(
-            queue: queue, pipeline: StubMeetingPipeline(failAt: .prepare),
-            recordingsDirectory: recordings()
-        )
-        // Recorded for the first account, and left untranscribed so it is still in the outbox.
-        _ = try? await sync.finish(recording: try writeRecording(), startedAt: Date(), duration: 600)
-
-        // Finished on a later launch — the resume the "Finish transcribing" button runs — so the
-        // entry is complete and the only thing standing between it and the server is the stamp.
-        let waiting = await queue.pending()
-        let clientId = try XCTUnwrap(waiting.first).payload.clientId
-        try await queue.attachTranscript(
-            TranscriptPayload(fullText: "x", segments: [], engine: "stub"), to: clientId
-        )
-
-        // The user disconnects and connects again as somebody else.
-        signedIn.set("account-two")
-        let report = await queue.drain()
-
-        let uploaded = await client.synced
-        XCTAssertTrue(uploaded.isEmpty, "the second account must not receive the first's class")
-        XCTAssertEqual(report.synced, 0)
-        // And it is kept, not purged. It is a lecture; the account it belongs to can come back.
-        let afterwards = await queue.pending()
-        XCTAssertEqual(afterwards.count, 1)
-        let stranded = await queue.strandedByAccountChange()
-        XCTAssertEqual(stranded.count, 1)
-    }
-
-    /// Signing back in to the *original* account makes it sendable again, with nothing lost. This
-    /// is why the entries are kept rather than deleted on disconnect.
-    func testTheOriginalAccountComingBackSendsWhatWasWaiting() async throws {
-        let client = FakeSyncClient()
-        let signedIn = LiveAccount("account-one")
-        let queue = makeQueue(client: client, account: signedIn)
-        let sync = MeetingSync(
-            queue: queue, pipeline: StubMeetingPipeline(), recordingsDirectory: recordings()
-        )
-
-        signedIn.set("account-two")
-        _ = try? await sync.finish(recording: try writeRecording(), startedAt: Date(), duration: 600)
-        // Recorded and transcribed under the second account, so it is the second account's.
-        let afterSecond = await client.synced.count
-        XCTAssertEqual(afterSecond, 1)
-
-        signedIn.set("account-one")
-        _ = try? await sync.finish(recording: try writeRecording(), startedAt: Date(), duration: 600)
-        let afterFirst = await client.synced.count
-        XCTAssertEqual(afterFirst, 2, "the first account's own class still goes")
-        let stranded = await queue.strandedByAccountChange()
-        XCTAssertTrue(stranded.isEmpty)
-    }
-
-    /// **Disconnecting during a recording's long tail.** `finish` holds the queue across minutes
-    /// of transcription; if the account is read once when the queue is built, the upload at the
-    /// end still lands in the account the user left half an hour ago. Read per drain, it does not.
-    func testDisconnectingDuringTranscriptionStopsTheUploadThatFollowsIt() async throws {
-        let client = FakeSyncClient()
-        let signedIn = LiveAccount("account-one")
-        let queue = makeQueue(client: client, account: signedIn)
+        let connected = LiveConnection(isConnected: true)
+        let queue = makeQueue(client: client, connection: connected)
         let sync = MeetingSync(
             queue: queue,
-            // Signs out from inside the transcription pass — which is exactly where a user
+            // The user clicks Disconnect while the class is being written up.
+            pipeline: StubMeetingPipeline(duringTranscribe: { connected.set(false) }),
+            recordingsDirectory: recordings()
+        )
+
+        try await sync.finish(recording: try writeRecording(), startedAt: Date(), duration: 600)
+
+        // Held back, and — this is the half that matters — held back *without* being counted as a
+        // failed attempt, so nothing is parked and no backoff is standing between it and the next
+        // try.
+        let heldBack = await queue.pending()
+        XCTAssertEqual(heldBack.count, 1, "a disconnect never deletes a lecture")
+        XCTAssertEqual(heldBack.first?.failureCount, 0)
+        XCTAssertEqual(heldBack.first?.isParked, false)
+        let nothingYet = await client.synced
+        XCTAssertTrue(nothingYet.isEmpty)
+
+        // The user connects again — which on this backend mints a brand-new device key, so any
+        // check against the *identity* of the previous one would refuse this for ever.
+        connected.set(true)
+        let afterwards = await sync.drain()
+
+        XCTAssertEqual(afterwards.synced, 1, "connecting again must send what was waiting")
+        let uploaded = await client.synced
+        XCTAssertEqual(uploaded.count, 1)
+        let leftOver = await queue.pending()
+        XCTAssertTrue(leftOver.isEmpty)
+    }
+
+    /// **Disconnecting during a recording's long tail.** `finish` holds the queue across minutes of
+    /// transcription; if the answer is read once when the queue is built, the upload at the end
+    /// still goes out with a credential the user has just withdrawn. Read per item, it does not.
+    func testDisconnectingDuringTranscriptionStopsTheUploadThatFollowsIt() async throws {
+        let client = FakeSyncClient()
+        let connected = LiveConnection(isConnected: true)
+        let queue = makeQueue(client: client, connection: connected)
+        let sync = MeetingSync(
+            queue: queue,
+            // Disconnects from inside the transcription pass — which is exactly where a user
             // clicking Disconnect during a long write-up lands.
-            pipeline: StubMeetingPipeline(duringTranscribe: { signedIn.set(nil) }),
+            pipeline: StubMeetingPipeline(duringTranscribe: { connected.set(false) }),
             recordingsDirectory: recordings()
         )
 
@@ -393,20 +375,19 @@ final class MeetingSyncTests: XCTestCase {
             "a disconnect part-way through must stop the upload that would have followed"
         )
         // The transcript still landed — that work is local, and throwing it away would lose the
-        // lecture. It is on disk, waiting for its account.
+        // lecture. It is on disk, and reconnecting sends it.
         //
         // `first`, not `[0]`: without the check this test is about, the entry syncs and is removed,
         // so a subscript would trap before the assertion above could say what went wrong.
         let pending = await queue.pending()
-        XCTAssertEqual(pending.count, 1, "the class stays on disk, waiting for its account")
+        XCTAssertEqual(pending.count, 1, "the class stays on disk until this Mac is connected again")
         XCTAssertEqual(pending.first?.needsTranscription, false)
     }
 
-    /// The iPhone does not stamp, and every entry already on a user's phone predates the key. Both
-    /// must go on draining: refusing them would be the vanishing-lecture bug from a new direction.
-    func testAnUnstampedEntryIsSentByAnybody() async throws {
+    /// The iPhone passes no answer at all, and must go on sending exactly as it did.
+    func testADeviceThatNeverAsksTheQuestionSendsAsItAlwaysDid() async throws {
         let client = FakeSyncClient()
-        // No `account:` at all — the default, which is what every iOS call site passes.
+        // No `connection:` — the default, which is what every iOS call site passes.
         let queue = makeQueue(client: client)
         try await queue.enqueue(
             CapturePayload(
@@ -423,68 +404,60 @@ final class MeetingSyncTests: XCTestCase {
         XCTAssertEqual(uploaded.count, 1)
     }
 
-    /// **An entry written before the account stamp existed must still be sendable, and this test
-    /// reads it the way the disk holds it.**
+    /// **An entry written by any earlier build must still decode, and still send.**
     ///
-    /// This is the load-bearing half of the stamp. There are real, unsent recordings on a real
-    /// phone right now, written by a build with no `account` key at all, and the rule that keeps
-    /// them sendable is one `decodeIfPresent` and one `guard let account else { return true }`.
-    /// Make the field non-optional, or swap that call for `decode`, and every one of those entries
-    /// stops decoding — which `pending()` renders as the lecture not existing. That is this
-    /// sub-project's founding failure, reachable by a one-word edit.
+    /// There are real, unsent recordings on a real phone right now, written before `filing`,
+    /// `needsTranscription` and the rest existed — and, for two commits on this branch, some were
+    /// written *with* an `account` key that this build no longer knows about. Both directions have
+    /// to survive: a missing key must not throw, and an unrecognised one must not either.
+    /// `pending()` renders an entry it cannot decode as a lecture that does not exist, which is
+    /// this sub-project's founding failure reachable by a one-word edit.
     ///
-    /// **Literal JSON, never a re-encoded `QueuedCapture`.** The current encoder always writes the
-    /// key, so a round trip through the current struct would assert nothing about the files that
-    /// actually exist — it would pass just as happily with the field made mandatory.
-    func testAnEntryWrittenBeforeTheAccountStampStillDecodesAndStillSends() async throws {
-        let id = UUID()
-        // The shape on a user's phone today: no `account`, and also none of the later keys, since
-        // the entries that matter most predate those too.
-        let json = """
-        {"payload":{"clientId":"\(id.uuidString.lowercased())","type":"lecture","title":"Old",\
-        "startedAt":"1970-01-01T00:00:00.000Z","durationSeconds":60,"source":"ios",\
-        "transcript":{"fullText":"Hello.","segments":[],"engine":"parakeet-tdt-v3","language":"en"},\
-        "bookmarks":[]},"failureCount":0,"isParked":false}
-        """
+    /// **Literal JSON, never a re-encoded `QueuedCapture`.** A round trip through the current
+    /// struct can only ever produce keys the current struct has, so it would say nothing about the
+    /// files that actually exist on disk.
+    func testAnEntryFromAnEarlierBuildStillDecodesAndStillSends() async throws {
+        func entry(id: UUID, extraKeys: String) -> String {
+            """
+            {"payload":{"clientId":"\(id.uuidString.lowercased())","type":"lecture","title":"Old",\
+            "startedAt":"1970-01-01T00:00:00.000Z","durationSeconds":60,"source":"ios",\
+            "transcript":{"fullText":"Hello.","segments":[],"engine":"parakeet-tdt-v3","language":"en"},\
+            "bookmarks":[]},"failureCount":0,"isParked":false\(extraKeys)}
+            """
+        }
+
+        // The shape on a user's phone today: none of the keys added since.
+        let old = UUID()
+        let oldJSON = entry(id: old, extraKeys: "")
+        // And the shape written by the two commits that stamped an account onto every entry. The
+        // field is gone; a build that trips over a key it does not recognise would lose these.
+        let stamped = UUID()
+        let stampedJSON = entry(id: stamped, extraKeys: ",\"account\":\"3f9a21c0e7b45d18\"")
 
         // Decoded directly first, so a regression reports "this JSON does not decode" rather than
         // the much vaguer "nothing was in the outbox".
-        let decoded = try CapturePayload.decoder.decode(QueuedCapture.self, from: Data(json.utf8))
-        XCTAssertNil(decoded.account, "an entry from before the stamp carries none")
-        XCTAssertTrue(
-            decoded.belongsTo("account-one"),
-            "an unstamped entry is sendable by whoever is signed in — otherwise every lecture "
-                + "already queued on a phone becomes unsendable"
-        )
-        XCTAssertTrue(decoded.belongsTo(nil))
+        for json in [oldJSON, stampedJSON] {
+            XCTAssertNoThrow(
+                try CapturePayload.decoder.decode(QueuedCapture.self, from: Data(json.utf8)),
+                "an entry written by an earlier build must still be readable: \(json)"
+            )
+        }
 
-        // And end to end: a signed-in device drains it.
         let client = FakeSyncClient()
-        let queue = makeQueue(client: client, account: LiveAccount("account-one"))
+        let queue = makeQueue(client: client, connection: LiveConnection(isConnected: true))
         let directory = root.appendingPathComponent("SyncQueue", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(json.utf8).write(
-            to: directory.appendingPathComponent("\(id.uuidString.lowercased()).json")
-        )
+        for (id, json) in [(old, oldJSON), (stamped, stampedJSON)] {
+            try Data(json.utf8).write(
+                to: directory.appendingPathComponent("\(id.uuidString.lowercased()).json")
+            )
+        }
 
         let report = await queue.drain()
 
-        XCTAssertEqual(report.synced, 1)
+        XCTAssertEqual(report.synced, 2)
         let uploaded = await client.synced
-        XCTAssertEqual(uploaded.count, 1)
-    }
-
-    /// Something that will never move, drawn identically to something that is about to, is the
-    /// silent-stuck state this vocabulary exists to prevent.
-    func testStrandedRecordingsSayWhyTheyAreNotMoving() {
-        XCTAssertNil(WaitingSectionText.strandedNote(0, on: .mac))
-        let one = WaitingSectionText.strandedNote(1, on: .mac)
-        XCTAssertEqual(
-            one,
-            "1 recording is waiting for a different account. They are safe on this Mac; sign in "
-                + "to the account they were recorded for to send them."
-        )
-        XCTAssertTrue(WaitingSectionText.strandedNote(3, on: .mac)?.contains("3 recordings are") == true)
+        XCTAssertEqual(uploaded.count, 2)
     }
 
     // MARK: - What the user is told
@@ -534,7 +507,7 @@ final class MeetingSyncTests: XCTestCase {
     }
 
     private func makeQueue(
-        client: FakeSyncClient = FakeSyncClient(), account: LiveAccount? = nil
+        client: FakeSyncClient = FakeSyncClient(), connection: LiveConnection? = nil
     ) -> SyncQueue {
         SyncQueue(
             directory: root.appendingPathComponent("SyncQueue", isDirectory: true),
@@ -542,8 +515,8 @@ final class MeetingSyncTests: XCTestCase {
             // A throwaway broadcaster, so a test does not publish into the shared one that a
             // real app's screens subscribe to.
             activity: SyncActivity(),
-            // No account by default, which is what the iPhone passes.
-            account: { account?.current }
+            // Always authorised by default, which is what the iPhone passes.
+            isAuthorised: { connection?.isConnected ?? true }
         )
     }
 
@@ -563,27 +536,27 @@ final class MeetingSyncTests: XCTestCase {
     }
 }
 
-/// Who this device is signed in to, changeable mid-test.
+/// Whether this device is connected, changeable mid-test.
 ///
-/// Stands in for `MacEnrolment.accountFingerprint`, which is a live Keychain read. The point of
-/// the production code being a closure is that the answer can change while work is in flight, and
-/// a test that could only set it once could not exercise that at all.
+/// Stands in for `MacEnrolment.isEnrolled`, which is a live Keychain read. The point of the
+/// production code being a closure is that the answer can change while work is in flight, and a
+/// test that could only set it once could not exercise that at all.
 ///
 /// A lock rather than an actor because it is read from inside `SyncQueue`'s isolation and written
 /// from a pipeline callback, and neither can await a test helper.
-private final class LiveAccount: @unchecked Sendable {
+private final class LiveConnection: @unchecked Sendable {
     private let lock = NSLock()
-    private var value: String?
+    private var value: Bool
 
-    init(_ value: String?) { self.value = value }
+    init(isConnected: Bool) { self.value = isConnected }
 
-    var current: String? {
+    var isConnected: Bool {
         lock.lock()
         defer { lock.unlock() }
         return value
     }
 
-    func set(_ new: String?) {
+    func set(_ new: Bool) {
         lock.lock()
         defer { lock.unlock() }
         value = new

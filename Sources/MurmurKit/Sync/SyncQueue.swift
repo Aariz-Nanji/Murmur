@@ -88,26 +88,6 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
     /// tried yet. Only ever set while `needsTranscription` is true.
     public var transcriptionFailure: TranscriptionFailureReason?
 
-    /// Which account this capture was recorded for, as an opaque fingerprint.
-    ///
-    /// **Not the device key.** This file is plain JSON in Application Support; writing a bearer
-    /// credential into it would put "can read every lecture" on disk next to the lectures. A
-    /// fingerprint answers the only question asked of it — "is this the same account as the one
-    /// signed in now?" — and answers nothing else.
-    ///
-    /// It exists because a device can be signed out and signed back in **as somebody else** while
-    /// the outbox still holds work. Without a stamp, those leftovers are drained by whoever is
-    /// signed in next: a lecture recorded for one account lands in another account's library,
-    /// which is a privacy failure rather than a lost-lecture one. With it, `drain()` refuses them
-    /// and they stay on disk, sendable again the moment the right account is back.
-    ///
-    /// `nil` means "unstamped", and is deliberately drained by anybody. That is every entry
-    /// written before this key existed and every entry on the iPhone, which does not stamp:
-    /// defaulting the other way would take every unsent lecture already on a user's phone and
-    /// refuse to upload it — the exact failure this whole outbox exists to prevent, arrived at
-    /// from a new direction.
-    public var account: String?
-
     /// Whether the server has this recording. False is the only state "Waiting to upload" is
     /// honestly about.
     public var hasReachedServer: Bool { syncedId != nil }
@@ -120,8 +100,7 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
         filing: CaptureUpdate.Filing = .unchanged,
         syncedId: String? = nil,
         needsTranscription: Bool = false,
-        transcriptionFailure: TranscriptionFailureReason? = nil,
-        account: String? = nil
+        transcriptionFailure: TranscriptionFailureReason? = nil
     ) {
         self.payload = payload
         self.failureCount = failureCount
@@ -131,23 +110,13 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
         self.syncedId = syncedId
         self.needsTranscription = needsTranscription
         self.transcriptionFailure = transcriptionFailure
-        self.account = account
-    }
-
-    /// Whether this entry may be sent by a device signed in to `current`.
-    ///
-    /// Unstamped entries may be sent by anybody — see `account`. A stamped one may be sent only by
-    /// the account it was recorded for, which includes *nobody* when the device is signed out.
-    public func belongsTo(_ current: String?) -> Bool {
-        guard let account else { return true }
-        return account == current
     }
 
     // MARK: - Coding
 
     private enum CodingKeys: String, CodingKey {
         case payload, failureCount, lastAttemptAt, isParked, filing, syncedId
-        case needsTranscription, transcriptionFailure, account
+        case needsTranscription, transcriptionFailure
     }
 
     /// Written by hand for one reason: **the items already on a user's phone do not have these
@@ -178,10 +147,6 @@ public struct QueuedCapture: Codable, Equatable, Sendable {
         transcriptionFailure = try? container.decodeIfPresent(
             TranscriptionFailureReason.self, forKey: .transcriptionFailure
         )
-        // Absent means unstamped, which means sendable by anybody. Every entry written before this
-        // key existed was written by a device that had exactly one account, so that is what those
-        // entries meant; and the iPhone does not stamp at all. See `account`.
-        account = try container.decodeIfPresent(String.self, forKey: .account)
     }
 }
 
@@ -222,30 +187,41 @@ public actor SyncQueue {
     private let policy: BackoffPolicy
     private let now: @Sendable () -> Date
     private let activity: SyncActivity
-    private let account: @Sendable () -> String?
+    private let isAuthorised: @Sendable () -> Bool
 
-    /// - Parameter account: which account this device is signed in to, as an opaque fingerprint —
-    ///   **a closure, read afresh on every enqueue and every drain, not a value captured at
-    ///   construction.** That is the whole of how signing out takes effect on work already in
-    ///   flight: a drain started before the user disconnected re-reads this on its next item and
-    ///   finds nobody there, so the upload does not land in the account they just left. A stored
-    ///   `String?` would have been a snapshot of the truth at the moment the queue was built,
-    ///   which for a queue held across minutes of transcription is exactly the wrong moment.
-    ///   Defaults to "no account", which is what the iPhone passes: see `QueuedCapture.account`.
+    /// - Parameter isAuthorised: whether this device may talk to the server **right now** —
+    ///   whether it is still signed in.
+    ///
+    ///   **A closure, read afresh on every item, not a value captured at construction.** That is
+    ///   the whole of how signing out takes effect on work already in flight: `finish()` holds a
+    ///   queue across minutes of transcription, and its drain at the end asks again rather than
+    ///   using what was true when the recording stopped. A stored `Bool` would be a snapshot of
+    ///   the truth at the moment the queue was built, which for a queue held that long is exactly
+    ///   the wrong moment.
+    ///
+    ///   Deliberately a question about *permission*, not about *identity*. An earlier version of
+    ///   this asked "which account is signed in?" and stamped the answer onto every entry so a
+    ///   mismatch could be refused. That is documented where it was removed — `MeetingSync` — and
+    ///   the short version is that it strands lectures for ever on this backend and guards nothing
+    ///   it claimed to. Refusing while signed *out* has no such failure mode: signing back in, by
+    ///   any means, lifts it.
+    ///
+    ///   Defaults to always-authorised, which is what the iPhone passes: it has one key and drops
+    ///   the whole queue when that key goes.
     public init(
         directory: URL,
         client: any CaptureSyncing,
         policy: BackoffPolicy = .standard,
         now: @escaping @Sendable () -> Date = { Date() },
         activity: SyncActivity = .shared,
-        account: @escaping @Sendable () -> String? = { nil }
+        isAuthorised: @escaping @Sendable () -> Bool = { true }
     ) {
         self.directory = directory
         self.client = client
         self.policy = policy
         self.now = now
         self.activity = activity
-        self.account = account
+        self.isAuthorised = isAuthorised
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
@@ -266,16 +242,6 @@ public actor SyncQueue {
                 return try? CapturePayload.decoder.decode(QueuedCapture.self, from: data)
             }
             .sorted { $0.payload.clientId.uuidString < $1.payload.clientId.uuidString }
-    }
-
-    /// The entries this device is holding for an account it is no longer signed in to.
-    ///
-    /// Not an error state and not something to clean up: they are lectures, and the account they
-    /// belong to can be signed back in. They are listed separately so a screen can say why they
-    /// are not moving, which is the one thing that stops them being the silent kind of stuck.
-    public func strandedByAccountChange() -> [QueuedCapture] {
-        let current = account()
-        return pending().filter { !$0.belongsTo(current) }
     }
 
     /// The items a screen should show as waiting — the ones the server has never seen.
@@ -324,7 +290,7 @@ public actor SyncQueue {
     public func enqueue(
         _ payload: CapturePayload, filing: CaptureUpdate.Filing = .unchanged
     ) async throws {
-        try write(QueuedCapture(payload: payload, filing: filing, account: account()))
+        try write(QueuedCapture(payload: payload, filing: filing))
         // So the library can show "waiting to upload" the moment a recording is transcribed,
         // rather than only once it reaches the server — which, on a phone with no signal, is
         // never. Published after the write, so a subscriber that reacts by reading `pending()`
@@ -346,11 +312,7 @@ public actor SyncQueue {
     public func enqueueAwaitingTranscription(
         _ payload: CapturePayload, filing: CaptureUpdate.Filing = .unchanged
     ) async throws {
-        try write(
-            QueuedCapture(
-                payload: payload, filing: filing, needsTranscription: true, account: account()
-            )
-        )
+        try write(QueuedCapture(payload: payload, filing: filing, needsTranscription: true))
         // Published for the same reason `enqueue` publishes, and it matters more here: this is the
         // event that puts the recording on screen at Stop rather than minutes later, which is what
         // makes a failure in between visible instead of silent.
@@ -465,18 +427,19 @@ public actor SyncQueue {
                 report.deferred += 1
                 continue
             }
-            // **Second, and before anything that can send.** This entry was recorded for one
-            // account; the device may since have been signed out, or signed back in as somebody
-            // else. Sending it now would put one person's lecture in another person's library,
-            // which is a worse failure than not sending it at all — and unlike a lost upload it
-            // cannot be taken back.
+            // **Second, and before anything that can send.** The user may have disconnected this
+            // device since this drain began — `finish()` holds a queue across minutes of
+            // transcription, and Disconnect is one click during that. Uploading afterwards would
+            // use a credential the user has just revoked their consent to.
             //
-            // `account()` is read here, per drain, rather than held from construction, so a
-            // disconnect that happens *during* a long pass is seen by the very next item.
+            // Read here, per item, rather than held from construction, so a disconnect part-way
+            // through a pass is seen by the very next one.
             //
-            // Deferred rather than parked: nothing has failed, and nothing about this entry needs
-            // fixing. It is waiting for its account, and it goes the moment that account is back.
-            if !item.belongsTo(account()) {
+            // Deferred rather than parked: nothing has failed and nothing needs fixing. The entry
+            // is waiting for this device to be connected again, and it goes the moment it is —
+            // **with whatever key that reconnection produces**, which is what keeps a recording
+            // from ever becoming permanently unsendable.
+            guard isAuthorised() else {
                 report.deferred += 1
                 continue
             }

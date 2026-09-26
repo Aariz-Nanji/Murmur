@@ -82,20 +82,6 @@ public enum WaitingSectionText {
         return "These are saved on \(device.noun). They join the library once they reach the server."
     }
 
-    /// What to say about recordings this device is holding for an account it is not signed in to.
-    ///
-    /// Nil when there are none, which is almost always. When there are, saying nothing is the one
-    /// unacceptable option: they will never move, and a queue that will never move while looking
-    /// exactly like one that is about to is the silent-stuck state this whole vocabulary exists to
-    /// prevent. It names the reason and the remedy, and it says they are safe, because they are —
-    /// nothing here ever deletes them.
-    public static func strandedNote(_ count: Int, on device: Device = .phone) -> String? {
-        guard count > 0 else { return nil }
-        let subject = count == 1 ? "1 recording is" : "\(count) recordings are"
-        return "\(subject) waiting for a different account. They are safe on \(device.noun); sign "
-            + "in to the account they were recorded for to send them."
-    }
-
     /// The one button under the section, or nil when there is nothing to press.
     ///
     /// One button rather than one per state, because the section is a single list and a user

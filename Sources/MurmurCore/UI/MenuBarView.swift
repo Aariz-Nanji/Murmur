@@ -86,13 +86,6 @@ struct MenuBarView: View {
     /// devices describe the same state in the same words.
     @ViewBuilder
     private var waitingSection: some View {
-        // Said even when nothing else is waiting, because these are the entries that will never
-        // move on their own and look exactly like ones that are about to.
-        if let note = WaitingSectionText.strandedNote(state.strandedMeetings.count, on: .mac) {
-            Divider()
-            Text(note).font(.caption)
-        }
-
         if !state.waitingMeetings.isEmpty {
             Divider()
 
