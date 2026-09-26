@@ -34,13 +34,25 @@ for candidate in /Library/Developer/Toolchains/swift-latest.xctoolchain/usr/bin/
   fi
 done
 
-if "$SWIFT" package describe >/dev/null 2>&1; then
+# Try each toolchain by *building*, not by asking whether it loads the manifest.
+#
+# `swift package describe` only parses Package.swift, so a toolchain that cannot compile a line
+# of this app still passes it. That is not hypothetical: a stale swift.org 6.3.3 beside Xcode's
+# 6.4 answered `describe` happily and then failed every file with
+# `unknown argument: '-target-arch-variant'`, which broke `make run` on every branch at once
+# while `swift build` and the tests stayed green. The gate has to run the thing it is gating.
+for swift_candidate in "$SWIFT" swift; do
+  [[ "$swift_candidate" == "swift" && "$SWIFT" == "swift" && -n "${tried_default:-}" ]] && continue
+  "$swift_candidate" package describe >/dev/null 2>&1 || continue
   echo "==> Building with SwiftPM ($CONFIG)"
-  [[ "$SWIFT" != "swift" ]] && echo "    toolchain: $("$SWIFT" --version | head -1)"
-  "$SWIFT" build -c "$CONFIG" --product Murmur
-  echo "$ROOT/.build/$CONFIG/Murmur"
-  exit 0
-fi
+  [[ "$swift_candidate" != "swift" ]] && echo "    toolchain: $("$swift_candidate" --version | head -1)"
+  if "$swift_candidate" build -c "$CONFIG" --product Murmur; then
+    echo "$ROOT/.build/$CONFIG/Murmur"
+    exit 0
+  fi
+  tried_default=1
+  echo "==> $swift_candidate could not build; trying the next toolchain" >&2
+done
 
 echo "==> SwiftPM unavailable; compiling with swiftc ($CONFIG)"
 echo "    (no speech engine will be linked — see README)"
