@@ -41,8 +41,10 @@ done
 # 6.4 answered `describe` happily and then failed every file with
 # `unknown argument: '-target-arch-variant'`, which broke `make run` on every branch at once
 # while `swift build` and the tests stayed green. The gate has to run the thing it is gating.
-for swift_candidate in "$SWIFT" swift; do
-  [[ "$swift_candidate" == "swift" && "$SWIFT" == "swift" && -n "${tried_default:-}" ]] && continue
+candidates=("$SWIFT")
+[[ "$SWIFT" != "swift" ]] && candidates+=(swift)   # Xcode's, if a downloaded one was preferred
+
+for swift_candidate in "${candidates[@]}"; do
   "$swift_candidate" package describe >/dev/null 2>&1 || continue
   echo "==> Building with SwiftPM ($CONFIG)"
   [[ "$swift_candidate" != "swift" ]] && echo "    toolchain: $("$swift_candidate" --version | head -1)"
@@ -50,7 +52,6 @@ for swift_candidate in "$SWIFT" swift; do
     echo "$ROOT/.build/$CONFIG/Murmur"
     exit 0
   fi
-  tried_default=1
   echo "==> $swift_candidate could not build; trying the next toolchain" >&2
 done
 
