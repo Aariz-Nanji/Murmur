@@ -1,4 +1,3 @@
-import AVFoundation
 import AppKit
 import CoreAudio
 import Foundation
@@ -149,6 +148,11 @@ public struct SystemMeetingEnvironment: MeetingEnvironment {
 }
 
 /// Polls for a call starting and offers once per call.
+///
+/// `@Observable` because Settings draws `suppressedAppNames` and offers an undo for it. Without
+/// it the store is written correctly but the row never redraws, so clearing a "Never" looks like
+/// it did nothing — the worst possible outcome for an undo.
+@Observable
 @MainActor
 public final class MeetingWatcher {
 
