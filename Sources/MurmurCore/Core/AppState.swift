@@ -53,7 +53,12 @@ public final class AppState {
     /// Nil until this Mac has been registered. Built on demand and cached rather than `lazy`: a
     /// `lazy var` read before enrolment would memoise `nil` for the life of the process, so every
     /// class recorded afterwards would silently have nowhere durable to go.
-    private var cachedMeetingSync: MeetingSync?
+    ///
+    /// `@ObservationIgnored` because the memoisation below writes to it, and a stored property
+    /// that `@Observable` is watching must not be written while a view is being drawn. Nothing on
+    /// screen depends on *which* `MeetingSync` this is, only on `waitingMeetings`, which is
+    /// observed.
+    @ObservationIgnored private var cachedMeetingSync: MeetingSync?
 
     public var meetingSync: MeetingSync? {
         if let cachedMeetingSync { return cachedMeetingSync }

@@ -33,6 +33,10 @@ struct MeetingTranscriptionPipeline: TranscriptionPipeline {
     /// most a handful of times per load is cheap and cannot deadlock.
     private static let pollInterval: Duration = .milliseconds(250)
 
+    /// How long to give `load()`'s task to reach the main actor and say it has started. Short:
+    /// this is one hop, not a download.
+    private static let startWait: Duration = .seconds(5)
+
     // MARK: - The three steps
 
     /// Make sure the speech model is loaded, starting the download if it has never been fetched.
@@ -44,6 +48,18 @@ struct MeetingTranscriptionPipeline: TranscriptionPipeline {
         if await isReady { return }
 
         await MainActor.run { models.load() }
+
+        // **Wait for the load to actually begin before believing a failure.** `load()` starts a
+        // task and returns; the state does not change on this turn of the main actor. So a
+        // `.failed` read immediately afterwards is the *previous* attempt's — which is precisely
+        // the state a user pressing "Finish transcribing" after a failed download is in — and
+        // reporting it would make every retry fail instantly without trying anything.
+        let startingUp = ContinuousClock.now.advanced(by: Self.startWait)
+        while ContinuousClock.now < startingUp {
+            if await isReady { return }
+            if await isBusy { break }
+            try await Task.sleep(for: Self.pollInterval)
+        }
 
         let deadline = ContinuousClock.now.advanced(by: Self.modelWait)
         while ContinuousClock.now < deadline {
@@ -127,6 +143,10 @@ struct MeetingTranscriptionPipeline: TranscriptionPipeline {
 
     private var isReady: Bool {
         get async { await MainActor.run { models.state.isReady && models.transcriber != nil } }
+    }
+
+    private var isBusy: Bool {
+        get async { await MainActor.run { models.state.isBusy } }
     }
 
     private var loadFailure: String? {
