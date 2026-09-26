@@ -423,6 +423,57 @@ final class MeetingSyncTests: XCTestCase {
         XCTAssertEqual(uploaded.count, 1)
     }
 
+    /// **An entry written before the account stamp existed must still be sendable, and this test
+    /// reads it the way the disk holds it.**
+    ///
+    /// This is the load-bearing half of the stamp. There are real, unsent recordings on a real
+    /// phone right now, written by a build with no `account` key at all, and the rule that keeps
+    /// them sendable is one `decodeIfPresent` and one `guard let account else { return true }`.
+    /// Make the field non-optional, or swap that call for `decode`, and every one of those entries
+    /// stops decoding — which `pending()` renders as the lecture not existing. That is this
+    /// sub-project's founding failure, reachable by a one-word edit.
+    ///
+    /// **Literal JSON, never a re-encoded `QueuedCapture`.** The current encoder always writes the
+    /// key, so a round trip through the current struct would assert nothing about the files that
+    /// actually exist — it would pass just as happily with the field made mandatory.
+    func testAnEntryWrittenBeforeTheAccountStampStillDecodesAndStillSends() async throws {
+        let id = UUID()
+        // The shape on a user's phone today: no `account`, and also none of the later keys, since
+        // the entries that matter most predate those too.
+        let json = """
+        {"payload":{"clientId":"\(id.uuidString.lowercased())","type":"lecture","title":"Old",\
+        "startedAt":"1970-01-01T00:00:00.000Z","durationSeconds":60,"source":"ios",\
+        "transcript":{"fullText":"Hello.","segments":[],"engine":"parakeet-tdt-v3","language":"en"},\
+        "bookmarks":[]},"failureCount":0,"isParked":false}
+        """
+
+        // Decoded directly first, so a regression reports "this JSON does not decode" rather than
+        // the much vaguer "nothing was in the outbox".
+        let decoded = try CapturePayload.decoder.decode(QueuedCapture.self, from: Data(json.utf8))
+        XCTAssertNil(decoded.account, "an entry from before the stamp carries none")
+        XCTAssertTrue(
+            decoded.belongsTo("account-one"),
+            "an unstamped entry is sendable by whoever is signed in — otherwise every lecture "
+                + "already queued on a phone becomes unsendable"
+        )
+        XCTAssertTrue(decoded.belongsTo(nil))
+
+        // And end to end: a signed-in device drains it.
+        let client = FakeSyncClient()
+        let queue = makeQueue(client: client, account: LiveAccount("account-one"))
+        let directory = root.appendingPathComponent("SyncQueue", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(json.utf8).write(
+            to: directory.appendingPathComponent("\(id.uuidString.lowercased()).json")
+        )
+
+        let report = await queue.drain()
+
+        XCTAssertEqual(report.synced, 1)
+        let uploaded = await client.synced
+        XCTAssertEqual(uploaded.count, 1)
+    }
+
     /// Something that will never move, drawn identically to something that is about to, is the
     /// silent-stuck state this vocabulary exists to prevent.
     func testStrandedRecordingsSayWhyTheyAreNotMoving() {
