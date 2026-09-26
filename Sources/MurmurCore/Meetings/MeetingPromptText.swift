@@ -56,6 +56,10 @@ public enum MeetingPromptText {
             + "Free up space, or start anyway and keep what fits."
     }
 
+    /// Read after a click, so naming the recording is a statement about what was attempted
+    /// rather than a claim that anything was captured.
+    public static let startFailedTitle = "Could not start recording"
+
     // MARK: - A recording that is failing
 
     /// Unlike the offer, this one is read while a recording really is running, so naming it is

@@ -26,6 +26,21 @@ struct MenuBarView: View {
 
         Divider()
 
+        // Only a Stop. There is deliberately no "Start" for meetings here: the one way to begin
+        // recording a class is the offer that appears when one starts, which is what keeps a
+        // recording from ever running without a deliberate click.
+        if state.isRecordingMeeting {
+            Button("Stop Recording Meeting") {
+                Task { await state.stopMeetingRecording() }
+            }
+        }
+
+        Button("Open Meeting Recordings") {
+            NSWorkspace.shared.open(MeetingAudioFile.directory())
+        }
+
+        Divider()
+
         Button("Settings…") {
             WindowPresenter.settings.show()
         }

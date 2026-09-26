@@ -41,8 +41,18 @@ public final class DictationEngine {
         didSet {
             guard state != oldValue else { return }
             hud.update(for: state, level: recorder.level, elapsed: elapsedRecordingTime)
+            onStateChange?(state)
         }
     }
+
+    /// Called synchronously on every change of `state`.
+    ///
+    /// `AppState` uses it to tell `MeetingWatcher` that the microphone it can see being held is
+    /// Murmur's own. Synchronously matters: the watcher polls on this same actor, so setting the
+    /// flag here — inside the same main-actor run as `recorder.start()` — leaves no tick in which
+    /// dictation looks like a meeting. Observing `state` from outside would hop, and the hop is
+    /// the window.
+    public var onStateChange: (@MainActor (State) -> Void)?
 
     /// Result of the most recent dictation, for the menu and diagnostics.
     public private(set) var lastResult: TranscriptionResult?
