@@ -82,10 +82,55 @@ final class MeetingSyncTests: XCTestCase {
         let pending = await queue.pending()
         XCTAssertEqual(pending.first?.transcriptionFailure, .speechModelUnavailable)
         // The vocabulary the iPhone already uses for exactly this state, rather than a second one
-        // invented for the Mac.
+        // invented for the Mac — with the one word that cannot be shared told which machine it is
+        // talking about.
         XCTAssertEqual(
-            WaitingSectionText.status(for: try XCTUnwrap(pending.first)).label,
-            "Not transcribed — the speech model is not on this phone"
+            WaitingSectionText.status(for: try XCTUnwrap(pending.first), on: .mac).label,
+            "Not transcribed — the speech model is not on this Mac"
+        )
+    }
+
+    // MARK: - What it is called, and where it is
+
+    /// The app the class was in is the one thing about a meeting recording the user did not type
+    /// and would recognise.
+    func testAMeetingIsNamedForTheAppItWasRecordedFrom() {
+        let at = Date(timeIntervalSince1970: 1_758_726_000)
+        XCTAssertTrue(MeetingSync.title(appNamed: "Zoom", at: at).hasPrefix("Zoom meeting — "))
+        // Not "Lecture", which is what the phone calls something recorded with its own microphone.
+        XCTAssertTrue(MeetingSync.title(appNamed: nil, at: at).hasPrefix("Meeting — "))
+        XCTAssertTrue(MeetingSync.title(appNamed: "   ", at: at).hasPrefix("Meeting — "))
+    }
+
+    /// One naming rule, not two. `MeetingAudioFile` spelled the id in upper case and
+    /// `RecordingFile` spells it in lower; the two agreed only because a Mac's disk is
+    /// case-insensitive, which is a property of the volume rather than of the code — and adoption
+    /// finds a recording by reading exactly this name back.
+    func testAMeetingFileIsNamedByTheOneRuleThatReadsItBack() throws {
+        let id = UUID()
+        let name = MeetingAudioFile.url(for: id).lastPathComponent
+        XCTAssertEqual(name, RecordingFile.name(for: id))
+        XCTAssertEqual(RecordingFile.clientId(forFileName: name), id)
+    }
+
+    /// Every sentence about a failed transcription ends by saying the recording is safe, because
+    /// after the reordering it always is. Four lectures were believed lost for want of that.
+    func testEverySentenceAboutAFailureSaysWhereTheRecordingIs() {
+        for reason: TranscriptionFailureReason? in [
+            .speechModelUnavailable, .audioUnreadable, .transcriptionFailed, nil,
+        ] {
+            let sentence = WaitingSectionText.explanation(for: reason, on: .mac)
+            XCTAssertTrue(
+                sentence.contains("this Mac"),
+                "\(String(describing: reason)) does not say where the recording is: \(sentence)"
+            )
+            XCTAssertFalse(sentence.contains("phone"), "wrong device: \(sentence)")
+        }
+        // The one case that cannot promise anything: the audio really is gone. It still names the
+        // machine, so the sentence is about something the user can check.
+        XCTAssertEqual(
+            WaitingSectionText.explanation(for: .audioMissing, on: .mac),
+            "The audio for this recording is no longer on this Mac."
         )
     }
 

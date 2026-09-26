@@ -39,6 +39,8 @@ struct MenuBarView: View {
             NSWorkspace.shared.open(MeetingAudioFile.directory())
         }
 
+        waitingSection
+
         Divider()
 
         Button("Settings…") {
@@ -68,6 +70,59 @@ struct MenuBarView: View {
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q", modifiers: .command)
+    }
+
+    /// What this Mac is still holding, per class, and the one button that can move it.
+    ///
+    /// **Per-lecture, not per-app, and that distinction is the point.** The menu bar and Settings
+    /// already say whether the *speech model* is here; neither says whether a particular class is
+    /// waiting on it. Now that a meeting can sit in the outbox with `needsTranscription` set — a
+    /// download that timed out, a quit mid-lecture, a Mac that was never connected — the user has
+    /// to be able to see that this class, the one they recorded this morning, has not been written
+    /// up and why. A recording that is safe but invisible is the failure that cost four lectures
+    /// on the phone.
+    ///
+    /// Drawn through `WaitingSectionText`, the same type the iPhone's library draws, so the two
+    /// devices describe the same state in the same words.
+    @ViewBuilder
+    private var waitingSection: some View {
+        if !state.waitingMeetings.isEmpty {
+            Divider()
+
+            Text(WaitingSectionText.heading(state.waitingMeetings))
+                .font(.caption)
+
+            // Every one of them, not a count. The user recorded these individually and the
+            // interesting question — "is *that* one safe?" — is not answerable by a number.
+            ForEach(state.waitingMeetings, id: \.payload.clientId) { item in
+                Text("\(item.payload.title) — \(WaitingSectionText.status(for: item, on: .mac).label)")
+            }
+
+            switch WaitingSectionText.action(
+                state.waitingMeetings,
+                isSpeechModelReady: state.engine.models.state.isReady
+            ) {
+            case .getSpeechModel:
+                // Settings is where the download lives, which is why the button goes there rather
+                // than starting one from a menu the user is about to dismiss.
+                Button(WaitingSectionText.Action.getSpeechModel.title) {
+                    WindowPresenter.settings.show()
+                }
+            case .finishTranscribing:
+                Button(WaitingSectionText.Action.finishTranscribing.title) {
+                    state.finishTranscribingMeetings()
+                }
+                .disabled(state.isFinishingTranscription)
+            case .retryUpload:
+                Button(WaitingSectionText.Action.retryUpload.title) {
+                    state.retryMeetingUploads()
+                }
+            case nil:
+                // Waiting on the network and nothing else. The queue retries by itself; a button
+                // here would only offer to do what is already happening.
+                EmptyView()
+            }
+        }
     }
 
     private var statusLine: String {

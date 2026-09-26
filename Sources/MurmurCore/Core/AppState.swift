@@ -39,6 +39,47 @@ public final class AppState {
     /// Whether a meeting recording is running, for the menu bar.
     public var isRecordingMeeting = false
 
+    /// When the meeting now being recorded started, and which app it was in.
+    ///
+    /// Captured at the click rather than recomputed at Stop, because a class is named for when it
+    /// *began*: a second `Date()` at Stop would call a nine o'clock lecture "10:30". The phone had
+    /// exactly this bug and fixed it with `CapturePlan`; this is the same decision, made at the
+    /// same moment, for a capture that has no plan screen to hold it.
+    private var meetingStartedAt: Date?
+    private var meetingAppName: String?
+
+    // MARK: - Reaching the server
+
+    /// Nil until this Mac has been registered. Built on demand and cached rather than `lazy`: a
+    /// `lazy var` read before enrolment would memoise `nil` for the life of the process, so every
+    /// class recorded afterwards would silently have nowhere durable to go.
+    private var cachedMeetingSync: MeetingSync?
+
+    public var meetingSync: MeetingSync? {
+        if let cachedMeetingSync { return cachedMeetingSync }
+        guard let key = MacEnrolment.deviceKey else { return nil }
+        let built = MeetingSync(
+            queue: SyncQueue(
+                directory: AppPaths.applicationSupport
+                    .appendingPathComponent("SyncQueue", isDirectory: true),
+                client: MurmurAPIClient(baseURL: MacEnrolment.baseURL, deviceKey: key)
+            ),
+            pipeline: MeetingTranscriptionPipeline(models: engine.models),
+            recordingsDirectory: MeetingAudioFile.directory()
+        )
+        cachedMeetingSync = built
+        return built
+    }
+
+    /// What this Mac is still holding: classes that have not reached the server, and classes that
+    /// have not been transcribed. Drawn by the menu bar through `WaitingSectionText`.
+    ///
+    /// Held here rather than read on demand because SwiftUI cannot await an actor while drawing.
+    public private(set) var waitingMeetings: [QueuedCapture] = []
+
+    /// Set while a resume is running, so the menu can say so rather than offering the button twice.
+    public private(set) var isFinishingTranscription = false
+
     private init() {
         engine = DictationEngine(settings: AppSettings.shared)
         connectMeetings()
@@ -50,6 +91,32 @@ public final class AppState {
         meetingWatcher.start()
         if !settings.hasCompletedOnboarding || !engine.permissions.allGranted {
             isShowingOnboarding = true
+        }
+        recoverMeetings()
+    }
+
+    /// Find classes this Mac still holds, and send whatever is ready.
+    ///
+    /// Three things, and none of them touches a microphone. **Adoption first**: a quit or a crash
+    /// mid-lecture leaves a CAF that nothing references, and until it has an outbox entry it is
+    /// invisible to every screen — the exact shape of the failure that lost four lectures on the
+    /// phone. Then a drain, for classes transcribed on a previous launch that never got out.
+    ///
+    /// Transcription is deliberately **not** started here. The failure this all exists to fix was
+    /// a missing speech model, and an automatic resume would answer it with a 600 MB download and
+    /// minutes of failed inference on every launch for ever. The menu offers it instead.
+    private func recoverMeetings() {
+        Task {
+            guard let meetingSync else { return }
+            let adopted = await meetingSync.adoptOrphans(
+                excluding: meetingRecorder.liveRecordingId.map { [$0] } ?? []
+            )
+            if !adopted.isEmpty {
+                murmurLog(.info, Log.app, "app",
+                          "adopted \(adopted.count) meeting recording(s) left by an earlier run")
+            }
+            await meetingSync.drain()
+            await refreshWaiting()
         }
     }
 
@@ -97,10 +164,15 @@ public final class AppState {
 
     /// Only ever reached from `MeetingPromptController`, which only ever reaches it from a click.
     private func startMeetingRecording() {
+        // Read before the `await`, because the offer is dismissed as soon as recording begins and
+        // this is the only moment the app's name is still known.
+        let appName = meetingPromptController.offeredBundleID.flatMap { MeetingPromptText.knownNames[$0] }
         Task {
             do {
                 try await meetingRecorder.start(captureMicrophone: true)
                 isRecordingMeeting = true
+                meetingStartedAt = Date()
+                meetingAppName = appName
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 murmurLog(.error, Log.audio, "audio", "meeting recording did not start: \(message)")
@@ -118,8 +190,13 @@ public final class AppState {
     }
 
     public func stopMeetingRecording() async {
+        let startedAt = meetingStartedAt ?? Date()
+        let appName = meetingAppName
         let url = await meetingRecorder.stop()
+        let duration = meetingRecorder.elapsed
         isRecordingMeeting = false
+        meetingStartedAt = nil
+        meetingAppName = nil
 
         // Before the `url` check, deliberately. A failure is the case most likely to come back
         // with nothing to show, and a guard above this would silence exactly the report it is
@@ -133,6 +210,108 @@ public final class AppState {
 
         guard let url else { return }
         murmurLog(.info, Log.audio, "audio", "meeting recording saved to \(url.lastPathComponent)")
+
+        // **Unenrolled is the one case this cannot make safe, and it is worth being plain about.**
+        // With no device key there is no outbox to write to, so there is nowhere durable to put
+        // the class. The audio is on disk and `recoverMeetings` adopts it as soon as a key exists,
+        // which is the strongest answer available — but until then it is a file and nothing else,
+        // so the user is told rather than left to find out.
+        guard let meetingSync else {
+            meetingPromptController.showProblem(
+                title: MeetingPromptText.notConnectedTitle,
+                detail: MeetingPromptText.notConnectedBody
+            )
+            return
+        }
+
+        do {
+            // The durable write is the first thing inside this call and the model download is the
+            // second. That order is the whole feature — see `MeetingSync.finish`.
+            try await meetingSync.finish(
+                recording: url, startedAt: startedAt, duration: duration, appName: appName
+            )
+        } catch {
+            // Reported, not swallowed. A transcription that failed leaves a recoverable entry, and
+            // the menu bar now says so — but a user who has just stopped a class deserves to hear
+            // it then rather than discover it later.
+            //
+            // Said in the same words the card will use a moment later, through the same type, and
+            // on a Mac rather than on "this phone". `TranscriptionAttemptFailure` carries the step
+            // that failed, which is the part worth knowing; its own `errorDescription` is the
+            // iPhone's wording and is not shown here.
+            let message = Self.meetingFailureMessage(error)
+            murmurLog(.error, Log.audio, "audio", "meeting was not transcribed: \(message)")
+            meetingPromptController.showProblem(
+                title: MeetingPromptText.transcriptionFailedTitle, detail: message
+            )
+        }
+        await refreshWaiting()
+    }
+
+    /// This Mac has just been registered: go and find the classes it recorded before it was.
+    ///
+    /// **Recordings made while unenrolled are the one case `MeetingSync` cannot make durable** —
+    /// with no device key there is no outbox to write to — so they sit on disk as files nothing
+    /// references. Adoption is exactly the mechanism for that, and connecting is the moment it
+    /// becomes possible, so it runs here rather than only at the next launch.
+    public func connectedToServer() {
+        recoverMeetings()
+    }
+
+    /// What to tell the user about a transcription that did not finish.
+    ///
+    /// `static` and pure so the wording can be checked without an app. Anything that is not a
+    /// `TranscriptionAttemptFailure` falls through to its own description — that is a failure from
+    /// outside the three steps, and inventing a reassuring sentence for it would be a guess.
+    static func meetingFailureMessage(_ error: any Error) -> String {
+        guard let attempt = error as? TranscriptionAttemptFailure else {
+            return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+        return WaitingSectionText.explanation(for: attempt.reason, on: .mac)
+    }
+
+    // MARK: - What this Mac is still holding
+
+    /// Re-read the outbox. Cheap — a directory of small JSON files — and called after anything
+    /// that can change it.
+    public func refreshWaiting() async {
+        guard let meetingSync else {
+            waitingMeetings = []
+            return
+        }
+        waitingMeetings = await meetingSync.waiting()
+    }
+
+    /// Transcribe every class on this Mac that still owes a transcript, then send them.
+    ///
+    /// The action behind "Finish transcribing". A resume, not a restart: the outbox entry already
+    /// holds the identity, the name and the duration, so this fills in the one missing field, and
+    /// a class whose *upload* failed is untouched by it.
+    public func finishTranscribingMeetings() {
+        guard let meetingSync, !isFinishingTranscription else { return }
+        isFinishingTranscription = true
+        Task {
+            defer { isFinishingTranscription = false }
+            do {
+                try await meetingSync.resumeUnfinished()
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                murmurLog(.error, Log.app, "app", "finishing transcription: \(message)")
+                meetingPromptController.showProblem(
+                    title: MeetingPromptText.transcriptionFailedTitle, detail: message
+                )
+            }
+            await refreshWaiting()
+        }
+    }
+
+    /// Un-park everything in the outbox and try it again — the action behind "Try uploading again".
+    public func retryMeetingUploads() {
+        guard let meetingSync else { return }
+        Task {
+            await meetingSync.retryParked()
+            await refreshWaiting()
+        }
     }
 
     /// Accessory (menu bar only) or regular (Dock icon + ⌘-Tab), per the user's preference.

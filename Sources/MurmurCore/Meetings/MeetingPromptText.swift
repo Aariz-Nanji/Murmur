@@ -70,4 +70,23 @@ public enum MeetingPromptText {
     public static func writeFailureBody(_ detail: String) -> String {
         "\(detail) Everything up to this point is still on disk; stopping keeps it."
     }
+
+    // MARK: - After the recording, on the way to the server
+
+    /// Shown once a class has been recorded on a Mac that has never been registered.
+    ///
+    /// **Said at Stop rather than logged**, because this is the one state the durable outbox
+    /// cannot rescue: with no device key there is no outbox to write to, so the recording is a
+    /// file and nothing else until the Mac is connected. It is not lost — connecting picks it up
+    /// on the next launch — and saying both halves is the point.
+    public static let notConnectedTitle = "This Mac is not connected to Murmur yet"
+    public static let notConnectedBody =
+        "The recording is saved on this Mac, but it cannot be written up until this Mac is "
+        + "connected to your account. Open Settings → Account to connect it, and this class will "
+        + "be picked up."
+
+    /// Every message about a failed transcription ends by saying the recording is safe, because
+    /// after this change it always is — that is what the outbox entry written at Stop guarantees,
+    /// and it is the one thing a user needs to know when transcription fails.
+    public static let transcriptionFailedTitle = "This class has not been written up yet"
 }

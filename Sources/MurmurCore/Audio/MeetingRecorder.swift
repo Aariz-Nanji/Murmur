@@ -65,6 +65,19 @@ public final class MeetingRecorder {
 
     public private(set) var isRecording = false
 
+    /// The capture id of the class being recorded **right now**, or nil.
+    ///
+    /// Read by orphan adoption, and it is not optional politeness there: the mixer writes
+    /// continuously, so a class in progress is on disk from its first second and has no outbox
+    /// entry until Stop — by the file alone it is indistinguishable from audio left behind by a
+    /// crash. See `MeetingSync.adoptOrphans`.
+    ///
+    /// Derived from the file's name rather than stored beside it, so there is one answer to "which
+    /// capture is this file?" and `RecordingFile` owns it.
+    public var liveRecordingId: UUID? {
+        currentURL.flatMap { RecordingFile.clientId(forFileName: $0.lastPathComponent) }
+    }
+
     /// Called on the main actor whenever `level` or `elapsed` changes (~30×/second).
     public var onProgress: (@MainActor (Float, TimeInterval) -> Void)?
 
@@ -191,6 +204,35 @@ public final class MeetingRecorder {
         murmurLog(.info, Log.audio, "audio",
                   String(format: "meeting recording stopped; %.1f s written", elapsed))
         return url
+    }
+
+    /// Flush and close the audio file, synchronously, because the app is being quit.
+    ///
+    /// `applicationWillTerminate` is synchronous and `stop()` is not, so a `Task` started there is
+    /// never run: on ⌘Q the recorder is simply abandoned mid-write. That is survivable — CAF is
+    /// readable with its writer still open, which is the whole reason meetings are written in it,
+    /// and the file is adopted on the next launch — but "survives because the format forgives us"
+    /// is a weaker promise than "was closed properly", and this costs one `queue.sync`.
+    ///
+    /// **Only the file.** The system-audio stream and the audio engine are left as they are,
+    /// because stopping them is asynchronous and there is no time left in which to await it; the
+    /// process exiting releases both. `isRecording` stays true for the same reason: nothing is
+    /// going to read it again, and clearing it would claim a stop that did not happen.
+    ///
+    /// Deliberately does not enqueue anything. Writing an outbox entry needs an `await` on an
+    /// actor, which this context cannot do either — adoption at the next launch is what covers it,
+    /// and it has to work anyway for `kill -9`, which calls nothing at all.
+    public func closeFileForTermination() {
+        guard isRecording, let mixer else { return }
+        do {
+            try mixer.finish()
+        } catch {
+            murmurLog(.error, Log.audio, "audio",
+                      "meeting file did not close cleanly on quit: \(error.localizedDescription)")
+        }
+        murmurLog(.info, Log.audio, "audio",
+                  String(format: "quit during a meeting; %.1f s closed and left for the next launch",
+                         Double(mixer.framesWritten) / AudioFormat.sampleRate))
     }
 
     // MARK: - Microphone

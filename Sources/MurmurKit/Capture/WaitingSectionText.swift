@@ -19,6 +19,29 @@ import Foundation
 /// tells a user whether a lecture is safe.
 public enum WaitingSectionText {
 
+    /// Which machine the recording is sitting on.
+    ///
+    /// Added when the Mac started keeping an outbox of its own. Every sentence below is about
+    /// *where a recording is*, so the noun is the one word in them that cannot be shared — "saved
+    /// on this phone", read in a Mac's menu bar, is simply false, and a user who is being told
+    /// their lecture is safe deserves a sentence that is true about the machine in front of them.
+    ///
+    /// A parameter rather than two copies of the copy. The wording is the promise; a second set of
+    /// strings for the Mac would be a second promise, drifting from this one the first time either
+    /// is adjusted. Defaulted to `.phone` so every existing call site means exactly what it meant.
+    public enum Device: Sendable {
+        case phone
+        case mac
+
+        /// Reads directly into "saved on \(noun)".
+        public var noun: String {
+            switch self {
+            case .phone: return "this phone"
+            case .mac: return "this Mac"
+            }
+        }
+    }
+
     // MARK: - The section
 
     /// Whether anything here is waiting on this phone rather than on the network.
@@ -40,18 +63,18 @@ public enum WaitingSectionText {
     /// Three forms, and the third is the one that matters: when the speech model is the thing in
     /// the way, saying "these need transcribing" without saying why would leave the user pressing
     /// a button that cannot work.
-    public static func footnote(_ items: [QueuedCapture]) -> String {
+    public static func footnote(_ items: [QueuedCapture], on device: Device = .phone) -> String {
         if items.contains(where: { $0.transcriptionFailure == .speechModelUnavailable }) {
-            return "These are safe on this phone. They cannot be transcribed until the speech "
+            return "These are safe on \(device.noun). They cannot be transcribed until the speech "
                 + "model has downloaded — open Settings to start it, then come back and finish "
                 + "them."
         }
         if needsThisPhone(items) {
-            return "These are safe on this phone. Some of them still need transcribing; that "
+            return "These are safe on \(device.noun). Some of them still need transcribing; that "
                 + "picks up where it left off, and they join the library once they reach the "
                 + "server."
         }
-        return "These are saved on this phone. They join the library once they reach the server."
+        return "These are saved on \(device.noun). They join the library once they reach the server."
     }
 
     /// The one button under the section, or nil when there is nothing to press.
@@ -114,33 +137,72 @@ public enum WaitingSectionText {
     /// that owes a transcript is also unsynced, and "Waiting to upload" over it would be the
     /// reassuring half of a sentence whose other half is "…once something transcribes it, which
     /// nothing is going to do by itself".
-    public static func status(for item: QueuedCapture) -> Status {
+    public static func status(for item: QueuedCapture, on device: Device = .phone) -> Status {
         if item.needsTranscription {
-            switch item.transcriptionFailure {
-            case .speechModelUnavailable:
-                return Status(
-                    label: "Not transcribed — the speech model is not on this phone",
-                    needsAttention: true
-                )
-            case .audioUnreadable:
-                return Status(label: "Its audio could not be read", needsAttention: true)
-            case .audioMissing:
-                return Status(label: "Its audio is no longer on this phone", needsAttention: true)
-            case .transcriptionFailed:
-                return Status(label: "Transcribing did not finish", needsAttention: true)
-            case nil:
-                // Never attempted: the app was killed mid-transcription, or this recording was
-                // adopted from a file left behind by a build that could lose one. Attention,
-                // because nothing will pick it up without a tap.
-                return Status(label: "Not transcribed yet", needsAttention: true)
-            }
+            return untranscribed(item.transcriptionFailure, on: device)
         }
         if item.isParked {
             return Status(
-                label: "Upload did not succeed — saved on this phone", needsAttention: true
+                label: "Upload did not succeed — saved on \(device.noun)", needsAttention: true
             )
         }
         return Status(label: "Waiting to upload", needsAttention: false)
+    }
+
+    /// The line for a recording that still owes a transcript, by why it does.
+    ///
+    /// Split out of `status(for:on:)` so that a screen holding a *reason* rather than an entry —
+    /// the Mac reports a failure the moment a recording stops, before it has re-read the outbox —
+    /// says the same words as the card it will draw a second later.
+    public static func untranscribed(
+        _ reason: TranscriptionFailureReason?, on device: Device = .phone
+    ) -> Status {
+        switch reason {
+        case .speechModelUnavailable:
+            return Status(
+                label: "Not transcribed — the speech model is not on \(device.noun)",
+                needsAttention: true
+            )
+        case .audioUnreadable:
+            return Status(label: "Its audio could not be read", needsAttention: true)
+        case .audioMissing:
+            return Status(label: "Its audio is no longer on \(device.noun)", needsAttention: true)
+        case .transcriptionFailed:
+            return Status(label: "Transcribing did not finish", needsAttention: true)
+        case nil:
+            // Never attempted: the app was killed mid-transcription, or this recording was
+            // adopted from a file left behind by a build that could lose one. Attention,
+            // because nothing will pick it up without a tap.
+            return Status(label: "Not transcribed yet", needsAttention: true)
+        }
+    }
+
+    /// The same thing said in full, for somewhere with room for a sentence — an alert rather than
+    /// a card.
+    ///
+    /// **Ends by saying the recording is safe, in every case**, because after the reordering this
+    /// vocabulary exists to describe it always is: the outbox entry is written before anything
+    /// that can fail. That sentence is the one thing a user needs when transcription fails, and
+    /// leaving it to be inferred is how four lectures were believed lost.
+    public static func explanation(
+        for reason: TranscriptionFailureReason?, on device: Device = .phone
+    ) -> String {
+        switch reason {
+        case .speechModelUnavailable:
+            return "The speech model has not finished downloading, so this recording could not "
+                + "be written up. Open Settings to download it. The recording is saved on "
+                + "\(device.noun) and will wait."
+        case .audioUnreadable:
+            return "This recording's audio could not be read. It is still saved on \(device.noun)."
+        case .audioMissing:
+            return "The audio for this recording is no longer on \(device.noun)."
+        case .transcriptionFailed:
+            return "Transcribing did not finish. The recording is saved on \(device.noun) and you "
+                + "can try again."
+        case nil:
+            return "This recording has not been transcribed yet. It is saved on \(device.noun) "
+                + "and nothing about it has been lost."
+        }
     }
 
     /// What the confirmation in front of discarding one of these says.

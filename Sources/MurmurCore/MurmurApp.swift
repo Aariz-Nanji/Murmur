@@ -56,6 +56,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         murmurLog(.info, Log.app, "app", "terminating")
         AppState.shared.engine.shutdown()
+        // Synchronous, and that is the whole reason it exists: this delegate method returns into
+        // `exit`, so a `Task { await recorder.stop() }` started here is never run and the file is
+        // abandoned mid-write. Closing it costs one `queue.sync` and leaves a properly finalised
+        // CAF instead of one that is merely recoverable. The class itself is picked up by orphan
+        // adoption on the next launch — which has to work regardless, because `kill -9` calls
+        // none of this.
+        AppState.shared.meetingRecorder.closeFileForTermination()
     }
 
     /// Menu bar apps have no windows to reopen, so clicking the icon in Launchpad should

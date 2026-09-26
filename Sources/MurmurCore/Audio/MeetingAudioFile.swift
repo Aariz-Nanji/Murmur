@@ -38,8 +38,15 @@ public struct MeetingAudioFile {
         return base
     }
 
+    /// Through `RecordingFile`, and not `"\(id.uuidString).caf"` as this used to be.
+    ///
+    /// The name is not decoration: it is how a recording left behind by a crash is matched back to
+    /// a capture, both by `MeetingSync.finish` and by orphan adoption, and both of those read it
+    /// through `RecordingFile`. Two spellings of the same rule — one upper-case here, one
+    /// lower-case there — agree only because the Mac's disk is case-insensitive, which is a
+    /// property of the volume and not of the code. One rule, stated once.
     public static func url(for id: UUID) -> URL {
-        directory().appendingPathComponent("\(id.uuidString).caf")
+        RecordingFile.url(for: id, in: directory())
     }
 
     public static func open(at url: URL) throws -> Writer {
