@@ -77,9 +77,17 @@ final class MeetingPromptTests: XCTestCase {
         XCTAssertNotNil(controller.presentation)
     }
 
-    func testOnlyTheRecordButtonStarts() {
+    /// "Only" in the sense that matters: Record starts, and every other button on the same offer
+    /// does not. The timeout is covered separately below.
+    func testTheRecordButtonStartsAndNoOtherButtonDoes() {
         let spy = Spy()
         let controller = makeController(spy: spy)
+
+        for action in [MeetingPromptController.Action.notNow, .never(bundleID: "us.zoom.xos"), .dismiss] {
+            controller.offer(bundleID: "us.zoom.xos")
+            controller.perform(action)
+            XCTAssertEqual(spy.starts, 0, "\(action) started a recording")
+        }
 
         controller.offer(bundleID: "us.zoom.xos")
         controller.perform(.record)
@@ -229,7 +237,6 @@ final class MeetingPromptTests: XCTestCase {
     func testAWriteFailureIsVisibleWhileTheRecordingIsStillRunning() {
         let spy = Spy()
         let controller = makeController(spy: spy)
-        spy.recording = true
 
         controller.showWriteFailure("The disk is full.")
 

@@ -31,6 +31,19 @@ public enum MeetingSignal {
         "company.thebrowser.Browser",
     ]
 
+    /// The subset of `knownMeetingApps` that are browsers.
+    ///
+    /// Additive: nothing about *whether* to offer depends on it. It exists so the offer can name
+    /// the right app — a browser is the weakest evidence of which call is happening, because it
+    /// is always running and usually holding the microphone for something else entirely. See
+    /// `MeetingWatcher.trigger`.
+    public static let browserApps: Set<String> = [
+        "com.google.Chrome",
+        "com.apple.Safari",
+        "org.mozilla.firefox",
+        "company.thebrowser.Browser",
+    ]
+
     public static func shouldOffer(
         microphoneInUse: Bool,
         runningBundleIDs: Set<String>,

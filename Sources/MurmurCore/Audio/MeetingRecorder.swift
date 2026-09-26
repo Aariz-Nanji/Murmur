@@ -9,7 +9,8 @@ import MurmurKit
 ///
 /// ### Why not `AudioRecorder`
 /// Dictation accumulates in memory and is capped at five minutes, which is right for a sentence
-/// pasted into a text field and catastrophic for a 92-minute lecture (~176 MB). `AudioRecorder`
+/// pasted into a text field and catastrophic for a 92-minute lecture (~353 MB at the 64,000 B/s
+/// this writes — float32, not the 16-bit rate the iPhone uses). `AudioRecorder`
 /// is deliberately left alone; this is a second recorder with a different contract — one source
 /// more, no cap, and every sample on disk before the next one arrives.
 ///

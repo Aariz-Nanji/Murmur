@@ -27,10 +27,14 @@ public final class AppState {
     public let meetingPromptController = MeetingPromptController()
     private let meetingPanel = MeetingPromptPanelController()
 
-    /// The app currently being offered, or `nil`. Mirrors the controller so the menu can observe
-    /// it — `MeetingPromptController` is not `@Observable`, because everything it decides has to
-    /// stay drivable from a test.
-    public var meetingPrompt: String?
+    /// The app currently being offered, or `nil`.
+    ///
+    /// A passthrough rather than a stored mirror: `MeetingPromptController` is deliberately not
+    /// `@Observable` — everything it decides has to stay drivable from a test — so a stored copy
+    /// would not drive a SwiftUI view anyway, and would be a second place for the answer to live.
+    /// Kept because the brief names it as this task's public interface, and Task 7 needs to know
+    /// which app a lecture came from.
+    public var meetingPrompt: String? { meetingPromptController.offeredBundleID }
 
     /// Whether a meeting recording is running, for the menu bar.
     public var isRecordingMeeting = false
@@ -70,7 +74,6 @@ public final class AppState {
         }
         meetingPromptController.onPresentationChange = { [weak self] presentation in
             guard let self else { return }
-            self.meetingPrompt = self.meetingPromptController.offeredBundleID
             self.meetingPanel.show(presentation) { [weak self] action in
                 self?.meetingPromptController.perform(action)
             }
@@ -101,6 +104,9 @@ public final class AppState {
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 murmurLog(.error, Log.audio, "audio", "meeting recording did not start: \(message)")
+                // The offer is made once per call, so without this the user who grants the
+                // missing permission has no way back to it short of leaving the class.
+                meetingWatcher.allowAnotherOffer()
                 // Told, not logged. A Record button that appears to do nothing is how someone
                 // ends up believing a class was captured.
                 meetingPromptController.showProblem(
@@ -114,17 +120,19 @@ public final class AppState {
     public func stopMeetingRecording() async {
         let url = await meetingRecorder.stop()
         isRecordingMeeting = false
-        guard let url else { return }
-        murmurLog(.info, Log.audio, "audio", "meeting recording saved to \(url.lastPathComponent)")
 
-        // Surfaced here as well as mid-recording: the user may have dismissed the warning, and a
-        // short file with no explanation is the failure this is meant to prevent.
+        // Before the `url` check, deliberately. A failure is the case most likely to come back
+        // with nothing to show, and a guard above this would silence exactly the report it is
+        // here to make.
         if let failure = meetingRecorder.writeFailure {
             meetingPromptController.showProblem(
                 title: MeetingPromptText.writeFailureTitle,
                 detail: MeetingPromptText.writeFailureBody(failure.localizedDescription)
             )
         }
+
+        guard let url else { return }
+        murmurLog(.info, Log.audio, "audio", "meeting recording saved to \(url.lastPathComponent)")
     }
 
     /// Accessory (menu bar only) or regular (Dock icon + ⌘-Tab), per the user's preference.

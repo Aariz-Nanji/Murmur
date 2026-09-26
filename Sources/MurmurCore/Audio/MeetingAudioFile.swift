@@ -9,7 +9,11 @@ import MurmurKit
 /// written on close. The same test against LPCM/CAF recovered 7.19 of 8 seconds. CAF was built
 /// for this — its spec makes "length unknown, still recording" a first-class state.
 ///
-/// It costs 8× the disk of AAC: ~176 MB for a 92-minute lecture. That is the price of a lecture
+/// It costs 16× the disk of AAC at 32 kbps: the file below is 32-bit float, 16 kHz, mono —
+/// 64,000 bytes a second, so a 92-minute lecture is ~353 MB. (An earlier version of this comment
+/// said ~176 MB, which is the 16-bit arithmetic the iPhone's `DiskSpaceGuard.lpcmBytesPerSecond`
+/// describes; the Mac writes `AVLinearPCMBitDepthKey: 32` with `AVLinearPCMIsFloatKey: true`, so
+/// it is twice that. See `DiskSpaceGuard.meetingBytesPerSecond`.) That is the price of a lecture
 /// surviving a crash, and it is worth it.
 public struct MeetingAudioFile {
 

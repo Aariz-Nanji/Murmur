@@ -54,6 +54,12 @@ final class MeetingSignalTests: XCTestCase {
         ))
     }
 
+    /// The browser list only ever narrows the known list — an entry in one and not the other
+    /// would rank an app the watcher never sees.
+    func testTheBrowserListIsPartOfTheKnownList() {
+        XCTAssertTrue(MeetingSignal.browserApps.isSubset(of: MeetingSignal.knownMeetingApps))
+    }
+
     func testTheKnownListCoversZoomTeamsAndTheBrowsers() {
         for id in ["us.zoom.xos", "com.microsoft.teams2",
                    "com.google.Chrome", "com.apple.Safari"] {
