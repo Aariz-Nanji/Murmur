@@ -17,7 +17,12 @@ struct OnboardingView: View {
     @State private var sawKeyUp = false
 
     enum Step: Int, CaseIterable {
-        case welcome, microphone, accessibility, inputMonitoring, model, tryIt
+        // `meetings` comes last, after dictation already works, and grants nothing on its own.
+        // Setup must never gate on Screen Recording: someone who only ever dictates does not
+        // need it, and making them grant it to finish would be asking for a capability the app
+        // will not use. But leaving it out of setup entirely — which is how this shipped — means
+        // nothing anywhere tells a new user that recording a class is a thing Murmur does.
+        case welcome, microphone, accessibility, inputMonitoring, model, tryIt, meetings
 
         var title: String {
             switch self {
@@ -27,6 +32,7 @@ struct OnboardingView: View {
             case .inputMonitoring: return "Input Monitoring"
             case .model: return "Speech model"
             case .tryIt: return "Try it"
+            case .meetings: return "Recording classes"
             }
         }
     }
@@ -78,7 +84,7 @@ struct OnboardingView: View {
                 Button("Back") { move(-1) }
             }
             Spacer()
-            if step == .tryIt {
+            if step == .meetings {
                 Button("Done") {
                     state.settings.hasCompletedOnboarding = true
                     OnboardingPresenter.close()
@@ -109,6 +115,44 @@ struct OnboardingView: View {
         case .inputMonitoring: permissionStep(.inputMonitoring)
         case .model: modelStep
         case .tryIt: tryItStep
+        case .meetings: meetingsStep
+        }
+    }
+
+    private var meetingsStep: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Murmur can also record an online class and write up notes on it.")
+                .font(.title3)
+
+            Text("When a call starts in Teams, Zoom or a browser, Murmur offers to record it. It never starts on its own — nothing is captured until you click Record.")
+
+            Text("This needs Screen Recording, because the lecturer's voice comes out of your speakers rather than into your microphone. It is optional: dictation works without it, and you can turn it on later in Settings.")
+
+            if state.engine.permissions.screenRecordingGranted {
+                Label("Screen Recording is on. You're set.", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else {
+                HStack(spacing: 8) {
+                    Button("Allow Screen Recording") {
+                        _ = state.engine.permissions.requestScreenRecording()
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Open System Settings") {
+                        state.engine.permissions.openScreenRecordingSettings()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Text("macOS decides what an app may do when it starts, so after ticking the box you'll need to relaunch Murmur before it can hear a call.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                Button("Relaunch Murmur") {
+                    state.engine.permissions.relaunch()
+                }
+                .buttonStyle(.bordered)
+            }
         }
     }
 
