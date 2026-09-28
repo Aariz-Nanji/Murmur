@@ -104,10 +104,15 @@ public final class AudioRecorder {
             throw RecorderError.noInputChannels
         }
 
+        // Resample only; the channel count is left alone and `AudioDownmix` flattens it after.
+        // Asking the converter for one channel out of a stereo input looks like a downmix and is
+        // not — it keeps channel 0 and drops the rest without an error, so a stereo USB or
+        // aggregate input dictates at half its information and a hard-panned source becomes
+        // silence. See `AudioDownmix`.
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: AudioFormat.sampleRate,
-            channels: AVAudioChannelCount(AudioFormat.channelCount),
+            channels: inputFormat.channelCount,
             interleaved: false
         ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
             throw RecorderError.converterUnavailable
@@ -279,17 +284,19 @@ private final class TapProcessor: @unchecked Sendable {
         pendingInput = nil
 
         guard status != .error, error == nil, output.frameLength > 0,
-              let channel = output.floatChannelData?[0]
+              let mono = AudioDownmix.monoSamples(of: output)
         else { return }
 
-        let count = Int(output.frameLength)
-        accumulator.append(channel, count: count)
+        let count = mono.count
+        mono.withUnsafeBufferPointer { samples in
+            guard let base = samples.baseAddress else { return }
+            accumulator.append(base, count: count)
 
-        framesSinceLevelUpdate += count
-        if framesSinceLevelUpdate >= framesBetweenLevelUpdates {
-            framesSinceLevelUpdate = 0
-            let level = meter.level(for: UnsafeBufferPointer(start: channel, count: count))
-            onLevel(level)
+            framesSinceLevelUpdate += count
+            if framesSinceLevelUpdate >= framesBetweenLevelUpdates {
+                framesSinceLevelUpdate = 0
+                onLevel(meter.level(for: samples))
+            }
         }
     }
 }
