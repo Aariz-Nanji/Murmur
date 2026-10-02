@@ -205,20 +205,39 @@ struct RecordingView: View {
 
     // MARK: - The top row
 
+    /// The pill is centred on the *screen*, not between its neighbours. The chevron and the folder
+    /// chip are different widths — a chip reading "Fluid Mechanics" is five times the chevron — and
+    /// in a plain row the pill would drift left as the folder name grew.
+    ///
+    /// **Three lanes rather than a `ZStack`, because a `ZStack` let them collide.** Stacking the
+    /// pill over the row kept it centred and gave the chip no width to be bounded by: `lineLimit(1)`
+    /// truncates only when something constrains the text, and a `Spacer` yields instead of
+    /// constraining, so the chip grew to its ideal width and slid underneath the pill. A long
+    /// folder name drew the two on top of each other for the whole lecture.
+    ///
+    /// Two flexible lanes get equal shares of whatever the fixed middle leaves, so the pill is
+    /// still centred on the screen — and the chip is now bounded by its lane, which is what makes
+    /// the truncation it already asked for actually happen.
     private var topRow: some View {
-        ZStack {
-            // The pill is centred on the *screen*, not between its neighbours, which is why this is
-            // a `ZStack` and not an `HStack` with two `Spacer`s. The chevron and the folder chip
-            // are different widths — a chip reading "Fluid Mechanics" is five times the chevron —
-            // and laid out in a row the pill would drift left as the folder name grew.
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                minimiseButton
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Never compressed to make room for a folder name: the recording state is the one thing
+            // on this screen that must stay readable at a glance.
             RecordingStatePill(state: recorder.session?.state ?? .recording)
+                .fixedSize()
+                .layoutPriority(1)
 
             HStack(spacing: 8) {
-                minimiseButton
-                Spacer(minLength: 8)
+                Spacer(minLength: 0)
                 folderChip
                 overflowMenu
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
