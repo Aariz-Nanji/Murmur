@@ -120,15 +120,17 @@ public struct NoteSections: Codable, Equatable, Sendable {
 
         // The same object read again as plain JSON, so keys this build has never heard of
         // survive. `CodingKeys` can only name keys known at compile time, which is exactly what
-        // these are not. `try?` because the typed pass above has already accepted this object;
-        // failing to re-read it as a dictionary should cost the extra sections, not the note.
+        // these are not. `try?` is a backstop rather than a live path: the typed pass above has already
+        // proved the value is a keyed container and `AnyJSON` never throws, so this cannot fail
+        // today — but if it ever did, it should cost the extra sections, not the note.
         let raw = (try? [String: AnyJSON](from: decoder)) ?? [:]
         subjectSections = SectionCatalogue.ordered(Self.sweep(raw, skipping: Self.typedKeys))
     }
 
-    /// Written out by hand because the synthesised version would emit `subjectSections` as one
-    /// key, which decodes back as an unknown section named "subjectSections" instead of the
-    /// sections themselves. Each section is written under its own key, as the server wrote it.
+    /// Written out by hand because the synthesised version, given the explicit `CodingKeys` above,
+    /// would emit only the six typed keys and silently drop `subjectSections` — an encode followed
+    /// by a decode would lose every subject section with nothing saying so. Each section is
+    /// written under its own key, as the server wrote it.
     /// Lossy in one respect: a field that was an array of lines comes back as one string with
     /// newlines, which is what the client holds it as anyway.
     public func encode(to encoder: any Encoder) throws {
@@ -142,36 +144,16 @@ public struct NoteSections: Codable, Equatable, Sendable {
 
         var dynamic = encoder.container(keyedBy: SectionKey.self)
         for section in subjectSections {
-            let rows: [SectionRow] = section.items.map { fields in
-                if fields.count == 1, fields[0].label.isEmpty { return .text(fields[0].value) }
-                return .record(fields)
-            }
-            try dynamic.encode(rows, forKey: SectionKey(section.key))
+            try dynamic.encode(section.items, forKey: SectionKey(section.key))
         }
     }
 
-    private struct SectionKey: CodingKey {
+    struct SectionKey: CodingKey {
         let stringValue: String
         var intValue: Int? { nil }
         init(_ key: String) { stringValue = key }
         init?(stringValue: String) { self.stringValue = stringValue }
         init?(intValue: Int) { return nil }
-    }
-
-    private enum SectionRow: Encodable {
-        case text(String)
-        case record([SubjectField])
-
-        func encode(to encoder: any Encoder) throws {
-            switch self {
-            case .text(let value):
-                var single = encoder.singleValueContainer()
-                try single.encode(value)
-            case .record(let fields):
-                var keyed = encoder.container(keyedBy: SectionKey.self)
-                for field in fields { try keyed.encode(field.value, forKey: SectionKey(field.label)) }
-            }
-        }
     }
 
     /// Every failure here is a skip rather than a throw: a section the server shaped wrong must
@@ -182,7 +164,7 @@ public struct NoteSections: Codable, Equatable, Sendable {
         raw.compactMap { key, value in
             guard !typed.contains(key), case .array(let rows) = value else { return nil }
             let order = SectionCatalogue.fieldOrder(for: key)
-            let items: [[SubjectField]] = rows.compactMap { row in
+            let items: [SubjectItem] = rows.compactMap { row in
                 switch row {
                 case .object(let record):
                     let fields = record.compactMap { label, value -> SubjectField? in
@@ -193,16 +175,15 @@ public struct NoteSections: Codable, Equatable, Sendable {
                     // Catalogue order first, then anything it does not name, alphabetically — so
                     // a record reads name-then-detail rather than in dictionary order, which is
                     // random.
-                    return fields.sorted { left, right in
+                    return .record(fields.sorted { left, right in
                         let l = order.firstIndex(of: left.label) ?? Int.max
                         let r = order.firstIndex(of: right.label) ?? Int.max
                         return l == r ? left.label < right.label : l < r
-                    }
+                    })
                 case .string, .number, .bool:
-                    // `themes` and `watchOut` are lists of bare strings, not records. An empty
-                    // label marks text with nothing to say what it is beyond the heading.
+                    // `themes` and `watchOut` are lists of bare strings, not records.
                     guard let text = row.text else { return nil }
-                    return [SubjectField(label: "", value: text)]
+                    return .text(text)
                 case .array, .null:
                     return nil
                 }
@@ -212,9 +193,8 @@ public struct NoteSections: Codable, Equatable, Sendable {
     }
 }
 
-/// One label and one value inside a subject section's record. An empty `label` means the value
-/// was a bare string in a list rather than a field of a record.
-public struct SubjectField: Codable, Equatable, Sendable {
+/// One label and one value inside a subject section's record.
+public struct SubjectField: Equatable, Sendable {
     public let label: String
     public let value: String
 
@@ -224,21 +204,47 @@ public struct SubjectField: Codable, Equatable, Sendable {
     }
 }
 
+/// One entry in a subject section: either a record of labelled fields or a bare string.
+///
+/// An enum rather than a record with a sentinel label, so a view cannot forget the bare-string
+/// case: `themes` and `watchOut` arrive as lists of plain strings, and the compiler makes every
+/// switch say what it does with them.
+public enum SubjectItem: Equatable, Sendable, Encodable {
+    case text(String)
+    case record([SubjectField])
+
+    /// Written as the server wrote it: a bare string, or an object of label to value.
+    public func encode(to encoder: any Encoder) throws {
+        switch self {
+        case .text(let value):
+            var single = encoder.singleValueContainer()
+            try single.encode(value)
+        case .record(let fields):
+            var keyed = encoder.container(keyedBy: NoteSections.SectionKey.self)
+            for field in fields {
+                try keyed.encode(field.value, forKey: NoteSections.SectionKey(field.label))
+            }
+        }
+    }
+}
+
 /// A note section the client has no typed shape for.
 ///
 /// **Why this is generic rather than twenty named fields.** The six subject templates emit twenty
 /// different keys between them, each a list of records of labelled text (or, for `themes` and
-/// `watchOut`, a list of bare strings). Twenty bespoke types would be twenty chances to miss one,
-/// and a seventh subject added on the server — which it can be, in one file — would arrive at a
-/// client that drops it on the floor. Carrying the shape instead of the name means an unknown
-/// section is rendered with a derived heading rather than silently discarded.
-public struct SubjectSection: Codable, Equatable, Sendable {
+/// `watchOut`, a list of bare strings). Twenty bespoke types would be twenty chances to miss one.
+/// The server validates against a closed list of keys, so a new one needs a change on both sides
+/// there — but the client should not depend on being updated in step. A key it does not know must
+/// still reach the reader, under a derived heading, rather than be dropped with nothing on screen
+/// saying so.
+public struct SubjectSection: Equatable, Sendable {
     /// The JSON key exactly as the server wrote it, e.g. `workedExamples`.
     public let key: String
-    /// One entry per record, each a list of label/value pairs in catalogue order.
-    public let items: [[SubjectField]]
+    /// One entry per record or bare string, in the order the server wrote them. Record fields are
+    /// in catalogue order.
+    public let items: [SubjectItem]
 
-    public init(key: String, items: [[SubjectField]]) {
+    public init(key: String, items: [SubjectItem]) {
         self.key = key
         self.items = items
     }

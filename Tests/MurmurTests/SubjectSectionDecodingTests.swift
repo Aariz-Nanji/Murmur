@@ -3,6 +3,14 @@ import XCTest
 
 final class SubjectSectionDecodingTests: XCTestCase {
 
+    private func record(_ item: SubjectItem) throws -> [SubjectField] {
+        guard case .record(let fields) = item else {
+            XCTFail("expected a record, got \(item)")
+            return []
+        }
+        return fields
+    }
+
     private func sections(_ json: String) throws -> NoteSections {
         try JSONDecoder().decode(NoteSections.self, from: Data(json.utf8))
     }
@@ -13,15 +21,16 @@ final class SubjectSectionDecodingTests: XCTestCase {
         let note = try sections("""
         {"summary":"Balancing equations.",
          "equations":[{"name":"Conservation of mass","equation":"mass in = mass out"}],
-         "misconceptions":[{"belief":"Change subscripts to balance","correction":"Change coefficients"}]}
+         "misconceptions":[{"claim":"Change subscripts to balance","correction":"Change coefficients"}]}
         """)
         XCTAssertEqual(note.summary, "Balancing equations.")
         XCTAssertEqual(note.subjectSections.map(\.key).sorted(), ["equations", "misconceptions"])
 
         let equations = try XCTUnwrap(note.subjectSections.first { $0.key == "equations" })
         XCTAssertEqual(equations.items.count, 1)
-        XCTAssertEqual(equations.items[0].map(\.label), ["name", "equation"])
-        XCTAssertEqual(equations.items[0].map(\.value), ["Conservation of mass", "mass in = mass out"])
+        let fields = try record(equations.items[0])
+        XCTAssertEqual(fields.map(\.label), ["name", "equation"])
+        XCTAssertEqual(fields.map(\.value), ["Conservation of mass", "mass in = mass out"])
     }
 
     /// The six typed fields must never also appear as generic sections, or a science note would
@@ -72,11 +81,11 @@ final class SubjectSectionDecodingTests: XCTestCase {
     /// Numbers and booleans in a record are rendered as text rather than dropped.
     func testScalarValuesBecomeStrings() throws {
         let note = try sections("""
-        {"summary":"s","complexity":[{"operation":"insert","worstCase":3,"amortised":true}]}
+        {"summary":"s","complexity":[{"of":"insert","time":3,"why":true}]}
         """)
-        let item = try XCTUnwrap(note.subjectSections.first?.items.first)
-        XCTAssertEqual(item.first { $0.label == "worstCase" }?.value, "3")
-        XCTAssertEqual(item.first { $0.label == "amortised" }?.value, "true")
+        let item = try record(XCTUnwrap(note.subjectSections.first?.items.first))
+        XCTAssertEqual(item.first { $0.label == "time" }?.value, "3")
+        XCTAssertEqual(item.first { $0.label == "why" }?.value, "true")
     }
 
     /// An empty array is not a section. Drawing it would be a heading with nothing under it.
@@ -91,7 +100,7 @@ final class SubjectSectionDecodingTests: XCTestCase {
         let note = try sections("""
         {"summary":"s","workedExamples":[{"problem":"2x=4","steps":["2x=4","x=2"],"answer":"2"}]}
         """)
-        let item = try XCTUnwrap(note.subjectSections.first?.items.first)
+        let item = try record(XCTUnwrap(note.subjectSections.first?.items.first))
         XCTAssertEqual(item.map(\.label), ["problem", "steps", "answer"])
         XCTAssertEqual(item.first { $0.label == "steps" }?.value, "2x=4\nx=2")
     }
@@ -103,8 +112,7 @@ final class SubjectSectionDecodingTests: XCTestCase {
         """)
         XCTAssertEqual(note.subjectSections.map(\.key).sorted(), ["themes", "watchOut"])
         let themes = try XCTUnwrap(note.subjectSections.first { $0.key == "themes" })
-        XCTAssertEqual(themes.items.map { $0.map(\.value) }, [["Ambition"], ["Guilt"]])
-        XCTAssertEqual(themes.items[0][0].label, "")
+        XCTAssertEqual(themes.items, [.text("Ambition"), .text("Guilt")])
     }
 
     /// The detail screen shows an empty state when `isEmpty`. A science note with only subject
@@ -119,7 +127,8 @@ final class SubjectSectionDecodingTests: XCTestCase {
     /// something different.
     func testEncodingRoundTrips() throws {
         let original = try sections("""
-        {"summary":"s","keyPoints":["a"],"equations":[{"name":"n","equation":"e"}],"themes":["T"]}
+        {"summary":"s","keyPoints":["a"],"equations":[{"name":"n","equation":"e"}],"themes":["T"],
+         "workedExamples":[{"problem":"2x=4","steps":["2x=4","x=2"],"answer":"2"}]}
         """)
         let again = try JSONDecoder().decode(
             NoteSections.self, from: JSONEncoder().encode(original))

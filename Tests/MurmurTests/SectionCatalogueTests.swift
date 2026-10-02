@@ -3,9 +3,9 @@ import XCTest
 
 final class SectionCatalogueTests: XCTestCase {
 
-    /// Exactly the keys the six subject templates emit, minus the two already typed on
-    /// `NoteSections`. Checked in so server-side drift is a failing test here rather than a clumsy
-    /// heading somebody notices months later. Source: `backend/src/notes/prompts.ts`.
+    /// The keys the six subject templates emit in `backend/src/notes/prompts.ts`, minus the two
+    /// already typed on `NoteSections`, copied here by hand. This pins the catalogue against
+    /// accidental client edits; it does not read the server, so a server-side rename fails nothing.
     private static let serverKeys = [
         "algorithms", "causeEffect", "chronology", "codeSnippets", "complexity", "diagrams",
         "equations", "essayAngles", "figures", "interpretations", "misconceptions", "quotations",
@@ -46,9 +46,9 @@ final class SectionCatalogueTests: XCTestCase {
 
     func testOrderingIsStableAndPutsKnownSectionsFirst() {
         let sections = [
-            SubjectSection(key: "zzzUnknown", items: [[SubjectField(label: "a", value: "b")]]),
-            SubjectSection(key: "misconceptions", items: [[SubjectField(label: "a", value: "b")]]),
-            SubjectSection(key: "equations", items: [[SubjectField(label: "a", value: "b")]]),
+            SubjectSection(key: "zzzUnknown", items: [.record([SubjectField(label: "a", value: "b")])]),
+            SubjectSection(key: "misconceptions", items: [.record([SubjectField(label: "a", value: "b")])]),
+            SubjectSection(key: "equations", items: [.record([SubjectField(label: "a", value: "b")])]),
         ]
         XCTAssertEqual(
             SectionCatalogue.ordered(sections).map(\.key),
@@ -56,9 +56,10 @@ final class SectionCatalogueTests: XCTestCase {
         )
     }
 
-    /// Field names as the server's schemas spell them, in the order to read them. Checked in for the
-    /// same reason as `serverKeys`: a renamed field would otherwise sort to the back unnoticed.
-    func testFieldOrderNamesTheServersFields() {
+    /// Field names as `prompts.ts` spelled them when this was written, in reading order. Pins the
+    /// catalogue against accidental client edits (a dropped name would silently sort to the back);
+    /// like `serverKeys`, it cannot notice the server changing.
+    func testFieldOrderMatchesTheCheckedInFieldNames() {
         let expected: [String: [String]] = [
             "codeSnippets": ["language", "code", "purpose"],
             "complexity": ["of", "time", "space", "why"],

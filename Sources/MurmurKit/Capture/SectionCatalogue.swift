@@ -1,20 +1,20 @@
-import Foundation
-
 /// What to call each note section, and what order to read it in.
 ///
 /// **Pure data, and in MurmurKit deliberately.** MurmurKit may not import SwiftUI, so the view that
 /// draws these lives in each app. This is the half both platforms can share: the Mac's own
 /// renderer in Phase 2 reads the same headings and field order rather than inventing a second set.
 ///
-/// **An unknown key is not an error.** The server can add a seventh subject in one file, and a
-/// client that dropped what it did not recognise would lose a lecture's content with nothing on
-/// screen saying so. Everything here falls back rather than failing.
+/// **An unknown key is not an error.** The server's key list is closed, but the client should not
+/// depend on being updated in step with it: a key it does not know must still reach the reader,
+/// because dropping it would lose a lecture's content with nothing on screen saying so.
+/// Everything here falls back rather than failing.
 public enum SectionCatalogue {
 
     /// Written headings, field order, and the order sections are drawn in (the array's order).
     ///
     /// Keys and field names match the schemas in `backend/src/notes/prompts.ts` exactly;
-    /// `SectionCatalogueTests` pins them. `definitions` and `examQuestions` are typed on
+    /// `SectionCatalogueTests` pins them against accidental edits here — it does not read
+    /// `prompts.ts`, so a server-side rename is not caught by any test. `definitions` and `examQuestions` are typed on
     /// `NoteSections` and never swept, so their entries only fix where a renderer that wants to
     /// interleave them would put them.
     private static let known: [(key: String, heading: String, fields: [String])] = [
