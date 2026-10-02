@@ -161,66 +161,14 @@ struct CaptureDetailView: View {
     @ViewBuilder
     private func notesView(_ detail: CaptureDetail) -> some View {
         if let note = detail.latestNotes, !note.sections.isEmpty {
+            // One ordered list of every section, typed and generic together, because the reading
+            // order cuts across that split: drawing all six typed sections first put a maths
+            // note's practice questions above the worked examples they test. `inReadingOrder` is
+            // MurmurKit's, where `swift test` can reach it — see `NoteSectionOrder`.
+            let sections = note.sections.inReadingOrder
             List {
-                if let summaryText = note.sections.summary {
-                    NoteSection("Summary") { Text(summaryText).murmurText(.body).foregroundStyle(palette.inkDark) }
-                }
-                if let points = note.sections.keyPoints, !points.isEmpty {
-                    NoteSection("Key points") {
-                        ForEach(points.indices, id: \.self) { index in
-                            Label(points[index], systemImage: "circle.fill")
-                                .labelStyle(BulletLabelStyle(dot: palette.inkDarkMuted))
-                                .murmurText(.body)
-                                .foregroundStyle(palette.inkDark)
-                        }
-                    }
-                }
-                if let outline = note.sections.outline, !outline.isEmpty {
-                    NoteSection("Outline") {
-                        ForEach(outline.indices, id: \.self) { index in
-                            outlineRow(outline[index])
-                        }
-                    }
-                }
-                if let actions = note.sections.actionItems, !actions.isEmpty {
-                    NoteSection("Action items") {
-                        ForEach(actions.indices, id: \.self) { index in
-                            let item = actions[index]
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.text).murmurText(.body).foregroundStyle(palette.inkDark)
-                                if let owner = item.owner {
-                                    Text(owner).murmurText(.captionMuted)
-                                        .foregroundStyle(palette.inkDarkMuted)
-                                }
-                            }
-                        }
-                    }
-                }
-                if let definitions = note.sections.definitions, !definitions.isEmpty {
-                    NoteSection("Definitions") {
-                        ForEach(definitions.indices, id: \.self) { index in
-                            let d = definitions[index]
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(d.term).murmurText(.rowSelected).foregroundStyle(palette.inkDark)
-                                Text(d.definition).murmurText(.body).foregroundStyle(palette.inkDark)
-                            }
-                        }
-                    }
-                }
-                if let questions = note.sections.examQuestions, !questions.isEmpty {
-                    NoteSection("Practice questions") {
-                        ForEach(questions.indices, id: \.self) { index in
-                            let q = questions[index]
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(q.question).murmurText(.rowSelected).foregroundStyle(palette.inkDark)
-                                Text(q.answer).murmurText(.body).foregroundStyle(palette.inkDarkMuted)
-                            }
-                        }
-                    }
-                }
-
-                ForEach(note.sections.subjectSections, id: \.key) { subject in
-                    SubjectSectionView(section: subject)
+                ForEach(sections.indices, id: \.self) { index in
+                    noteSection(sections[index])
                 }
 
                 versionSection(note: note, detail: detail)
@@ -295,6 +243,81 @@ struct CaptureDetailView: View {
     private func blockedNote(for detail: CaptureDetail) -> String? {
         guard isGenerating(detail) else { return nil }
         return NoteQueueStatus.shared.alert?.message
+    }
+
+    /// One section of a note, drawn by whichever view fits its shape.
+    ///
+    /// Exhaustive over `NoteSections.Section` and with no `default`, so adding a seventh typed
+    /// section is a compile error here rather than a section that silently never appears. The
+    /// headings are literals rather than `SectionCatalogue.heading(for:)` lookups because each of
+    /// these is a bespoke view that owns its own wording; the catalogue carries the same words so
+    /// a second renderer agrees with this one, and `SectionCatalogue` says so above its table.
+    @ViewBuilder
+    private func noteSection(_ section: NoteSections.Section) -> some View {
+        switch section {
+        case .summary(let text):
+            NoteSection("Summary") { Text(text).murmurText(.body).foregroundStyle(palette.inkDark) }
+
+        case .keyPoints(let points):
+            NoteSection("Key points") {
+                ForEach(points.indices, id: \.self) { index in
+                    Label(points[index], systemImage: "circle.fill")
+                        .labelStyle(BulletLabelStyle(dot: palette.inkDarkMuted))
+                        .murmurText(.body)
+                        .foregroundStyle(palette.inkDark)
+                }
+            }
+
+        case .outline(let outline):
+            NoteSection("Outline") {
+                ForEach(outline.indices, id: \.self) { index in
+                    outlineRow(outline[index])
+                }
+            }
+
+        case .actionItems(let actions):
+            NoteSection("Action items") {
+                ForEach(actions.indices, id: \.self) { index in
+                    let item = actions[index]
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.text).murmurText(.body).foregroundStyle(palette.inkDark)
+                        if let owner = item.owner {
+                            Text(owner).murmurText(.captionMuted)
+                                .foregroundStyle(palette.inkDarkMuted)
+                        }
+                    }
+                }
+            }
+
+        case .definitions(let definitions):
+            NoteSection("Definitions") {
+                ForEach(definitions.indices, id: \.self) { index in
+                    let definition = definitions[index]
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(definition.term).murmurText(.rowSelected)
+                            .foregroundStyle(palette.inkDark)
+                        Text(definition.definition).murmurText(.body)
+                            .foregroundStyle(palette.inkDark)
+                    }
+                }
+            }
+
+        case .examQuestions(let questions):
+            NoteSection("Practice questions") {
+                ForEach(questions.indices, id: \.self) { index in
+                    let question = questions[index]
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(question.question).murmurText(.rowSelected)
+                            .foregroundStyle(palette.inkDark)
+                        Text(question.answer).murmurText(.body)
+                            .foregroundStyle(palette.inkDarkMuted)
+                    }
+                }
+            }
+
+        case .subject(let subject):
+            SubjectSectionView(section: subject)
+        }
     }
 
     @ViewBuilder

@@ -705,13 +705,13 @@ private struct MarksPanel: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.inkMuted)
 
+                        // `bodyTabular`, not `.body` with `.monospacedDigit()`: that modifier does
+                        // nothing to a custom `UIFont`, so it left this column ragged while
+                        // claiming to align it. The style asks the face itself for tabular
+                        // figures, so the timestamps line up on the colon.
                         Text(MarkListText.timestamp(atMs: mark.atMs))
-                            .murmurText(.body)
+                            .murmurText(.bodyTabular)
                             .foregroundStyle(palette.ink)
-                            // Tabular figures so a column of timestamps lines up on the colon.
-                            // Proportional digits would make the list ragged, which reads as
-                            // sloppiness rather than as data.
-                            .monospacedDigit()
 
                         if let label = mark.label, !label.isEmpty {
                             Text(label)

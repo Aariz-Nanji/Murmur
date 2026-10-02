@@ -14,10 +14,24 @@ public enum SectionCatalogue {
     ///
     /// Keys and field names match the schemas in `backend/src/notes/prompts.ts` exactly;
     /// `SectionCatalogueTests` pins them against accidental edits here — it does not read
-    /// `prompts.ts`, so a server-side rename is not caught by any test. `definitions` and `examQuestions` are typed on
-    /// `NoteSections` and never swept, so their entries only fix where a renderer that wants to
-    /// interleave them would put them.
+    /// `prompts.ts`, so a server-side rename is not caught by any test.
+    ///
+    /// **Every key the server can emit is here, typed or not, and the order is the reading order.**
+    /// The six keys typed on `NoteSections` are never swept into a `SubjectSection`, so they carry
+    /// no field order and their headings are not read by the iPhone — each has a bespoke view that
+    /// writes its own. They are listed because `NoteSections.inReadingOrder` sorts the typed and
+    /// the generic sections together through this one table: leaving them out is what put a maths
+    /// note's practice questions *above* the worked examples they test. The headings here are kept
+    /// word-for-word in step with what those views draw, so the Mac's renderer in Phase 2 reads
+    /// the same order under the same names rather than inventing a second set.
+    ///
+    /// The first four describe the recording as a whole rather than its subject matter, which is
+    /// why they lead regardless of what else the lecture produced.
     private static let known: [(key: String, heading: String, fields: [String])] = [
+        ("summary",         "Summary",          []),
+        ("keyPoints",       "Key points",       []),
+        ("outline",         "Outline",          []),
+        ("actionItems",     "Action items",     []),
         ("results",         "Results",          ["name", "statement", "conditions"]),
         ("equations",       "Equations",        ["name", "equation", "symbols", "appliesWhen"]),
         ("definitions",     "Definitions",      ["term", "definition"]),
@@ -39,7 +53,10 @@ public enum SectionCatalogue {
         ("realExamples",    "Real examples",    ["example", "relevance"]),
         ("misconceptions",  "Misconceptions",   ["claim", "correction"]),
         ("watchOut",        "Watch out for",    []),
-        ("examQuestions",   "Exam questions",   ["question", "answer"]),
+        // Last, deliberately: questions are for after the material they test. "Practice" rather
+        // than the key's own "exam" because that is the word the screen uses, and the two have to
+        // match for the reason given above the table.
+        ("examQuestions",   "Practice questions", ["question", "answer"]),
     ]
 
     private static let index: [String: (heading: String, fields: [String], position: Int)] = {
@@ -80,10 +97,24 @@ public enum SectionCatalogue {
     /// Known sections in catalogue order, then anything unknown, alphabetically so the result is
     /// stable rather than dependent on dictionary iteration.
     public static func ordered(_ sections: [SubjectSection]) -> [SubjectSection] {
+        ordered(sections, by: \.key)
+    }
+
+    /// The same rule over anything that carries a section key, so the sweep that orders
+    /// `SubjectSection`s and the renderer that orders whole note sections cannot drift apart.
+    ///
+    /// An unknown key sorts last rather than guessing a place for it: the catalogue has no opinion
+    /// about where a section this build has never heard of belongs, and putting it at the end is
+    /// the only answer that does not claim one.
+    public static func ordered<Section>(
+        _ sections: [Section], by key: (Section) -> String
+    ) -> [Section] {
         sections.sorted { left, right in
-            let l = index[left.key]?.position ?? Int.max
-            let r = index[right.key]?.position ?? Int.max
-            return l == r ? left.key < right.key : l < r
+            let leftKey = key(left)
+            let rightKey = key(right)
+            let l = index[leftKey]?.position ?? Int.max
+            let r = index[rightKey]?.position ?? Int.max
+            return l == r ? leftKey < rightKey : l < r
         }
     }
 }

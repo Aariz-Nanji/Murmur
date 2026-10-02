@@ -93,11 +93,11 @@ public struct NoteSections: Codable, Equatable, Sendable {
 
     /// True when there is nothing worth rendering, so the UI can show an empty state rather than
     /// a stack of empty headings.
-    public var isEmpty: Bool {
-        summary == nil && (keyPoints ?? []).isEmpty && (outline ?? []).isEmpty
-            && (actionItems ?? []).isEmpty && (definitions ?? []).isEmpty
-            && (examQuestions ?? []).isEmpty && subjectSections.isEmpty
-    }
+    ///
+    /// Asks `inReadingOrder` rather than repeating its conditions: a seventh typed section would
+    /// otherwise have to be remembered in two places, and the half that was forgotten would be
+    /// the one that decides whether the reader sees the note at all.
+    public var isEmpty: Bool { inReadingOrder.isEmpty }
 
     private enum CodingKeys: String, CodingKey {
         case summary, keyPoints, outline, actionItems, definitions, examQuestions

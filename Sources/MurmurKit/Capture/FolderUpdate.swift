@@ -8,6 +8,12 @@ import Foundation
 /// side (`backend/src/api/folders.ts`, `FolderUpdate`) and answers it with `in` rather than `??`;
 /// this is the client half of the same contract.
 ///
+/// **And `subject` is the same distinction a second time, at a higher price.** Absent leaves the
+/// folder's subject alone; null returns it to the general note template, so the next lecture comes
+/// back shaped wrong rather than merely wearing the wrong colour — and a colour is visible on the
+/// screen the moment it changes, where a subject is not. Everything below about `tint` reads the
+/// same way for `subject`; `Subjecting` carries the detail.
+///
 /// ### Where the `null` actually comes from
 ///
 /// Worth being exact, because the usual telling of this is wrong and the wrong version sends people
@@ -28,9 +34,10 @@ import Foundation
 ///
 /// Either would make **every rename reset the colour**, silently, with nothing on screen to say
 /// that the folder the user made rose is sage again. And a rename is the common case: an edit sheet
-/// holds a name and a colour, both bound to controls, and the natural ending is to send what it is
-/// holding — which for a folder nobody has recoloured is a `nil` that means "automatic" to the
-/// sheet and "throw the colour away" on the wire.
+/// holds a name, a colour **and a subject**, all three bound to controls, and the natural ending is
+/// to send what it is holding — which for a folder nobody has recoloured or assigned is a `nil`
+/// that means "automatic" and "no subject chosen" to the sheet, and "throw the colour away" and
+/// "forget what is taught here" on the wire.
 ///
 /// So tinting is an enum with three cases rather than an optional with two, `encode(to:)` is
 /// written by hand, and `FolderEditingTests` asserts **on the bytes** that a rename carries no

@@ -128,7 +128,8 @@ public enum LibraryAction: CaseIterable, Equatable, Sendable {
     /// `LibraryRefresh.rows`.
     case createFolder
 
-    /// A folder was renamed, recoloured, or both.
+    /// A folder was renamed, recoloured, given a subject, or any combination — one edit sheet
+    /// sends all three, so there is one case for all three.
     ///
     /// This looks like it should not touch the rows at all, and it does. A card's footer names the
     /// folder it is filed in, and — since folders can carry a colour the user chose — a card's

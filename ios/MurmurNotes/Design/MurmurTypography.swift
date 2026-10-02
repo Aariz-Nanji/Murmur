@@ -223,6 +223,16 @@ extension MurmurTextStyle {
         metrics: .body, maxSize: 34
     )
 
+    /// `body` with tabular figures, for a timestamp set at body size — the bookmark list on the
+    /// recording screen. A separate style for the same reason as `captionMutedTabular`:
+    /// `.monospacedDigit()` is defined against the system font and does nothing to the custom
+    /// `UIFont` `murmurText` installs, so asking for it there leaves the column ragged and says
+    /// nothing about it.
+    static let bodyTabular = MurmurTextStyle(
+        face: .textRegular, size: 15, lineHeight: 22, tracking: 0,
+        metrics: .body, monospacedDigits: true, maxSize: 34
+    )
+
     /// A folder chip's label. Semibold when the chip is filled; see `chipInactive`.
     static let chip = MurmurTextStyle(
         face: .textSemiBold, size: 15, lineHeight: 18, tracking: 0,
