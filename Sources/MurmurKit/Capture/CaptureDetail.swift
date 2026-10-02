@@ -66,6 +66,9 @@ public struct NoteSections: Codable, Equatable, Sendable {
     public let definitions: [Definition]?
     public let examQuestions: [ExamQuestion]?
 
+    /// Sections with no typed shape here, in the order `SectionCatalogue` says to draw them.
+    public let subjectSections: [SubjectSection]
+
     public struct OutlineItem: Codable, Equatable, Sendable {
         public let heading: String
         public let points: [String]
@@ -93,7 +96,202 @@ public struct NoteSections: Codable, Equatable, Sendable {
     public var isEmpty: Bool {
         summary == nil && (keyPoints ?? []).isEmpty && (outline ?? []).isEmpty
             && (actionItems ?? []).isEmpty && (definitions ?? []).isEmpty
-            && (examQuestions ?? []).isEmpty
+            && (examQuestions ?? []).isEmpty && subjectSections.isEmpty
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case summary, keyPoints, outline, actionItems, definitions, examQuestions
+    }
+
+    /// The keys decoded above. Anything else is swept into `subjectSections`, so these must never
+    /// appear in both — a science note would otherwise draw its definitions twice.
+    private static let typedKeys: Set<String> = [
+        "summary", "keyPoints", "outline", "actionItems", "definitions", "examQuestions",
+    ]
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try container.decodeIfPresent(String.self, forKey: .summary)
+        keyPoints = try container.decodeIfPresent([String].self, forKey: .keyPoints)
+        outline = try container.decodeIfPresent([OutlineItem].self, forKey: .outline)
+        actionItems = try container.decodeIfPresent([ActionItem].self, forKey: .actionItems)
+        definitions = try container.decodeIfPresent([Definition].self, forKey: .definitions)
+        examQuestions = try container.decodeIfPresent([ExamQuestion].self, forKey: .examQuestions)
+
+        // The same object read again as plain JSON, so keys this build has never heard of
+        // survive. `CodingKeys` can only name keys known at compile time, which is exactly what
+        // these are not. `try?` because the typed pass above has already accepted this object;
+        // failing to re-read it as a dictionary should cost the extra sections, not the note.
+        let raw = (try? [String: AnyJSON](from: decoder)) ?? [:]
+        subjectSections = SectionCatalogue.ordered(Self.sweep(raw, skipping: Self.typedKeys))
+    }
+
+    /// Written out by hand because the synthesised version would emit `subjectSections` as one
+    /// key, which decodes back as an unknown section named "subjectSections" instead of the
+    /// sections themselves. Each section is written under its own key, as the server wrote it.
+    /// Lossy in one respect: a field that was an array of lines comes back as one string with
+    /// newlines, which is what the client holds it as anyway.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(summary, forKey: .summary)
+        try container.encodeIfPresent(keyPoints, forKey: .keyPoints)
+        try container.encodeIfPresent(outline, forKey: .outline)
+        try container.encodeIfPresent(actionItems, forKey: .actionItems)
+        try container.encodeIfPresent(definitions, forKey: .definitions)
+        try container.encodeIfPresent(examQuestions, forKey: .examQuestions)
+
+        var dynamic = encoder.container(keyedBy: SectionKey.self)
+        for section in subjectSections {
+            let rows: [SectionRow] = section.items.map { fields in
+                if fields.count == 1, fields[0].label.isEmpty { return .text(fields[0].value) }
+                return .record(fields)
+            }
+            try dynamic.encode(rows, forKey: SectionKey(section.key))
+        }
+    }
+
+    private struct SectionKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(_ key: String) { stringValue = key }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+    }
+
+    private enum SectionRow: Encodable {
+        case text(String)
+        case record([SubjectField])
+
+        func encode(to encoder: any Encoder) throws {
+            switch self {
+            case .text(let value):
+                var single = encoder.singleValueContainer()
+                try single.encode(value)
+            case .record(let fields):
+                var keyed = encoder.container(keyedBy: SectionKey.self)
+                for field in fields { try keyed.encode(field.value, forKey: SectionKey(field.label)) }
+            }
+        }
+    }
+
+    /// Every failure here is a skip rather than a throw: a section the server shaped wrong must
+    /// cost that section, never the rest of the lecture.
+    private static func sweep(
+        _ raw: [String: AnyJSON], skipping typed: Set<String>
+    ) -> [SubjectSection] {
+        raw.compactMap { key, value in
+            guard !typed.contains(key), case .array(let rows) = value else { return nil }
+            let order = SectionCatalogue.fieldOrder(for: key)
+            let items: [[SubjectField]] = rows.compactMap { row in
+                switch row {
+                case .object(let record):
+                    let fields = record.compactMap { label, value -> SubjectField? in
+                        guard let text = value.text else { return nil }
+                        return SubjectField(label: label, value: text)
+                    }
+                    guard !fields.isEmpty else { return nil }
+                    // Catalogue order first, then anything it does not name, alphabetically — so
+                    // a record reads name-then-detail rather than in dictionary order, which is
+                    // random.
+                    return fields.sorted { left, right in
+                        let l = order.firstIndex(of: left.label) ?? Int.max
+                        let r = order.firstIndex(of: right.label) ?? Int.max
+                        return l == r ? left.label < right.label : l < r
+                    }
+                case .string, .number, .bool:
+                    // `themes` and `watchOut` are lists of bare strings, not records. An empty
+                    // label marks text with nothing to say what it is beyond the heading.
+                    guard let text = row.text else { return nil }
+                    return [SubjectField(label: "", value: text)]
+                case .array, .null:
+                    return nil
+                }
+            }
+            return items.isEmpty ? nil : SubjectSection(key: key, items: items)
+        }
+    }
+}
+
+/// One label and one value inside a subject section's record. An empty `label` means the value
+/// was a bare string in a list rather than a field of a record.
+public struct SubjectField: Codable, Equatable, Sendable {
+    public let label: String
+    public let value: String
+
+    public init(label: String, value: String) {
+        self.label = label
+        self.value = value
+    }
+}
+
+/// A note section the client has no typed shape for.
+///
+/// **Why this is generic rather than twenty named fields.** The six subject templates emit twenty
+/// different keys between them, each a list of records of labelled text (or, for `themes` and
+/// `watchOut`, a list of bare strings). Twenty bespoke types would be twenty chances to miss one,
+/// and a seventh subject added on the server — which it can be, in one file — would arrive at a
+/// client that drops it on the floor. Carrying the shape instead of the name means an unknown
+/// section is rendered with a derived heading rather than silently discarded.
+public struct SubjectSection: Codable, Equatable, Sendable {
+    /// The JSON key exactly as the server wrote it, e.g. `workedExamples`.
+    public let key: String
+    /// One entry per record, each a list of label/value pairs in catalogue order.
+    public let items: [[SubjectField]]
+
+    public init(key: String, items: [[SubjectField]]) {
+        self.key = key
+        self.items = items
+    }
+}
+
+/// A JSON value of a shape this build does not know ahead of time.
+///
+/// Deliberately minimal: the only question asked of it is "can this be rendered as text", so
+/// nested objects and nulls resolve to nil rather than being modelled.
+enum AnyJSON: Decodable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case array([AnyJSON])
+    case object([String: AnyJSON])
+    case null
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if let value = try? container.decode([AnyJSON].self) { self = .array(value) }
+        else if let value = try? container.decode([String: AnyJSON].self) { self = .object(value) }
+        else { self = .null }
+    }
+
+    /// Numbers and booleans are rendered, not dropped — `complexity` legitimately carries both.
+    /// A whole number prints without a trailing `.0`, because "3" is what the lecture said.
+    /// A list of text becomes one line per item: the server's `steps`, `positions`, `evidence` and
+    /// `curves` are string arrays inside records, and dropping them would keep a worked example's
+    /// question and answer while losing its working. Empty text is nil, since a label over
+    /// nothing is a heading with nothing under it.
+    var text: String? {
+        let rendered: String?
+        switch self {
+        case .string(let value): rendered = value
+        case .bool(let value): rendered = value ? "true" : "false"
+        case .number(let value):
+            rendered = value == value.rounded() && abs(value) < 1e15
+                ? String(Int(value)) : String(value)
+        case .array(let items):
+            let lines = items.compactMap { item -> String? in
+                if case .array = item { return nil }
+                return item.text
+            }
+            rendered = lines.isEmpty ? nil : lines.joined(separator: "\n")
+        case .object, .null: rendered = nil
+        }
+        guard let rendered, !rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return rendered
     }
 }
 
