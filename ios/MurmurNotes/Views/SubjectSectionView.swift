@@ -1,21 +1,6 @@
 import MurmurKit
 import SwiftUI
 
-/// A note section's title, drawn the one way every section on the note screen draws it, so the
-/// typed sections in `CaptureDetailView` and the subject ones here cannot drift apart.
-struct NoteSectionHeader: View {
-    let title: String
-
-    @Environment(\.murmurTheme) private var theme
-
-    var body: some View {
-        Text(title)
-            .murmurText(.caption)
-            .foregroundStyle(theme.palette.inkDarkMuted)
-            .textCase(.uppercase)
-    }
-}
-
 /// Draws any note section the app has no typed shape for: all twenty the six subject templates
 /// emit, and anything a future subject adds.
 ///
@@ -29,7 +14,7 @@ struct SubjectSectionView: View {
     @Environment(\.murmurTheme) private var theme
 
     var body: some View {
-        SwiftUI.Section {
+        NoteSection(SectionCatalogue.heading(for: section.key)) {
             // Position as identity, for the reason given above `notesView` in `CaptureDetailView`:
             // a model repeating an entry verbatim is ordinary output.
             ForEach(section.items.indices, id: \.self) { index in
@@ -51,10 +36,7 @@ struct SubjectSectionView: View {
                     .padding(.vertical, 2)
                 }
             }
-        } header: {
-            NoteSectionHeader(title: SectionCatalogue.heading(for: section.key))
         }
-        .listRowBackground(theme.palette.paperRaised)
     }
 
     /// The first field of a record is its name (the equation's name, the quotation itself), so it

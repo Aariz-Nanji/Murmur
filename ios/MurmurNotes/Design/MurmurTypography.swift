@@ -247,6 +247,14 @@ extension MurmurTextStyle {
         metrics: .caption1, maxSize: 30
     )
 
+    /// `captionMuted` with tabular figures, for a column of timestamps. A separate style rather
+    /// than `.monospacedDigit()` on the text: that modifier is defined against the system font and
+    /// does nothing to the custom `UIFont` `murmurText` installs, so it would silently not align.
+    static let captionMutedTabular = MurmurTextStyle(
+        face: .textMedium, size: 13, lineHeight: 16, tracking: 0,
+        metrics: .caption1, monospacedDigits: true, maxSize: 30
+    )
+
     /// The same two lines on a grid card, where there is less room.
     static let micro = MurmurTextStyle(
         face: .textSemiBold, size: 12, lineHeight: 16, tracking: 0.02,

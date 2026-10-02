@@ -36,6 +36,7 @@
 		A100101E /* MoveToFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100101D /* MoveToFolderSheet.swift */; };
 		A1001031 /* SheetChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001030 /* SheetChrome.swift */; };
 		A1001033 /* FoldersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001032 /* FoldersView.swift */; };
+		A10FF603 /* NoteChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10FF602 /* NoteChrome.swift */; };
 		A10FF601 /* SubjectSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10FF600 /* SubjectSectionView.swift */; };
 		A1001035 /* FolderEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001034 /* FolderEditSheet.swift */; };
 		A1001061 /* SpeechEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001060 /* SpeechEngine.swift */; };
@@ -72,6 +73,7 @@
 		A100101D /* MoveToFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveToFolderSheet.swift; sourceTree = "<group>"; };
 		A1001030 /* SheetChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetChrome.swift; sourceTree = "<group>"; };
 		A1001032 /* FoldersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoldersView.swift; sourceTree = "<group>"; };
+		A10FF602 /* NoteChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChrome.swift; sourceTree = "<group>"; };
 		A10FF600 /* SubjectSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubjectSectionView.swift; sourceTree = "<group>"; };
 		A1001034 /* FolderEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderEditSheet.swift; sourceTree = "<group>"; };
 		A1001060 /* SpeechEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechEngine.swift; sourceTree = "<group>"; };
@@ -174,6 +176,7 @@
 				A1001005 /* MurmurTypography.swift */,
 				A1001007 /* FrostedBackdrop.swift */,
 				A1001030 /* SheetChrome.swift */,
+				A10FF602 /* NoteChrome.swift */,
 			);
 			path = Design;
 			sourceTree = "<group>";
@@ -301,6 +304,7 @@
 				A1001018 /* LibraryCards.swift in Sources */,
 				A100101E /* MoveToFolderSheet.swift in Sources */,
 				A1001031 /* SheetChrome.swift in Sources */,
+				A10FF603 /* NoteChrome.swift in Sources */,
 				A1001033 /* FoldersView.swift in Sources */,
 				A10FF601 /* SubjectSectionView.swift in Sources */,
 				A1001035 /* FolderEditSheet.swift in Sources */,

@@ -65,7 +65,6 @@ struct CaptureDetailView: View {
         .toolbarColorScheme(.light, for: .navigationBar)
         .toolbarBackground(palette.paper, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .tint(palette.accent)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 // Notes arrive minutes after they are asked for, so there has to be a way to look
@@ -129,6 +128,9 @@ struct CaptureDetailView: View {
         } message: {
             Text(error ?? "")
         }
+        // Last, after every alert and dialog: `tint` only reaches what is declared above it, and
+        // an alert's buttons otherwise draw in system blue, which reads as a different app.
+        .tint(palette.accent)
     }
 
     private func content(for detail: CaptureDetail) -> some View {
@@ -149,19 +151,6 @@ struct CaptureDetailView: View {
 
     // MARK: - Notes
 
-    /// A titled group of rows in the note screen's own colours. One helper so the typed sections,
-    /// the version block and `SubjectSectionView` all get the same header and row surface.
-    private func noteSection<Content: View>(
-        _ title: String, @ViewBuilder content: () -> Content
-    ) -> some View {
-        SwiftUI.Section {
-            content()
-        } header: {
-            NoteSectionHeader(title: title)
-        }
-        .listRowBackground(palette.paperRaised)
-    }
-
     // A note on the `ForEach` identities below: every one of them keys on position rather than on
     // content. Keying on the text itself looks tidier and is wrong — a model repeating a key point
     // verbatim, or emitting two sections both headed "Introduction", is entirely ordinary output,
@@ -174,10 +163,10 @@ struct CaptureDetailView: View {
         if let note = detail.latestNotes, !note.sections.isEmpty {
             List {
                 if let summaryText = note.sections.summary {
-                    noteSection("Summary") { Text(summaryText).murmurText(.body).foregroundStyle(palette.inkDark) }
+                    NoteSection("Summary") { Text(summaryText).murmurText(.body).foregroundStyle(palette.inkDark) }
                 }
                 if let points = note.sections.keyPoints, !points.isEmpty {
-                    noteSection("Key points") {
+                    NoteSection("Key points") {
                         ForEach(points.indices, id: \.self) { index in
                             Label(points[index], systemImage: "circle.fill")
                                 .labelStyle(BulletLabelStyle(dot: palette.inkDarkMuted))
@@ -187,14 +176,14 @@ struct CaptureDetailView: View {
                     }
                 }
                 if let outline = note.sections.outline, !outline.isEmpty {
-                    noteSection("Outline") {
+                    NoteSection("Outline") {
                         ForEach(outline.indices, id: \.self) { index in
                             outlineRow(outline[index])
                         }
                     }
                 }
                 if let actions = note.sections.actionItems, !actions.isEmpty {
-                    noteSection("Action items") {
+                    NoteSection("Action items") {
                         ForEach(actions.indices, id: \.self) { index in
                             let item = actions[index]
                             VStack(alignment: .leading, spacing: 2) {
@@ -208,7 +197,7 @@ struct CaptureDetailView: View {
                     }
                 }
                 if let definitions = note.sections.definitions, !definitions.isEmpty {
-                    noteSection("Definitions") {
+                    NoteSection("Definitions") {
                         ForEach(definitions.indices, id: \.self) { index in
                             let d = definitions[index]
                             VStack(alignment: .leading, spacing: 2) {
@@ -219,7 +208,7 @@ struct CaptureDetailView: View {
                     }
                 }
                 if let questions = note.sections.examQuestions, !questions.isEmpty {
-                    noteSection("Practice questions") {
+                    NoteSection("Practice questions") {
                         ForEach(questions.indices, id: \.self) { index in
                             let q = questions[index]
                             VStack(alignment: .leading, spacing: 4) {
@@ -230,8 +219,8 @@ struct CaptureDetailView: View {
                     }
                 }
 
-                ForEach(note.sections.subjectSections, id: \.key) { section in
-                    SubjectSectionView(section: section)
+                ForEach(note.sections.subjectSections, id: \.key) { subject in
+                    SubjectSectionView(section: subject)
                 }
 
                 versionSection(note: note, detail: detail)
@@ -319,7 +308,7 @@ struct CaptureDetailView: View {
                 // payload: a heading timed at 00:00 is a visible sign the outline is not grounded.
                 if let startMs = item.startMs {
                     Text(timeText(startMs))
-                        .murmurText(.captionMuted).monospacedDigit()
+                        .murmurText(.captionMutedTabular)
                         .foregroundStyle(palette.inkDarkMuted)
                 }
             }
@@ -337,17 +326,18 @@ struct CaptureDetailView: View {
     /// produced what they are looking at.
     @ViewBuilder
     private func versionSection(note: NoteVersion, detail: CaptureDetail) -> some View {
-        SwiftUI.Section {
+        NoteSection("This version") {
             LabeledContent {
-                Text(note.model).foregroundStyle(palette.inkDarkMuted)
+                Text(note.model).murmurText(.body).foregroundStyle(palette.inkDarkMuted)
             } label: {
-                Text("Generated by").foregroundStyle(palette.inkDark)
+                Text("Generated by").murmurText(.body).foregroundStyle(palette.inkDark)
             }
             LabeledContent {
                 Text(note.generatedAt.formatted(date: .abbreviated, time: .shortened))
+                    .murmurText(.body)
                     .foregroundStyle(palette.inkDarkMuted)
             } label: {
-                Text("Generated").foregroundStyle(palette.inkDark)
+                Text("Generated").murmurText(.body).foregroundStyle(palette.inkDark)
             }
 
             if detail.notes.count > 1 {
@@ -379,6 +369,7 @@ struct CaptureDetailView: View {
             Button(isRegenerating ? "Requesting…" : "Regenerate on a better model") {
                 Task { await regenerate() }
             }
+            .murmurText(.row)
             // Disabled while a generation is in flight, because there is nothing for it to do:
             // the server leaves an unfinished job alone rather than restarting it, so the
             // button's only possible effect would be to say "already running".
@@ -390,10 +381,7 @@ struct CaptureDetailView: View {
             // by a worse one. That is the whole reason notes are versioned.
             Text(regenerationNotice ?? regenerateCaption(for: detail))
                 .murmurText(.captionMuted).foregroundStyle(palette.inkDarkMuted)
-        } header: {
-            NoteSectionHeader(title: "This version")
         }
-        .listRowBackground(palette.paperRaised)
     }
 
     private func regenerateCaption(for detail: CaptureDetail) -> String {
@@ -429,12 +417,12 @@ struct CaptureDetailView: View {
         if let transcript = detail.transcript {
             List {
                 if !detail.bookmarks.isEmpty {
-                    noteSection("Bookmarks") {
+                    NoteSection("Bookmarks") {
                         ForEach(detail.bookmarks.indices, id: \.self) { index in
                             let mark = detail.bookmarks[index]
                             HStack {
                                 Text(timeText(mark.atMs))
-                                    .murmurText(.captionMuted).monospacedDigit()
+                                    .murmurText(.captionMutedTabular)
                                     .foregroundStyle(palette.inkDarkMuted)
                                     .frame(width: 52, alignment: .leading)
                                 Text(mark.label ?? "Bookmark")
@@ -443,14 +431,14 @@ struct CaptureDetailView: View {
                         }
                     }
                 }
-                noteSection("Transcript") {
+                NoteSection("Transcript") {
                     // Segment by segment rather than one wall of text, so a 90-minute lecture
                     // stays navigable and the timeline is visible.
                     ForEach(transcript.segments.indices, id: \.self) { index in
                         let segment = transcript.segments[index]
                         VStack(alignment: .leading, spacing: 4) {
                             Text(timeText(segment.startMs))
-                                .murmurText(.captionMuted).monospacedDigit()
+                                .murmurText(.captionMutedTabular)
                                 .foregroundStyle(palette.inkDarkMuted)
                             Text(segment.text).murmurText(.body).foregroundStyle(palette.inkDark)
                         }
