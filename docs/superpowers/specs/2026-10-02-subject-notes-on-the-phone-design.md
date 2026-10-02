@@ -104,8 +104,13 @@ absent; a section the client quietly drops is the same mistake in miniature.
 
 ### 5. One generic `SubjectSectionView`
 
-Draws all 22: a heading, then each record as labelled lines. In MurmurKit, so Phase 2 of the Mac app
-inherits it without a second implementation.
+Draws all 20: a heading, then each record as labelled lines.
+
+**It lives in the iOS app, not MurmurKit.** MurmurKit may not import SwiftUI — that restriction is
+the point of the target, since it is what the iPhone app compiles against — and the macOS design
+already decided views are written natively per platform rather than shared. What crosses the seam is
+piece 4: the catalogue is pure data, so the Mac's own view in Phase 2 reads the same headings and
+field order without a second source of truth. One renderer per platform, one catalogue for both.
 
 Bespoke views for the handful that would genuinely benefit — equations, code snippets — are a later
 decision, taken against real notes rather than guessed at now.
