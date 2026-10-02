@@ -24,6 +24,10 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
     /// fallback, and the one that forgets paints a coloured folder as unfiled.
     public let tint: FolderTint?
 
+    /// What is taught here, or nil for "no subject" — which is what every folder said until a user
+    /// picked one. Decoding tolerates the key being absent for exactly that reason.
+    public let subject: FolderSubject?
+
     public let captureCount: Int
     public let createdAt: Date
     public let updatedAt: Date
@@ -44,6 +48,7 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
         id: String,
         name: String,
         tint: FolderTint? = nil,
+        subject: FolderSubject? = nil,
         captureCount: Int,
         createdAt: Date,
         updatedAt: Date
@@ -51,6 +56,7 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
         self.id = id
         self.name = name
         self.tint = tint
+        self.subject = subject
         self.captureCount = captureCount
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -59,7 +65,7 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
     // MARK: - Coding
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, tint, captureCount, createdAt, updatedAt
+        case id, name, tint, subject, captureCount, createdAt, updatedAt
     }
 
     /// Hand-written for one field, and only because the synthesised version would throw.
@@ -89,6 +95,8 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
         // they mean the same thing. It is only on `PATCH` that they differ; see `FolderUpdate`.
         let raw = try? container.decodeIfPresent(String.self, forKey: .tint)
         tint = raw.flatMap(FolderTint.assignableNamed)
+
+        subject = try container.decodeIfPresent(FolderSubject.self, forKey: .subject)
     }
 
     /// Present, because `Folder` is `Codable` and half a conformance is a trap of its own.
@@ -101,6 +109,7 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
         try container.encodeIfPresent(tint?.rawValue, forKey: .tint)
+        try container.encodeIfPresent(subject?.rawValue, forKey: .subject)
         try container.encode(captureCount, forKey: .captureCount)
         try container.encode(createdAt, forKey: .createdAt)
         try container.encode(updatedAt, forKey: .updatedAt)
