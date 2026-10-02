@@ -15,8 +15,9 @@ public enum FolderSubject: String, CaseIterable, Codable, Sendable, Hashable {
     case english
     case economics
 
-    /// The one case whose Swift spelling and wire spelling differ. The raw value matches the
-    /// Postgres enum, which Swift cannot spell as an identifier.
+    /// The one case whose Swift spelling and wire spelling differ. This codebase uses camelCase
+    /// for identifiers throughout, so `computerScience` is the stylistic choice here, with the
+    /// raw value matched to the Postgres enum's `computer_science`.
     case computerScience = "computer_science"
 
     /// Drawn in the picker, so it is words rather than an identifier.

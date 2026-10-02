@@ -48,4 +48,76 @@ final class FolderSubjectTests: XCTestCase {
         decoder.dateDecodingStrategy = .iso8601
         XCTAssertEqual(try decoder.decode(Folder.self, from: json).subject, .science)
     }
+
+    /// Encoding a folder whose subject is nil writes no `subject` key. This is the
+    /// absent-vs-null guarantee: a nil subject encodes to absence, not `null`.
+    func testEncodingNilSubjectWritesNoKey() throws {
+        let folder = Folder(
+            id: "f1",
+            name: "Science",
+            subject: nil,
+            captureCount: 0,
+            createdAt: Date(timeIntervalSince1970: 1727856000),
+            updatedAt: Date(timeIntervalSince1970: 1727856000)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(folder)
+        let json = String(data: encoded, encoding: .utf8)!
+        XCTAssertFalse(json.contains("\"subject\""), "Encoded JSON should not contain subject key when nil")
+    }
+
+    /// A `"subject": null` in the JSON decodes to nil.
+    func testNullSubjectDecodesAsNil() throws {
+        let json = Data("""
+        {"id":"f1","name":"Science","subject":null,"captureCount":0,
+         "createdAt":"2026-10-02T09:00:00Z","updatedAt":"2026-10-02T09:00:00Z"}
+        """.utf8)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let folder = try decoder.decode(Folder.self, from: json)
+        XCTAssertNil(folder.subject)
+    }
+
+    /// An unknown subject value should decode gracefully: the folder decodes with
+    /// subject as nil, and the rest of the folder is intact. This graceful degradation
+    /// prevents the entire folder list from vanishing if the backend gains a new subject
+    /// this app doesn't know about yet.
+    func testUnknownSubjectDecodesGracefullyWithFolderIntact() throws {
+        let json = Data("""
+        {"id":"f1","name":"Science","subject":"astrophysics","captureCount":5,
+         "createdAt":"2026-10-02T09:00:00Z","updatedAt":"2026-10-02T09:00:00Z"}
+        """.utf8)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let folder = try decoder.decode(Folder.self, from: json)
+        XCTAssertNil(folder.subject)
+        XCTAssertEqual(folder.id, "f1")
+        XCTAssertEqual(folder.name, "Science")
+        XCTAssertEqual(folder.captureCount, 5)
+    }
+
+    /// A folder with a subject round-trips through encode then decode.
+    func testFolderWithSubjectRoundTrips() throws {
+        let original = Folder(
+            id: "f2",
+            name: "Economics",
+            subject: .economics,
+            captureCount: 10,
+            createdAt: Date(timeIntervalSince1970: 1727856000),
+            updatedAt: Date(timeIntervalSince1970: 1727856000)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(original)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(Folder.self, from: encoded)
+
+        XCTAssertEqual(decoded.id, original.id)
+        XCTAssertEqual(decoded.name, original.name)
+        XCTAssertEqual(decoded.subject, original.subject)
+        XCTAssertEqual(decoded.captureCount, original.captureCount)
+    }
 }

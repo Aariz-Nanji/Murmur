@@ -68,7 +68,7 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
         case id, name, tint, subject, captureCount, createdAt, updatedAt
     }
 
-    /// Hand-written for one field, and only because the synthesised version would throw.
+    /// Hand-written for two fields, and only because the synthesised version would throw.
     ///
     /// Synthesis decodes `tint` as `FolderTint?` through `RawRepresentable`, which means a value
     /// this build has never heard of — a seventh tint added to the backend's enum after this app
@@ -81,6 +81,9 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
     /// this is a value that cannot arrive — but if it ever did, honouring it would draw a folder
     /// in `folderNone`, which is the "unfiled" neutral at 1.57:1 against the ground: an invisible
     /// swatch and a card that lies about being filed. Derived is the safe answer to both.
+    ///
+    /// `subject` has the same tolerance. An unknown subject added to the backend after this app
+    /// shipped should answer nil rather than throwing, so the folder list does not vanish.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
@@ -96,14 +99,18 @@ public struct Folder: Codable, Equatable, Sendable, Identifiable {
         let raw = try? container.decodeIfPresent(String.self, forKey: .tint)
         tint = raw.flatMap(FolderTint.assignableNamed)
 
-        subject = try container.decodeIfPresent(FolderSubject.self, forKey: .subject)
+        let rawSubject = try? container.decodeIfPresent(String.self, forKey: .subject)
+        subject = rawSubject.flatMap { (optionalString: String?) -> FolderSubject? in
+            optionalString.flatMap(FolderSubject.init(rawValue:))
+        }
     }
 
     /// Present, because `Folder` is `Codable` and half a conformance is a trap of its own.
     ///
     /// Nothing sends a `Folder` to the server — the wire format for an edit is `FolderUpdate`,
     /// whose encoder is the one that has to be careful about absent versus null. This one writes
-    /// `tint` only when there is one, which makes it round-trip with the decoder above.
+    /// `tint` and `subject` only when they are present, which makes them round-trip with the
+    /// decoder above.
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
