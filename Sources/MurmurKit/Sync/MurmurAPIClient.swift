@@ -414,9 +414,9 @@ public struct MurmurAPIClient: CaptureSyncing {
     /// `tint: nil` omits the key, which is what every build before colours sent and what the server
     /// reads as "the user did not choose" — so the folder comes back with a null tint and the phone
     /// derives it. On a create, absent and null mean the same thing; see `FolderCreation`.
-    public func createFolder(name: String, tint: FolderTint? = nil) async throws -> Folder {
+    public func createFolder(name: String, tint: FolderTint? = nil, subject: FolderSubject? = nil) async throws -> Folder {
         try await sendFolderBody(
-            try FolderCreation(name: name, tint: tint),
+            try FolderCreation(name: name, tint: tint, subject: subject),
             method: "POST", path: "api/folders", failure: "unreadable new folder"
         )
     }

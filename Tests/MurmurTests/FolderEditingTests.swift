@@ -722,6 +722,36 @@ final class FolderEditingTests: XCTestCase {
         XCTAssertTrue(object["subject"] is NSNull, "clearing must write subject: null")
     }
 
+    func testACreationWithASubjectEncodesIt() throws {
+        let body = try JSONEncoder().encode(FolderCreation(name: "Chemistry", subject: .science))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(object["subject"] as? String, "science")
+    }
+
+    /// Asserted on the bytes: the shape actually sent is no `subject` key, as with `tint`.
+    func testACreationWithoutASubjectWritesNoKey() throws {
+        let body = try JSONEncoder().encode(FolderCreation(name: "Chemistry"))
+        XCTAssertFalse(body.isEmpty)
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("subject"))
+    }
+
+    /// Through the client, which is the only seam: `FoldersView` is in the app target. Proves the
+    /// subject reaches the wire from `createFolder` and the returned folder carries it.
+    func testCreatingAFolderWithASubjectSendsItAndReturnsIt() async throws {
+        let reply = Data(#"""
+        {"id":"7f3f0b1a-2c4d-4e6f-8a9b-0c1d2e3f4a5b","name":"Chemistry","tint":null,"subject":"science",
+         "captureCount":0,"createdAt":"2026-09-05T09:00:00.000Z","updatedAt":"2026-09-05T09:00:00.000Z"}
+        """#.utf8)
+        FolderBodyProtocol.handler = { _ in (200, reply) }
+
+        let folder = try await client().createFolder(name: "Chemistry", subject: .science)
+
+        XCTAssertEqual(folder.subject, .science)
+        let body = try XCTUnwrap(FolderBodyProtocol.lastBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(object["subject"] as? String, "science")
+    }
+
     private var listBody: Data {
         #"""
         {"items":[

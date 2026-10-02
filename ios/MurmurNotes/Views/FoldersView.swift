@@ -346,7 +346,7 @@ struct FoldersView: View {
 
         do {
             guard let folder = intent.folder else {
-                let made = try await client.createFolder(name: intent.name, tint: intent.tint.tint)
+                let made = try await client.createFolder(name: intent.name, tint: intent.tint.tint, subject: intent.subject)
                 notice = "Made “\(made.name)”. Move recordings into it from the library."
                 await settle(.createFolder)
                 return

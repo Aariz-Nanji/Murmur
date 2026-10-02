@@ -41,7 +41,7 @@ struct FolderEditIntent: Equatable, Sendable {
     let folder: Folder?
     let name: String
     let tint: TintChoice
-    /// The subject picked; nil is "No subject". Ignored for a new folder — see `save()`.
+    /// The subject picked; nil is "No subject". Sent on a create as well as an edit.
     let subject: FolderSubject?
 }
 

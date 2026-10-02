@@ -222,18 +222,23 @@ public struct FolderCreation: Equatable, Sendable, Encodable {
     public let name: String
     /// The colour the user picked at creation time, or nil to let the phone derive one.
     public let tint: FolderTint?
+    /// What is taught here, or nil for none. A plain optional for the same reason `tint` is: on a
+    /// create there is no stored subject for absence to preserve, so absent and null are one
+    /// request. Deliberately not a `Subjecting`.
+    public let subject: FolderSubject?
 
     /// Throws on a blank name or on `FolderTint.none`, the same two refusals as `FolderUpdate`.
-    public init(name: String, tint: FolderTint? = nil) throws {
+    public init(name: String, tint: FolderTint? = nil, subject: FolderSubject? = nil) throws {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw CaptureEditError.blankFolderName }
         guard tint != FolderTint.none else { throw CaptureEditError.unassignableTint }
         self.name = trimmed
         self.tint = tint
+        self.subject = subject
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, tint
+        case name, tint, subject
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -244,6 +249,10 @@ public struct FolderCreation: Equatable, Sendable, Encodable {
         // this field sees exactly the body it has always seen.
         if let tint {
             try container.encode(tint.rawValue, forKey: .tint)
+        }
+        // Omitted when nil, like `tint`: the body is exactly what an older build sent.
+        if let subject {
+            try container.encode(subject.rawValue, forKey: .subject)
         }
     }
 }
