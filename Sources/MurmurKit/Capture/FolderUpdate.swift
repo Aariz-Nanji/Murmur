@@ -71,6 +71,19 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
         case cleared
         /// `subject: "science"` — this is what is taught here.
         case subject(FolderSubject)
+
+        /// What a picker's answer means as a request, given the subject the folder **already
+        /// stores**. Equal means say nothing; nil means clear; anything else is a new subject.
+        ///
+        /// Compared against the stored value so that opening the edit sheet and pressing Save
+        /// without touching the picker writes no `subject` key. There is no derived subject to
+        /// confuse this the way `displayTint` can confuse a colour. Lives here and not in the iOS
+        /// target so `swift test` can reach it; `FolderEditIntent.subjecting(was:)` forwards.
+        public static func choosing(_ picked: FolderSubject?, was stored: FolderSubject?) -> Subjecting {
+            guard picked != stored else { return .unchanged }
+            guard let picked else { return .cleared }
+            return .subject(picked)
+        }
     }
 
     /// The new name, already trimmed, or nil to leave it alone. Never blank — see `rename(to:)`.
@@ -101,10 +114,13 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
     /// such a body `400`; refusing here says the specific thing without the trip and — more
     /// usefully — turns "the sheet was dismissed without a choice" into a compile-time obligation
     /// rather than an empty `PATCH`.
-    public static func recolour(_ tinting: Tinting) throws -> FolderUpdate {
-        guard tinting != .unchanged else { throw CaptureEditError.nothingToChange }
+    ///
+    /// `subjecting` lets a Save that changed the subject but not the name travel without a `name`
+    /// key. It still throws when *both* are `.unchanged`.
+    public static func recolour(_ tinting: Tinting, subjecting: Subjecting = .unchanged) throws -> FolderUpdate {
+        guard tinting != .unchanged || subjecting != .unchanged else { throw CaptureEditError.nothingToChange }
         try refuseUnassignable(tinting)
-        return FolderUpdate(name: nil, tinting: tinting)
+        return FolderUpdate(name: nil, tinting: tinting, subjecting: subjecting)
     }
 
     /// Both at once, which is what the edit sheet's Save actually means.

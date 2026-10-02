@@ -670,6 +670,58 @@ final class FolderEditingTests: XCTestCase {
         XCTAssertFalse(update.changesSomething)
     }
 
+    // MARK: - Choosing a subject
+    //
+    // `FolderEditIntent.subjecting(was:)` lives in the iOS app target, which `swift test` cannot
+    // import, so the decision itself is `Subjecting.choosing(_:was:)` in MurmurKit and the intent
+    // only forwards to it. These tests are therefore about the rule, not the sheet.
+
+    /// Picking the subject a folder already has is not an edit, and must write no key — otherwise
+    /// opening the sheet and pressing Save would rewrite the subject every time.
+    func testChoosingTheSubjectAFolderAlreadyHasIsNotAnEdit() {
+        XCTAssertEqual(FolderUpdate.Subjecting.choosing(.science, was: .science), .unchanged)
+    }
+
+    func testChoosingADifferentSubjectIsAnEdit() {
+        XCTAssertEqual(FolderUpdate.Subjecting.choosing(.maths, was: .science), .subject(.maths))
+    }
+
+    /// "No subject" has to be reachable, or a subject picked by mistake can never be undone.
+    func testClearingASubjectIsAnEdit() {
+        XCTAssertEqual(FolderUpdate.Subjecting.choosing(nil, was: .science), .cleared)
+    }
+
+    /// A folder that never had one, left alone. No key, so no pointless write.
+    func testLeavingAFolderWithoutASubjectAloneIsNotAnEdit() {
+        XCTAssertEqual(FolderUpdate.Subjecting.choosing(nil, was: nil), .unchanged)
+    }
+
+    func testGivingAFolderItsFirstSubjectIsAnEdit() {
+        XCTAssertEqual(FolderUpdate.Subjecting.choosing(.history, was: nil), .subject(.history))
+    }
+
+    /// End to end on the wire: save-without-touching must not mention `subject`, and clearing must
+    /// send an explicit null. Without the first, every rename of a chemistry folder wipes it.
+    func testAnUntouchedPickerWritesNoSubjectKeyAndClearingWritesNull() async throws {
+        let reply = renamedBody
+        FolderBodyProtocol.handler = { _ in (200, reply) }
+
+        let untouched = FolderUpdate.Subjecting.choosing(.science, was: .science)
+        _ = try await client().updateFolder(
+            id: folderId, try FolderUpdate.edit(name: "Organic Chem", tinting: .unchanged, subjecting: untouched))
+        let kept = try XCTUnwrap(FolderBodyProtocol.lastBody)
+        XCTAssertFalse(kept.isEmpty)
+        let keptObject = try XCTUnwrap(JSONSerialization.jsonObject(with: kept) as? [String: Any])
+        XCTAssertNil(keptObject["subject"], "an untouched picker must not write the key")
+
+        let cleared = FolderUpdate.Subjecting.choosing(nil, was: .science)
+        _ = try await client().updateFolder(
+            id: folderId, try FolderUpdate.edit(name: "Organic Chem", tinting: .unchanged, subjecting: cleared))
+        let body = try XCTUnwrap(FolderBodyProtocol.lastBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertTrue(object["subject"] is NSNull, "clearing must write subject: null")
+    }
+
     private var listBody: Data {
         #"""
         {"items":[

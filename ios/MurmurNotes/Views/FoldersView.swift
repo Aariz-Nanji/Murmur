@@ -353,21 +353,23 @@ struct FoldersView: View {
             }
 
             let tinting = intent.tinting(was: folder)
+            let subjecting = intent.subjecting(was: folder)
             let renamed = intent.name != folder.name
 
             // Each path through a validating factory rather than one memberwise initialiser with
             // two optionals in it. `.rename(to:)` is the one that guarantees no `tint` key; making
             // that guarantee depend on a `nil` computed three lines earlier is how it gets lost.
             let update: FolderUpdate
-            switch (renamed, tinting) {
-            case (true, .unchanged): update = try FolderUpdate.rename(to: intent.name)
-            case (true, _): update = try FolderUpdate.edit(name: intent.name, tinting: tinting)
-            case (false, .unchanged):
+            switch (renamed, tinting, subjecting) {
+            case (true, .unchanged, .unchanged): update = try FolderUpdate.rename(to: intent.name)
+            case (true, _, _):
+                update = try FolderUpdate.edit(name: intent.name, tinting: tinting, subjecting: subjecting)
+            case (false, .unchanged, .unchanged):
                 // Nothing was edited. Not an error and not a request: the server answers an empty
                 // patch `400`, and there is nothing to tell the user about a Save that changed
                 // nothing.
                 return
-            case (false, _): update = try FolderUpdate.recolour(tinting)
+            case (false, _, _): update = try FolderUpdate.recolour(tinting, subjecting: subjecting)
             }
 
             _ = try await client.updateFolder(id: folder.id, update)

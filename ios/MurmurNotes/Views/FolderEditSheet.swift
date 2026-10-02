@@ -41,6 +41,8 @@ struct FolderEditIntent: Equatable, Sendable {
     let folder: Folder?
     let name: String
     let tint: TintChoice
+    /// The subject picked; nil is "No subject". Ignored for a new folder — see `save()`.
+    let subject: FolderSubject?
 }
 
 /// Rename a folder and change its colour, or make a new one — the same sheet either way.
@@ -78,6 +80,7 @@ struct FolderEditSheet: View {
 
     @State private var name: String
     @State private var choice: TintChoice
+    @State private var subject: FolderSubject?
     /// Focused on appearing for a *new* folder only. Taking the keyboard on an edit would cover
     /// the colour picker — which is the reason most people open this sheet a second time.
     @FocusState private var isNaming: Bool
@@ -87,6 +90,7 @@ struct FolderEditSheet: View {
         self.onCommit = onCommit
         _name = State(initialValue: folder?.name ?? "")
         _choice = State(initialValue: folder.map(TintChoice.init) ?? .automatic)
+        _subject = State(initialValue: folder?.subject)
     }
 
     private var isNew: Bool { folder == nil }
@@ -108,6 +112,7 @@ struct FolderEditSheet: View {
                     heading
                     nameField
                     colourPicker
+                    subjectPicker
                     GroupFootnote(isNew ? Self.duplicateNamesNote : Self.editNote)
                 }
                 .padding(.bottom, 24)
@@ -199,6 +204,30 @@ struct FolderEditSheet: View {
                 .padding(.vertical, 2)
 
             automaticRow
+        }
+    }
+
+    /// Below the colour, because it changes what the notes *say* rather than how the folder looks,
+    /// and that is the heavier of the two decisions.
+    private var subjectPicker: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GroupLabel("SUBJECT")
+
+            Picker("Subject", selection: $subject) {
+                // First, and a real choice rather than an empty state: this is how a subject
+                // picked by mistake gets undone.
+                Text("No subject").tag(FolderSubject?.none)
+                ForEach(FolderSubject.allCases, id: \.self) { subject in
+                    Text(subject.displayName).tag(FolderSubject?.some(subject))
+                }
+            }
+            .pickerStyle(.menu)
+            .tint(theme.palette.accent)
+            .padding(.horizontal, theme.metrics.gutter)
+
+            // Said because the effect is invisible until the next lecture, and without it the
+            // picker looks like it does nothing.
+            GroupFootnote("Lectures recorded in this folder from now on get notes shaped for this subject. Nothing already recorded changes.")
         }
     }
 
@@ -326,7 +355,7 @@ struct FolderEditSheet: View {
     /// instant the user taps rather than after a network round trip.
     private func save() {
         guard canSave else { return }
-        let intent = FolderEditIntent(folder: folder, name: trimmedName, tint: choice)
+        let intent = FolderEditIntent(folder: folder, name: trimmedName, tint: choice, subject: subject)
         dismiss()
         onCommit(intent)
     }
@@ -395,6 +424,15 @@ extension FolderEditIntent {
         case .automatic: return .derived
         case .tint(let tint): return .tint(tint)
         }
+    }
+}
+
+extension FolderEditIntent {
+
+    /// What to send for `subject`. The comparison is against the stored `folder.subject`; see
+    /// `FolderUpdate.Subjecting.choosing(_:was:)`, which holds the rule so it can be tested.
+    func subjecting(was folder: Folder) -> FolderUpdate.Subjecting {
+        .choosing(subject, was: folder.subject)
     }
 }
 
