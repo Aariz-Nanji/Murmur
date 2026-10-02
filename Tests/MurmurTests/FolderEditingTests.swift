@@ -622,6 +622,54 @@ final class FolderEditingTests: XCTestCase {
 
     // MARK: - Fixtures
 
+    /// The assertion is **on the bytes**, not on what they decode to. A body carrying
+    /// `"subject": null` decodes to the same `nil` a missing key does, so decoding cannot tell the
+    /// two apart — and the server can: absent preserves the subject, null throws it away.
+    func testARenameCarriesNoSubjectKeyAtAll() throws {
+        let update = try FolderUpdate.rename(to: "Chemistry")
+        let json = String(decoding: try JSONEncoder().encode(update), as: UTF8.self)
+        XCTAssertFalse(json.contains("subject"), json)
+    }
+
+    func testClearingASubjectWritesAnExplicitNull() throws {
+        let update = FolderUpdate(name: nil, tinting: .unchanged, subjecting: .cleared)
+        let json = String(decoding: try JSONEncoder().encode(update), as: UTF8.self)
+        XCTAssertTrue(json.contains("\"subject\":null"), json)
+    }
+
+    func testChoosingASubjectWritesItsWireValue() throws {
+        let update = FolderUpdate(name: nil, tinting: .unchanged, subjecting: .subject(.computerScience))
+        let json = String(decoding: try JSONEncoder().encode(update), as: UTF8.self)
+        XCTAssertTrue(json.contains("\"subject\":\"computer_science\""), json)
+    }
+
+    /// The whole point of three cases. Editing the name must not disturb the subject, and editing
+    /// the subject must not disturb the colour.
+    func testEditingTheNameLeavesSubjectAndTintUntouched() throws {
+        let update = try FolderUpdate.edit(name: "Chem", tinting: .unchanged, subjecting: .unchanged)
+        let json = String(decoding: try JSONEncoder().encode(update), as: UTF8.self)
+        XCTAssertFalse(json.contains("subject"), json)
+        XCTAssertFalse(json.contains("tint"), json)
+        XCTAssertTrue(json.contains("\"name\":\"Chem\""), json)
+    }
+
+    func testASubjectOnlyEditWritesNoName() throws {
+        let update = FolderUpdate(name: nil, tinting: .unchanged, subjecting: .subject(.science))
+        let json = String(decoding: try JSONEncoder().encode(update), as: UTF8.self)
+        XCTAssertFalse(json.contains("name"), json)
+    }
+
+    /// `.cleared` is an edit, not an empty body — it is how a user undoes a subject they picked.
+    func testClearingCountsAsAChange() {
+        let update = FolderUpdate(name: nil, tinting: .unchanged, subjecting: .cleared)
+        XCTAssertTrue(update.changesSomething)
+    }
+
+    func testSayingNothingAtAllStillChangesNothing() {
+        let update = FolderUpdate(name: nil, tinting: .unchanged, subjecting: .unchanged)
+        XCTAssertFalse(update.changesSomething)
+    }
+
     private var listBody: Data {
         #"""
         {"items":[

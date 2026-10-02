@@ -58,13 +58,30 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
         case tint(FolderTint)
     }
 
+    /// What should happen to the folder's subject — including the option of saying nothing.
+    ///
+    /// Three cases for the same reason `Tinting` has three: `unchanged` and `cleared` both look
+    /// like "there is no subject here" to a `FolderSubject?`, and they are opposite instructions.
+    /// A rename that sent `subject: null` would silently return a chemistry folder to generic
+    /// notes, and nothing on screen would say so until the next lecture came back shaped wrong.
+    public enum Subjecting: Equatable, Hashable, Sendable {
+        /// Leave it alone. **No `subject` key is written.** What a rename sends.
+        case unchanged
+        /// `subject: null` — no subject, so the general note template. A real edit.
+        case cleared
+        /// `subject: "science"` — this is what is taught here.
+        case subject(FolderSubject)
+    }
+
     /// The new name, already trimmed, or nil to leave it alone. Never blank — see `rename(to:)`.
     public let name: String?
     public let tinting: Tinting
+    public let subjecting: Subjecting
 
-    public init(name: String? = nil, tinting: Tinting = .unchanged) {
+    public init(name: String? = nil, tinting: Tinting = .unchanged, subjecting: Subjecting = .unchanged) {
         self.name = name
         self.tinting = tinting
+        self.subjecting = subjecting
     }
 
     /// A rename, and nothing else — **the request the absent/null distinction exists for.**
@@ -96,9 +113,16 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
     /// requests invent a state where the rename landed and the recolour did not. `tinting` may be
     /// `.unchanged` here — a user who edited only the name is the common case — and that is exactly
     /// when no `tint` key is written.
-    public static func edit(name: String, tinting: Tinting) throws -> FolderUpdate {
+    ///
+    /// `subjecting` defaults to `.unchanged` so a caller that knows nothing about subjects writes no
+    /// `subject` key, rather than one that would reset it.
+    public static func edit(
+        name: String,
+        tinting: Tinting,
+        subjecting: Subjecting = .unchanged
+    ) throws -> FolderUpdate {
         try refuseUnassignable(tinting)
-        return FolderUpdate(name: try validated(name), tinting: tinting)
+        return FolderUpdate(name: try validated(name), tinting: tinting, subjecting: subjecting)
     }
 
     /// False when the body would say nothing at all, which the server answers `400` to.
@@ -106,7 +130,7 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
     /// Note that `.derived` counts as something. "Go back to the automatic colour" is an edit, and
     /// treating it as an empty body would leave a user no way to undo a colour they had picked.
     public var changesSomething: Bool {
-        name != nil || tinting != .unchanged
+        name != nil || tinting != .unchanged || subjecting != .unchanged
     }
 
     private static func validated(_ name: String) throws -> String {
@@ -128,7 +152,7 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
     // MARK: - Coding
 
     private enum CodingKeys: String, CodingKey {
-        case name, tint
+        case name, tint, subject
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -153,6 +177,16 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
             throw CaptureEditError.unassignableTint
         case .tint(let tint):
             try container.encode(tint.rawValue, forKey: .tint)
+        }
+
+        switch subjecting {
+        case .unchanged:
+            // Nothing. The distinction this type exists for; see `Tinting.unchanged` above.
+            break
+        case .cleared:
+            try container.encodeNil(forKey: .subject)
+        case .subject(let subject):
+            try container.encode(subject.rawValue, forKey: .subject)
         }
     }
 }
