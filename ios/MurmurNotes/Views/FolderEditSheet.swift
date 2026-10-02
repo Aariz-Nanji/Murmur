@@ -31,8 +31,8 @@ enum TintChoice: Equatable, Hashable, Sendable {
 
 /// What the sheet hands back when Save is tapped. The sheet decides nothing about the network.
 ///
-/// The pieces rather than a built `FolderUpdate`, and deliberately: turning "name and colour" into
-/// a request means choosing between `.rename`, `.recolour` and `.edit`, all of which throw, and a
+/// The pieces rather than a built `FolderUpdate`, and deliberately: turning "name, colour and subject" into
+/// a request means choosing between rename, edit and the rest (`FolderUpdate.forEdit`), which throw, and a
 /// view body is the wrong place to be catching a blank-name error that the disabled Save button has
 /// already prevented. `FoldersView` owns the client, the error alert and that decision — see
 /// `FoldersView.commit(_:)`.
@@ -45,9 +45,9 @@ struct FolderEditIntent: Equatable, Sendable {
     let subject: FolderSubject?
 }
 
-/// Rename a folder and change its colour, or make a new one — the same sheet either way.
+/// Rename a folder and change its colour and subject, or make a new one — the same sheet either way.
 ///
-/// One sheet for both because the fields are the same two fields, and because the alternative the
+/// One sheet for both because the fields are the same three fields (name, colour, subject), and because the alternative the
 /// app shipped with was an `.alert` with a `TextField` in it: a system dialog that cannot show a
 /// colour, cannot show a count, and cannot be themed. Built to the approved design (Paper file
 /// `Murmur-UI`, page "Main ui") and drawn entirely through `\.murmurTheme`; there is no colour
@@ -61,7 +61,7 @@ struct FolderEditIntent: Equatable, Sendable {
 ///
 /// ### The absent-versus-null trap, on this screen
 ///
-/// This is the screen the trap is *for*. It holds a name and a colour, both bound to controls, and
+/// This is the screen the trap is *for*. It holds a name, a colour and a subject, all bound to controls, and
 /// the natural ending is to send what it is holding. But the colour it is holding, for a folder
 /// nobody has recoloured, is "automatic" — and sending that as `tint: null` is an instruction that
 /// wipes a chosen colour. Worse in the other direction: a user renaming a folder they *had*
@@ -227,7 +227,7 @@ struct FolderEditSheet: View {
 
             // Said because the effect is invisible until the next lecture, and without it the
             // picker looks like it does nothing.
-            GroupFootnote("Lectures recorded in this folder from now on get notes shaped for this subject. Nothing already recorded changes.")
+            GroupFootnote("Notes written from now on for lectures in this folder use this subject. Notes already written don't change.")
         }
     }
 
@@ -390,8 +390,8 @@ struct FolderEditSheet: View {
         "Two folders may share a name. They stay separate folders."
 
     /// Worth saying for the same reason the old rename alert said it: an edit here looks like it
-    /// might rewrite everything inside the folder, and it does not — the name and the colour live
-    /// on the folder row alone. The colour half is new and needs saying too, because a recording's
+    /// might rewrite everything inside the folder, and it does not — the name, the colour and the
+    /// subject live on the folder row alone. The colour half is new and needs saying too, because a recording's
     /// card *is* drawn in its folder's colour, so the cards do change appearance even though
     /// nothing about the recordings does.
     private static let editNote = """

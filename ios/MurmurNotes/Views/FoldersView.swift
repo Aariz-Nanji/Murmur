@@ -333,12 +333,12 @@ struct FoldersView: View {
 
     /// Make or edit a folder, as one request either way.
     ///
-    /// **The request is built here rather than in the sheet**, and the reason is the line marked
-    /// below. `intent.tinting(was:)` compares the picked colour against the one the folder came in
-    /// with and answers `.unchanged` when the user did not touch it — which writes no `tint` key at
-    /// all, which is what stops a rename resetting a colour the user chose. A sheet that built its
-    /// own `FolderUpdate` from its own `@State` would have nothing to compare against. See
-    /// `FolderUpdate`.
+    /// **The request is built here rather than in the sheet.** `intent.tinting(was:)` and
+    /// `intent.subjecting(was:)` compare the picked colour and subject against what the folder came
+    /// in with and answer `.unchanged` when the user did not touch them — which writes no `tint` or
+    /// `subject` key, which is what stops a rename resetting either. A sheet that built its own
+    /// `FolderUpdate` from its own `@State` would have nothing to compare against. The choice of
+    /// request is `FolderUpdate.forEdit`, in MurmurKit so it can be tested. See `FolderUpdate`.
     private func commit(_ intent: FolderEditIntent) async {
         guard !isWorking, let client = makeClient() else { return }
         isWorking = true
@@ -352,25 +352,14 @@ struct FoldersView: View {
                 return
             }
 
-            let tinting = intent.tinting(was: folder)
-            let subjecting = intent.subjecting(was: folder)
-            let renamed = intent.name != folder.name
-
-            // Each path through a validating factory rather than one memberwise initialiser with
-            // two optionals in it. `.rename(to:)` is the one that guarantees no `tint` key; making
-            // that guarantee depend on a `nil` computed three lines earlier is how it gets lost.
-            let update: FolderUpdate
-            switch (renamed, tinting, subjecting) {
-            case (true, .unchanged, .unchanged): update = try FolderUpdate.rename(to: intent.name)
-            case (true, _, _):
-                update = try FolderUpdate.edit(name: intent.name, tinting: tinting, subjecting: subjecting)
-            case (false, .unchanged, .unchanged):
-                // Nothing was edited. Not an error and not a request: the server answers an empty
-                // patch `400`, and there is nothing to tell the user about a Save that changed
-                // nothing.
-                return
-            case (false, _, _): update = try FolderUpdate.recolour(tinting, subjecting: subjecting)
-            }
+            // Nil is a Save that changed nothing: not an error and not a request, and nothing to
+            // tell the user about.
+            guard let update = try FolderUpdate.forEdit(
+                name: intent.name,
+                renamed: intent.name != folder.name,
+                tinting: intent.tinting(was: folder),
+                subjecting: intent.subjecting(was: folder)
+            ) else { return }
 
             _ = try await client.updateFolder(id: folder.id, update)
             notice = nil

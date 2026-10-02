@@ -114,13 +114,35 @@ public struct FolderUpdate: Equatable, Sendable, Encodable {
     /// such a body `400`; refusing here says the specific thing without the trip and — more
     /// usefully — turns "the sheet was dismissed without a choice" into a compile-time obligation
     /// rather than an empty `PATCH`.
-    ///
-    /// `subjecting` lets a Save that changed the subject but not the name travel without a `name`
-    /// key. It still throws when *both* are `.unchanged`.
-    public static func recolour(_ tinting: Tinting, subjecting: Subjecting = .unchanged) throws -> FolderUpdate {
-        guard tinting != .unchanged || subjecting != .unchanged else { throw CaptureEditError.nothingToChange }
+    public static func recolour(_ tinting: Tinting) throws -> FolderUpdate {
+        guard tinting != .unchanged else { throw CaptureEditError.nothingToChange }
         try refuseUnassignable(tinting)
-        return FolderUpdate(name: nil, tinting: tinting, subjecting: subjecting)
+        return FolderUpdate(name: nil, tinting: tinting)
+    }
+
+    /// What the edit sheet's Save means, as one decision: nil when nothing changed (not an error,
+    /// and not a request — the server answers an empty patch `400`).
+    ///
+    /// Every arm goes through a validating factory or the same checks, and none can write a key
+    /// for something the user did not touch: a rename-only save writes only `name`; a save that
+    /// changed only the subject or colour writes no `name`.
+    public static func forEdit(
+        name: String,
+        renamed: Bool,
+        tinting: Tinting,
+        subjecting: Subjecting
+    ) throws -> FolderUpdate? {
+        switch (renamed, tinting, subjecting) {
+        case (true, .unchanged, .unchanged):
+            return try rename(to: name)
+        case (true, _, _):
+            return try edit(name: name, tinting: tinting, subjecting: subjecting)
+        case (false, .unchanged, .unchanged):
+            return nil
+        case (false, _, _):
+            try refuseUnassignable(tinting)
+            return FolderUpdate(name: nil, tinting: tinting, subjecting: subjecting)
+        }
     }
 
     /// Both at once, which is what the edit sheet's Save actually means.

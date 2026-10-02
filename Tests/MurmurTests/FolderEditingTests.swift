@@ -752,6 +752,67 @@ final class FolderEditingTests: XCTestCase {
         XCTAssertEqual(object["subject"] as? String, "science")
     }
 
+    // MARK: - Choosing the request for a Save (`FolderUpdate.forEdit`)
+
+    private func forEdit(
+        renamed: Bool, _ tinting: FolderUpdate.Tinting = .unchanged,
+        _ subjecting: FolderUpdate.Subjecting = .unchanged
+    ) throws -> FolderUpdate? {
+        try FolderUpdate.forEdit(name: " Physics ", renamed: renamed, tinting: tinting, subjecting: subjecting)
+    }
+
+    func testNothingChangedIsNoRequest() throws {
+        XCTAssertNil(try forEdit(renamed: false))
+    }
+
+    func testARenameAloneWritesOnlyTheName() throws {
+        let update = try XCTUnwrap(try forEdit(renamed: true))
+        XCTAssertEqual(try object(update) as NSDictionary, ["name": "Physics"])
+    }
+
+    /// The branch a subject-only Save takes: it must not throw, and must write `subject` and
+    /// neither `name` nor `tint`.
+    func testASubjectAloneWritesOnlyTheSubject() throws {
+        let update = try XCTUnwrap(try forEdit(renamed: false, .unchanged, .subject(.maths)))
+        let data = try JSONEncoder().encode(update)
+        XCTAssertFalse(data.isEmpty)
+        XCTAssertEqual(try object(update) as NSDictionary, ["subject": "maths"])
+    }
+
+    func testClearingASubjectAloneWritesNull() throws {
+        let update = try XCTUnwrap(try forEdit(renamed: false, .unchanged, .cleared))
+        let object = try object(update)
+        XCTAssertEqual(object.count, 1)
+        XCTAssertTrue(object["subject"] is NSNull)
+    }
+
+    func testAColourAloneWritesOnlyTheTint() throws {
+        let update = try XCTUnwrap(try forEdit(renamed: false, .tint(.rose)))
+        XCTAssertEqual(try object(update) as NSDictionary, ["tint": "rose"])
+    }
+
+    func testARenameWithASubjectWritesBothAndNoTint() throws {
+        let update = try XCTUnwrap(try forEdit(renamed: true, .unchanged, .subject(.history)))
+        XCTAssertEqual(try object(update) as NSDictionary, ["name": "Physics", "subject": "history"])
+    }
+
+    func testEverythingAtOnceWritesAllThree() throws {
+        let update = try XCTUnwrap(try forEdit(renamed: true, .derived, .cleared))
+        let object = try object(update)
+        XCTAssertEqual(object["name"] as? String, "Physics")
+        XCTAssertTrue(object["tint"] is NSNull)
+        XCTAssertTrue(object["subject"] is NSNull)
+    }
+
+    func testABlankNameStillThrowsWhenRenamed() {
+        XCTAssertThrowsError(
+            try FolderUpdate.forEdit(name: "  ", renamed: true, tinting: .unchanged, subjecting: .unchanged))
+    }
+
+    func testAnUnassignableTintStillThrowsWithoutARename() {
+        XCTAssertThrowsError(try forEdit(renamed: false, .tint(.none), .subject(.maths)))
+    }
+
     private var listBody: Data {
         #"""
         {"items":[
