@@ -45,6 +45,18 @@ A note **with** a subject replaces `keyPoints` with four subject sections:
 **22 distinct keys** across all six. Each is a list of records; each record is a handful of labelled
 strings.
 
+**Two of the 22 are already typed on the client.** `definitions` and `examQuestions` exist on
+`NoteSections` today, because the generic template emits them too. They keep their existing typed
+decoding and their existing views — the sweep in piece 3 takes every key *except* the six already
+named, so they are never handled twice. The remaining **20** keys are what the generic renderer
+draws:
+
+`algorithms`, `causeEffect`, `chronology`, `codeSnippets`, `complexity`, `diagrams`, `equations`,
+`essayAngles`, `figures`, `interpretations`, `misconceptions`, `quotations`, `realExamples`,
+`reasoningChains`, `results`, `techniques`, `themes`, `tradeOffs`, `watchOut`, `workedExamples`
+
+That list is what the drift test in *Testing* checks the catalogue against.
+
 ## Six pieces
 
 ### 1. `FolderSubject` reaches the client
@@ -127,8 +139,9 @@ lecture by hand is already possible and is the honest way to get a better note f
 3. An **unknown** key renders with a derived heading rather than disappearing.
 4. A section with a malformed item shape is skipped while the rest of the note still renders.
 5. Folder PATCH distinguishes absent `subject` from explicit null.
-6. The catalogue is asserted against a checked-in list of all 22 server keys, so server-side drift
-   is visible as a failing test rather than a clumsy heading noticed months later.
+6. The catalogue is asserted against the checked-in list of 20 generic-rendered keys above, so
+   server-side drift is visible as a failing test rather than a clumsy heading noticed months later.
+7. `definitions` on a **science** note renders through its existing typed view, not twice.
 
 ## Not in scope
 
