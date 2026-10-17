@@ -34,6 +34,13 @@
 	<string>Murmur uses the microphone in two ways: while you hold your dictation key, and — only after you tap Record on a meeting offer — for the length of a class you choose to record, so your own questions are in the transcript. Speech is transcribed on this Mac and the audio never leaves the device.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<!-- Registers everything in Contents/Resources/Fonts at launch, which is the macOS
+	     equivalent of iOS's UIAppFonts. Load-bearing for the Library window and nothing else:
+	     the menu bar, the HUD and Settings are system-font screens. Without it the window draws
+	     in San Francisco and looks subtly wrong rather than broken, which is why
+	     MurmurType.auditOnce() logs the missing faces by name. -->
+	<key>ATSApplicationFontsPath</key>
+	<string>Fonts</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
