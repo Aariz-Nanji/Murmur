@@ -1,4 +1,4 @@
-import { eq, desc, inArray, isNull, and } from 'drizzle-orm'
+import { eq, desc, inArray, isNull, and, sql } from 'drizzle-orm'
 import { captures, transcripts, bookmarks, notes, noteJobs } from '@/db/schema'
 import type { Database } from '@/db/client'
 import type { TranscriptSegment } from '@/db/types'
@@ -245,6 +245,28 @@ export interface CaptureSummary {
    */
   noteFailure: string | null
   /**
+   * The first part of the note's summary, or null when there is no note to summarise.
+   *
+   * Here so a library row can say what the lecture was about without a detail fetch each. The
+   * phone's list and the Mac's three-pane window both draw a line under the title, and the only
+   * other way to fill it is one `GET /api/captures/{id}` per row — nine round trips to draw nine
+   * rows, each of them dragging a 90-minute transcript back to fill a single line of text.
+   *
+   * **A list field, and it stays one.** Sections are not here and the transcript is not here;
+   * what travels is `sections->>'summary'`, clipped by Postgres to `NOTE_SUMMARY_LIMIT` before
+   * it is ever a row in a result set. That clip is a bound on the response, not a display
+   * decision — it sits far above the fifty-odd characters a one-line row has space for, so the
+   * seam is never what the reader sees, and a model that writes six sentences one day cannot
+   * grow the list response with it.
+   *
+   * **Null, never `''`.** A capture recorded four minutes ago has no note, a capture whose
+   * generation failed may have none either, and both say null — the same thing `noteFailure`
+   * says when there is nothing to report. An empty string would be a claim that the note exists
+   * and summarises to nothing, which is a different sentence and one no row should draw. A
+   * summary that is present but blank or whitespace is normalised to null for that reason.
+   */
+  noteSummary: string | null
+  /**
    * Which folder the user filed this recording into, or null for unfiled.
    *
    * On the summary rather than only on the detail, because the library screen groups by it and
@@ -280,6 +302,28 @@ export interface ListCaptureOptions {
 }
 
 /**
+ * How much of a note's summary a *list* row carries.
+ *
+ * Chosen as a ceiling on the response rather than as a line length. One row has room for fifty
+ * characters or so, so no reader ever reaches this cut; what it bounds is a hundred-row list
+ * against a summary whose length only the model decides. Postgres applies it with `left()`, so
+ * the discarded text never becomes a row in a result set in the first place.
+ */
+export const NOTE_SUMMARY_LIMIT = 280
+
+/**
+ * A stored summary as a list row should carry it: trimmed, and null rather than empty.
+ *
+ * The one rule worth naming is the last: absent, null, `''` and `'   '` all answer null, because
+ * a row either has something to say about the lecture or it has nothing, and `''` is a third
+ * state that every client would then have to learn to disbelieve.
+ */
+function listSummary(value: string | null | undefined): string | null {
+  const trimmed = (value ?? '').trim()
+  return trimmed.length > 0 ? trimmed.slice(0, NOTE_SUMMARY_LIMIT) : null
+}
+
+/**
  * Summaries only — the library view shows dozens of captures and must not drag their full
  * transcripts across the wire. The detail endpoint fetches the text.
  *
@@ -291,6 +335,12 @@ export interface ListCaptureOptions {
  * Limiting the capture query alone and then asking two questions *about those ids* makes the
  * limit mean what it says. The follow-ups are keyed on a bounded id list, so they cost a single
  * index scan each and never grow with the number of note versions.
+ *
+ * The notes query answers two things at once — whether a capture has notes, and the newest one's
+ * summary — which is why it is no longer a `SELECT DISTINCT` of ids. It selects the summary
+ * already clipped by `left()`, so what crosses from Postgres is one short string per note
+ * version and never a `sections` object; a capture's own notes are what the detail endpoint is
+ * for.
  */
 export async function listCaptures(
   db: Database,
@@ -326,10 +376,24 @@ export async function listCaptures(
   if (rows.length === 0) return []
   const ids = rows.map((row) => row.id)
 
-  const noted = new Set(
-    (await db.selectDistinct({ captureId: notes.captureId }).from(notes)
-      .where(inArray(notes.captureId, ids))).map((row) => row.captureId),
-  )
+  // Newest first, and the first row seen for a capture wins — the same version `getCapture`
+  // returns as `notes[0]` and the same one the phone reads as `latestNotes`. A row with no
+  // summary still proves the capture *has* notes, so the set and the map are filled from
+  // separate conditions rather than from one.
+  const noted = new Set<string>()
+  const summaries = new Map<string, string>()
+  const noteRows = await db.select({
+    captureId: notes.captureId,
+    summary: sql<string | null>`left(${notes.sections} ->> 'summary', ${NOTE_SUMMARY_LIMIT})`,
+  }).from(notes)
+    .where(inArray(notes.captureId, ids))
+    .orderBy(desc(notes.generatedAt))
+  for (const row of noteRows) {
+    noted.add(row.captureId)
+    if (summaries.has(row.captureId)) continue
+    const summary = listSummary(row.summary)
+    if (summary) summaries.set(row.captureId, summary)
+  }
 
   const failures = new Map<string, string>()
   const jobs = await db.select({
@@ -351,6 +415,7 @@ export async function listCaptures(
     status: row.status,
     hasNotes: noted.has(row.id),
     noteFailure: failures.get(row.id) ?? null,
+    noteSummary: summaries.get(row.id) ?? null,
     folderId: row.folderId,
   }))
 }
@@ -395,6 +460,11 @@ export async function getCapture(
     // capture's notes, status and timestamps exactly as they were, so this field is the only
     // thing on the response that differs from the screen the user was already looking at.
     noteFailure: describeNoteFailure(job),
+    // The detail already carries the summary inside `notes[0].sections`, so this is the same
+    // sentence twice. It is here because `CaptureDetail extends CaptureSummary` and a field that
+    // the list has and the detail quietly drops is a field a client cannot rely on: a screen
+    // built on the list's row would read nil the moment it was handed a freshly fetched detail.
+    noteSummary: listSummary(noteRows[0]?.sections?.summary),
     transcript: transcript
       ? { fullText: transcript.fullText, segments: transcript.segments, engine: transcript.engine }
       : null,

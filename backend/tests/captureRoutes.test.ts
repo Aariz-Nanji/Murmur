@@ -287,6 +287,34 @@ describe('GET /api/captures?folderId=', () => {
     expect(body.items[0].folderId).toBe(folder.id)
   })
 
+  it('carries the note summary on the list, and null for a capture with no note', async () => {
+    // On the wire, because that is what the clients decode: a `CaptureSummary` is built from this
+    // body, and the difference between `null` and a missing key is a difference its decoder has
+    // to survive. Both captures are listed by one call, one with a note and one without.
+    const withNote = await seedCapture({ title: 'Has a note' })
+    await seedCapture({ title: 'Recorded four minutes ago' })
+    await db.insert(notes).values({
+      captureId: withNote.id, model: 'test', promptVersion: '1',
+      sections: { summary: 'Chirality, and why a mirror image is a different molecule.' },
+    })
+
+    const response = await listCapturesRoute(request('/api/captures', 'GET'))
+    const body = await response.json() as {
+      items: { title: string; noteSummary: string | null }[]
+    }
+    const byTitle = new Map(body.items.map((item) => [item.title, item]))
+
+    expect(byTitle.get('Has a note')!.noteSummary)
+      .toBe('Chirality, and why a mirror image is a different molecule.')
+
+    // `null` and present, not `''` — and asserted on the parsed body of the real response rather
+    // than on a value handed back from `listCaptures`, so a serialiser that dropped the key or
+    // coerced it could not pass this.
+    const blank = byTitle.get('Recorded four minutes ago')!
+    expect(blank.noteSummary).toBeNull()
+    expect('noteSummary' in blank).toBe(true)
+  })
+
   it('carries folderId on the detail too', async () => {
     const [folder] = await db.insert(folders).values({ name: 'Chem' }).returning()
     const capture = await seedCapture({ folderId: folder.id })

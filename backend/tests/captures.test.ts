@@ -3,7 +3,10 @@ import { eq } from 'drizzle-orm'
 import { createTestDb } from './helpers/db'
 import { devices, captures, transcripts, bookmarks, notes, noteJobs } from '@/db/schema'
 import { generateDeviceKey, hashDeviceKey } from '@/auth/deviceKey'
-import { parseCapturePayload, syncCapture, listCaptures, getCapture, isCaptureType } from '@/api/captures'
+import {
+  parseCapturePayload, syncCapture, listCaptures, getCapture, isCaptureType,
+  NOTE_SUMMARY_LIMIT,
+} from '@/api/captures'
 import type { Database } from '@/db/client'
 
 let db: Database
@@ -396,6 +399,98 @@ describe('listCaptures', () => {
 
     const [row] = await listCaptures(db)
     expect(row.noteFailure).toBeNull()
+  })
+
+  it('carries the newest note version\'s summary, so a row can say what the lecture was', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+
+    // Explicit timestamps rather than two `defaultNow()` inserts: notes are versioned, the list
+    // promises the newest one, and rows written in the same statement share a timestamp to the
+    // microsecond — which would make this pass or fail on the order Postgres happened to return.
+    await db.insert(notes).values([
+      {
+        captureId: id, model: 'test', promptVersion: '1',
+        generatedAt: new Date('2026-08-18T10:00:00Z'),
+        sections: { summary: 'An older reading of stereochemistry.' },
+      },
+      {
+        captureId: id, model: 'test', promptVersion: '2',
+        generatedAt: new Date('2026-08-18T11:00:00Z'),
+        sections: { summary: 'Chirality, and why a mirror image is a different molecule.' },
+      },
+    ])
+
+    const [row] = await listCaptures(db)
+    expect(row.noteSummary).toBe('Chirality, and why a mirror image is a different molecule.')
+  })
+
+  it('answers null, not an empty string, for a capture with no notes', async () => {
+    // The distinction this codebase has been bitten by three times. Null is "there is no note
+    // yet", which is every capture for the first minutes of its life; `''` would be a claim that
+    // a note exists and summarises to nothing, and the client draws those two differently.
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    await syncCapture(db, deviceId, parsed.value)
+
+    const [row] = await listCaptures(db)
+    expect(row.hasNotes).toBe(false)
+    expect(row.noteSummary).toBeNull()
+    expect(row.noteSummary).not.toBe('')
+  })
+
+  it('answers null for a note whose summary is missing or blank, and still says it has notes', async () => {
+    // A note shaped by a template that emits no summary — `validateNoteSections` drops an empty
+    // one rather than storing it — must not be mistaken for a capture with no notes at all. The
+    // regenerate button and the "notes haven't been written yet" state both read `hasNotes`.
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+    await db.insert(notes).values([
+      { captureId: id, model: 'test', promptVersion: '1', sections: { keyPoints: ['Chirality'] } },
+    ])
+
+    const [withoutKey] = await listCaptures(db)
+    expect(withoutKey.hasNotes).toBe(true)
+    expect(withoutKey.noteSummary).toBeNull()
+
+    await db.update(notes).set({ sections: { summary: '   ' } }).where(eq(notes.captureId, id))
+
+    const [blank] = await listCaptures(db)
+    expect(blank.noteSummary).toBeNull()
+  })
+
+  it('clips a long summary rather than letting one row set the size of the response', async () => {
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+    const long = 'Stereochemistry. '.repeat(100)
+    await db.insert(notes).values([
+      { captureId: id, model: 'test', promptVersion: '1', sections: { summary: long } },
+    ])
+
+    const [row] = await listCaptures(db)
+    expect(row.noteSummary).toHaveLength(NOTE_SUMMARY_LIMIT)
+    expect(long.startsWith(row.noteSummary!)).toBe(true)
+  })
+
+  it('leaves the sections and the transcript where they are', async () => {
+    // The whole point of the field: the list gained a sentence, not a note. A list row carrying
+    // `sections` would be the detail endpoint with extra steps, and a hundred of them would carry
+    // a hundred lectures' worth of notes to draw a hundred lines of text.
+    const parsed = parseCapturePayload(validPayload)
+    if (!parsed.ok) throw new Error(parsed.error)
+    const { id } = await syncCapture(db, deviceId, parsed.value)
+    await db.insert(notes).values([
+      { captureId: id, model: 'test', promptVersion: '1', sections: { summary: 'Chirality.' } },
+    ])
+
+    const [row] = await listCaptures(db)
+    expect(Object.keys(row).sort()).toEqual([
+      'durationSeconds', 'folderId', 'hasNotes', 'id', 'noteFailure', 'noteSummary',
+      'startedAt', 'status', 'title', 'type',
+    ])
   })
 })
 
