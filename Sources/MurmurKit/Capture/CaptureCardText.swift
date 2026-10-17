@@ -137,6 +137,60 @@ public enum CaptureCardText {
         guard let folderName, !folderName.isEmpty else { return duration(seconds: seconds) }
         return "\(duration(seconds: seconds)) · \(folderName)"
     }
+
+    /// The one line under a lecture title in the Mac library's list.
+    ///
+    /// **`noteSummary` first, because it arrived with the list.** It is the opening of the newest
+    /// note's summary, clipped server-side, and one `listCaptures` fills every row with it. The
+    /// other route to the same sentence is `NoteSections.summary` through `fetchCapture(id:)` —
+    /// one call per row, nine round trips and nine transcripts to draw nine lines of text.
+    ///
+    /// **Nil is not a blank line.** Nil covers every "nothing to say" case the server has: a
+    /// lecture recorded four minutes ago, a note whose template wrote no summary, a generation
+    /// that failed. All three fall back to the words the badge already produces, so the row says
+    /// *Making notes…* or *Transcript only* rather than leaving a gap where a sentence is about to
+    /// appear. That also means a failure leads, because `CaptureBadge.of` puts it first — which is
+    /// correct: after a failed regeneration the failure is the only thing that changed.
+    ///
+    /// The last resort is the raw `status`. The server owns that vocabulary and a word this build
+    /// has never seen must not render as an empty row; see `CaptureBadge.of`'s `default` arm,
+    /// which answers nil for an unknown status with no notes.
+    ///
+    /// Here rather than in the row for the reason this whole type is here: the iOS target is in no
+    /// test runner and `MurmurCore`'s views are not harness-compiled, so this is the only place a
+    /// test can reach it — and it is what stops the phone and the Mac from disagreeing about what
+    /// a row with no summary says.
+    public static func subtitle(for capture: CaptureSummary) -> String {
+        if let summary = capture.noteSummary, !summary.isEmpty { return summary }
+        return CaptureBadge.of(capture)?.label ?? capture.status
+    }
+
+    /// The tracked small-caps line above a note's 42pt title: `MATH 2010 · TODAY · 1H 32M`.
+    ///
+    /// **No source clause.** The artboard drew `RECORDED ON THIS MAC` as a fourth component and
+    /// there is no field behind it: `CaptureDetail` carries `type`, and `CaptureSource` lives on
+    /// the upload payload, not on anything the detail endpoint returns. Inventing it would be a
+    /// guess presented as a fact about where a recording came from.
+    ///
+    /// `stamp` is passed in rather than computed, because computing it needs `now` and this
+    /// function has no business reading the clock — `stamp(for:now:style:)` takes `now` for the
+    /// same reason.
+    ///
+    /// The separator travels with the folder name, so an unfiled lecture reads `TODAY · 1H 32M`
+    /// and not `· TODAY · 1H 32M`. `locale` because `uppercased()` is a locale-sensitive operation
+    /// and a no-op in scripts with no case.
+    public static func eyebrow(
+        folderName: String?,
+        stamp: String,
+        durationSeconds: Int,
+        locale: Locale = .autoupdatingCurrent
+    ) -> String {
+        var parts: [String] = []
+        if let folderName, !folderName.isEmpty { parts.append(folderName) }
+        parts.append(stamp)
+        parts.append(duration(seconds: durationSeconds))
+        return parts.joined(separator: " · ").uppercased(with: locale)
+    }
 }
 
 /// The pill on a card: what is happening to this recording, in two or three words.

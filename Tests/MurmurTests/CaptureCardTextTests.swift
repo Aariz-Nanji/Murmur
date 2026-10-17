@@ -330,6 +330,114 @@ final class CaptureCardTextTests: XCTestCase {
 
     // MARK: - Fixtures
 
+    // MARK: - The line under a lecture title
+
+    private static func capture(
+        status: String, hasNotes: Bool, noteSummary: String? = nil, noteFailure: String? = nil
+    ) -> CaptureSummary {
+        CaptureSummary(
+            id: "cap_1", type: .lecture, title: "Radians and the unit circle",
+            startedAt: at(2026, 10, 17, 9, 5), durationSeconds: 5520,
+            status: status, hasNotes: hasNotes, noteFailure: noteFailure,
+            noteSummary: noteSummary, folderId: "f_math"
+        )
+    }
+
+    /// The common case once a note exists: the note's own opening line, which arrived with the
+    /// list and cost no second call.
+    func testTheSummaryIsTheSubtitleWhenThereIsOne() {
+        let subtitle = CaptureCardText.subtitle(for: Self.capture(
+            status: "ready", hasNotes: true,
+            noteSummary: "Arc length, the radian definition, and why 2π shows up everywhere."
+        ))
+
+        XCTAssertEqual(
+            subtitle, "Arc length, the radian definition, and why 2π shows up everywhere."
+        )
+    }
+
+    /// The common case for a lecture that finished a minute ago, and the line most rows draw
+    /// first. **Nil is not a blank line** — a gap where a sentence is going to appear says
+    /// nothing, where "Making notes…" says exactly what is happening.
+    func testNoSummaryFallsBackToTheStatusWording() {
+        XCTAssertEqual(
+            CaptureCardText.subtitle(for: Self.capture(status: "generating", hasNotes: false)),
+            "Making notes…"
+        )
+        XCTAssertEqual(
+            CaptureCardText.subtitle(for: Self.capture(status: "transcribing", hasNotes: false)),
+            "Transcribing"
+        )
+        XCTAssertEqual(
+            CaptureCardText.subtitle(for: Self.capture(status: "transcript_only", hasNotes: false)),
+            "Transcript only"
+        )
+    }
+
+    /// A failed generation leads, because it is the only thing that changed. The row must not
+    /// claim the capture is fine just because its status went back to `ready`.
+    func testAFailureBeatsTheStatusInTheSubtitle() {
+        XCTAssertEqual(
+            CaptureCardText.subtitle(for: Self.capture(
+                status: "ready", hasNotes: true,
+                noteFailure: "Note generation did not succeed after several attempts."
+            )),
+            "New version failed"
+        )
+    }
+
+    /// The server owns the status vocabulary. A word this build has never seen is shown verbatim
+    /// rather than swallowed — a row with no sentence and no words is the one outcome that tells
+    /// the reader nothing at all.
+    func testAnUnrecognisedStatusWithNothingElseIsShownVerbatim() {
+        XCTAssertEqual(
+            CaptureCardText.subtitle(for: Self.capture(status: "archiving", hasNotes: false)),
+            "archiving"
+        )
+    }
+
+    /// Defensive, and cheap. The server promises nil rather than `""`, and if it ever breaks that
+    /// promise the row must still say something.
+    func testAnEmptySummaryIsTreatedAsNoSummary() {
+        XCTAssertEqual(
+            CaptureCardText.subtitle(for: Self.capture(
+                status: "generating", hasNotes: false, noteSummary: ""
+            )),
+            "Making notes…"
+        )
+    }
+
+    // MARK: - The line above a note title
+
+    /// Folder, stamp, duration, upper case — and **no source clause**. The artboard drew
+    /// `RECORDED ON THIS MAC`; `CaptureDetail` has `type` and no `source`, so the clause is
+    /// dropped rather than guessed at. This test is where that stays dropped.
+    func testTheEyebrowNamesTheFolderTheDayAndTheLength() {
+        let eyebrow = CaptureCardText.eyebrow(
+            folderName: "MATH 2010", stamp: "TODAY", durationSeconds: 5520, locale: Self.locale
+        )
+
+        XCTAssertEqual(eyebrow, "MATH 2010 · TODAY · 1H 32M")
+    }
+
+    /// Unfiled: the separator goes with the folder rather than leaving a leading `· `.
+    func testTheEyebrowOfAnUnfiledLectureStartsAtTheDay() {
+        XCTAssertEqual(
+            CaptureCardText.eyebrow(
+                folderName: nil, stamp: "16 SEP", durationSeconds: 3120, locale: Self.locale
+            ),
+            "16 SEP · 52 MIN"
+        )
+        // An empty name is the same situation as no name, and a server that sends one must not
+        // produce a dangling separator.
+        XCTAssertEqual(
+            CaptureCardText.eyebrow(
+                folderName: "", stamp: "16 SEP", durationSeconds: 3120, locale: Self.locale
+            ),
+            "16 SEP · 52 MIN"
+        )
+    }
+
     /// Fixed so the tests are about the words rather than about the clock. UTC because a calendar
     /// day is what `stamp` is deciding, and a floating time zone would make "is this today?"
     /// depend on where the test is run.
