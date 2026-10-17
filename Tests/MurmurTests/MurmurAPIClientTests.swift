@@ -354,6 +354,58 @@ final class MurmurAPIClientTests: XCTestCase {
         XCTAssertEqual(items.last?.noteSummary, "Sprint scope.")
     }
 
+    /// A capture type this build has never heard of costs that capture's *type* and nothing else.
+    ///
+    /// Pinned on the bytes, and on an array, because the array is the blast radius: `listCaptures`
+    /// decodes `[CaptureSummary]`, so a strict `CaptureType` decode turns one unknown word on one
+    /// capture into `unreadable capture list` — a blank library. This is the `Folder.subject` bug
+    /// with the library on the line instead of the folder chips.
+    ///
+    /// `.lecture` rather than a new `.unknown` case: `CaptureType` is also what `CapturePayload`
+    /// sends, and a case that exists on the way in is a case that can go out into an enum Postgres
+    /// refuses.
+    func testAnUnknownCaptureTypeCostsTheTypeAndNotTheList() async throws {
+        let body = #"""
+        {"items":[
+          {"id":"cap_1","type":"seminar","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+           "durationSeconds":5400,"status":"ready","hasNotes":true},
+          {"id":"cap_2","type":"meeting","title":"Standup","startedAt":"2026-08-17T09:00:00.000Z",
+           "durationSeconds":600,"status":"ready","hasNotes":true}
+        ]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let items = try await client.listCaptures()
+
+        // Both captures, in order — the unknown word is not allowed to take the known capture
+        // with it, which is the whole assertion.
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.first?.title, "Organic Chemistry")
+        XCTAssertEqual(items.first?.type, .lecture)
+        XCTAssertEqual(items.last?.type, .meeting)
+    }
+
+    /// The other half of the line: a response with no `type` at all is broken rather than old, and
+    /// must still throw. Without this, the tolerance above would quietly accept any shape.
+    func testACaptureWithNoTypeAtAllIsStillAFailedDecode() async throws {
+        let body = #"""
+        {"items":[
+          {"id":"cap_1","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+           "durationSeconds":5400,"status":"ready","hasNotes":true}
+        ]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        do {
+            _ = try await client.listCaptures()
+            XCTFail("a capture with no type should not decode")
+        } catch {
+            XCTAssertEqual(error as? APIError, .rejected("unreadable capture list"))
+        }
+    }
+
     func testListCarriesAFailureReasonPerCapture() async throws {
         let body = #"""
         {"items":[

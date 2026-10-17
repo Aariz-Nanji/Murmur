@@ -96,7 +96,25 @@ public struct CaptureSummary: Codable, Equatable, Sendable, Identifiable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
-        type = try container.decode(CaptureType.self, forKey: .type)
+        // Tolerant, although it is not optional — which is exactly why it needs saying. `type`
+        // mirrors the backend's closed `capture_type` enum, and a value added there after this
+        // build shipped throws out of the synthesised `RawRepresentable` decode. `listCaptures`
+        // decodes `[CaptureSummary]`, so that throw costs the **array**: one unknown word empties
+        // the lecture list, which is `Folder.init(from:)`'s `subject` bug with a larger blast
+        // radius and the library on the line.
+        //
+        // Degrades to `.lecture` rather than to a new `.unknown` case. `CaptureType` is also what
+        // `CapturePayload` *sends*, so an `.unknown` case would be a value a client could upload
+        // into an enum the database refuses — a decode fix that creates a write bug. Nothing in
+        // either app renders `type`, so being wrong about it costs nothing on screen, and a
+        // library for reading lectures listing an unfamiliar capture as a lecture loses no content.
+        //
+        // The *key* is still required. `try container.decode(String.self, ...)` and not
+        // `decodeIfPresent`: a response with no type is a broken response rather than an old one,
+        // which is the same line this initialiser already draws between its strict fields and its
+        // three tolerant optionals.
+        let rawType = try container.decode(String.self, forKey: .type)
+        type = CaptureType(rawValue: rawType) ?? .lecture
         title = try container.decode(String.self, forKey: .title)
         startedAt = try container.decode(Date.self, forKey: .startedAt)
         durationSeconds = try container.decode(Int.self, forKey: .durationSeconds)
