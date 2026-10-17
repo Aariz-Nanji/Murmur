@@ -18,6 +18,10 @@
 	<string>0.1</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<!-- Murmur only speaks standard HTTPS to its own backend, which is exempt from US export
+	     compliance. Declaring it here stops every TestFlight upload halting on the questionnaire. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
