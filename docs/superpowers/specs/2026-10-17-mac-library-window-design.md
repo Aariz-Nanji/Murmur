@@ -21,7 +21,7 @@ an endpoint, something has gone wrong.
 
 | Already there | What it gives this window |
 |---|---|
-| `MurmurAPIClient.listCaptures(in: FolderFilter)` | The middle pane. `.all`, `.unfiled`, `.folder(id)`. |
+| `MurmurAPIClient.listCaptures(in: FolderFilter)` | The middle pane. `.all`, `.unfiled`, `.folder(id)`. Each `CaptureSummary` carries `noteSummary`, so the line under a title costs no second call. |
 | `MurmurAPIClient.fetchCapture(id:)` | The right pane: a `CaptureDetail` with notes, transcript, bookmarks. |
 | `MurmurAPIClient.listFolders()` | The sidebar. `Folder` carries `name`, `displayTint` and `captureCount`. |
 | `MurmurAPIClient.regenerateNotes(captureId:)` | The Regenerate button. Returns `RegenerationRequest`, including `alreadyRunning`. |
@@ -186,19 +186,26 @@ has to remember the fallback, and the one that forgets paints a coloured folder 
 
 ### 6. `LectureList`
 
-Stamp, duration, title. Grouped as drawn: a tinted dot, `TODAY · 09:05` in tracked small caps,
-duration right-aligned, then the title.
+Stamp, duration, title, and the one-line summary under it, as drawn. Grouped as drawn too: a
+tinted dot, `TODAY · 09:05` in tracked small caps, duration right-aligned, then the title.
 
-**The one-line summary under each title is cut, because the data is not there.**
-`listCaptures` returns `[CaptureSummary]`, which has `id`, `type`, `title`, `startedAt`,
-`durationSeconds`, `status`, `hasNotes`, `noteFailure`, `folderId` — and no summary text. A note's
-summary lives on `NoteSections.summary`, reachable only through `fetchCapture(id:)`, one call per
-lecture. Firing nine detail fetches to populate a list is not a trade this window makes.
+**The summary arrives with the list.** `CaptureSummary.noteSummary` is the opening of the newest
+note's summary, clipped server-side, and one `listCaptures` fills every row with it. The other way
+to reach the same sentence is `NoteSections.summary` through `fetchCapture(id:)` — one call per
+lecture, nine round trips and nine transcripts to draw nine lines of text, which is not a trade
+this window makes. The clip is a bound on the response and sits far above what 368 points of pane
+shows, so the truncation the reader sees is always the view's own tail.
 
-The line is not left blank. It takes the status wording `CaptureCardText` already produces, so the
-row says *Writing notes…* or *Transcript only* where the mockup said a sentence about radians. That
-is more useful in a list anyway: what the user wants from a list is which lecture and whether it is
-ready.
+`noteSummary` is nil whenever there is nothing to say: a lecture recorded four minutes ago, a note
+whose template wrote no summary, a generation that failed. **Nil is not a blank line** — it falls
+back to the status wording `CaptureCardText` already produces, so the row says *Making notes…* or
+*Transcript only* rather than leaving a gap where a sentence is going to appear. That choice is one
+expression and it lives in MurmurKit, as `CaptureCardText.subtitle(for:)`, next to the stamp and
+duration functions and for the same two reasons: it is where a test can reach it, and it is what
+stops the phone and the Mac from disagreeing about what a row with no summary says.
+
+And the summary is server text like every other string here: `Text(verbatim:)`, for the reasons
+piece 7 gives.
 
 ### 7. `NoteDetailPane` and `NoteSectionViews`
 
@@ -235,7 +242,6 @@ Collected, because an implementer will otherwise try to build each of these once
 | Drawn | Reality | Resolution |
 |---|---|---|
 | `HEARD UNCERTAINLY · 2 PLACES` footer | No structured uncertainty field exists on `CaptureDetail`. Uncertainty is inline marks in transcript text. | **Cut.** Building it means a server schema, not a view. |
-| One-line summary per lecture row | Not on `CaptureSummary`; one detail fetch per row. | Replaced with existing status wording. |
 | `RECORDED ON THIS MAC` | No source field on `CaptureDetail`. | Clause dropped from the eyebrow. |
 | `32 lectures` total | No endpoint returns it; summing folders omits unfiled. | Dropped. |
 | Radian circle diagram | `diagrams` emits words, no geometry. | Text, like every other section. |
@@ -327,6 +333,9 @@ The API client goes behind the existing `CaptureSyncing` seam so no test touches
     Dock icon, and the Settings window that loses its Dock presence because the Library closed.
 12. `CaptureCardText` stamps render with a fixed calendar, reusing the existing tests rather than
     writing Mac copies of them.
+13. `subtitle(for:)` answers the summary when `noteSummary` is there and the status wording when it
+    is nil. The row's only piece of logic, pinned where it lives — and the nil case is the common
+    one for a lecture that finished a minute ago, so it is the line most rows draw first.
 
 Eyes-on, and listed so nobody claims them as covered: palette and type fidelity against the
 artboard, the sidebar's material next to `paperRaised`, column dragging and the minimum detail
@@ -357,7 +366,8 @@ open and not after it closes.
    it is open.
 2. Closing it removes the Dock icon — unless Settings or onboarding is still open, in which case it
    stays.
-3. Selecting a folder lists that folder's lectures; selecting a lecture shows its note in the
+3. Selecting a folder lists that folder's lectures, each row carrying the note's opening line
+   where there is one and its status where there is not; selecting a lecture shows its note in the
    catalogue's reading order, identical to the order the phone draws for the same note.
 4. A lecture with an unknown section key shows it under a derived heading on the Mac.
 5. Transcript toggles the body to the transcript text and back, in the same column.
