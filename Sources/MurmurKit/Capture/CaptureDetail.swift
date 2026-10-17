@@ -30,19 +30,34 @@ public struct CaptureSummary: Codable, Equatable, Sendable, Identifiable {
     /// messages and has no business on a phone. Safe to render verbatim.
     public let noteFailure: String?
 
+    /// The opening of the note's summary, or nil when there is no note to summarise.
+    ///
+    /// What a library row says under the title. It comes down with the *list*, which is the whole
+    /// point: the summary also lives on `NoteSections.summary`, but reaching it there costs one
+    /// `fetchCapture(id:)` per row — nine round trips and nine transcripts to draw nine lines.
+    ///
+    /// Clipped by the server to a few hundred characters. That clip is a bound on the response
+    /// rather than a line length, and it sits well above what one line shows, so a row's own
+    /// truncation is what a reader sees. Not a substitute for the note: a screen that wants the
+    /// summary in full has the detail, where it arrives whole.
+    ///
+    /// Nil covers every "nothing to say" case the server has — no note yet, a note whose template
+    /// wrote no summary, a generation that failed — and it is nil and never `""`. A row drawing an
+    /// empty string would leave a blank line where it had promised a sentence.
+    public let noteSummary: String?
+
     /// Which folder the user filed this in, or nil for unfiled.
     ///
     /// Optional in both senses again: unfiled is the normal state, and a server older than folders
     /// sends nothing — which must read as "unfiled", not as a decode failure that empties the
-    /// library. The synthesised `Decodable` gives that for free on an optional property; the
-    /// behaviour is asserted rather than assumed, because it is the kind of thing a hand-written
-    /// `init(from:)` added later would silently take away.
+    /// library. See `init(from:)`, which is where that tolerance now lives, and the tests that
+    /// pin it on raw bytes.
     public let folderId: String?
 
     public init(
         id: String, type: CaptureType, title: String, startedAt: Date,
         durationSeconds: Int, status: String, hasNotes: Bool, noteFailure: String? = nil,
-        folderId: String? = nil
+        noteSummary: String? = nil, folderId: String? = nil
     ) {
         self.id = id
         self.type = type
@@ -52,7 +67,45 @@ public struct CaptureSummary: Codable, Equatable, Sendable, Identifiable {
         self.status = status
         self.hasNotes = hasNotes
         self.noteFailure = noteFailure
+        self.noteSummary = noteSummary
         self.folderId = folderId
+    }
+
+    // MARK: - Coding
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, title, startedAt, durationSeconds, status, hasNotes
+        case noteFailure, noteSummary, folderId
+    }
+
+    /// Hand-written so that **no optional field can cost the user the lecture list**.
+    ///
+    /// The six fields a row cannot be drawn without are decoded strictly: without an id or a
+    /// title there is nothing to put on screen, and a response missing them is a broken response,
+    /// not an old one. Every optional below is decoded with `decodeIfPresent` *and* `try?`, which
+    /// answers nil for three different wire shapes that all mean the same thing to a row — the
+    /// key absent, as a server older than the field sends it; an explicit `null`, as today's
+    /// server sends it; and a value of a shape this build did not expect.
+    ///
+    /// That third case is the one worth hand-writing for, because this project has already
+    /// shipped it: a `subject` value the app had never heard of threw from `Folder`'s synthesised
+    /// decoder and would have emptied the folder list, the chip row and the move sheet together —
+    /// see `Folder.init(from:)`, which this mirrors. The arithmetic is the same here and the blast
+    /// radius is larger: `listCaptures` decodes `[CaptureSummary]`, so one malformed field on one
+    /// capture throws the *array*, and the library goes blank for a summary line.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        type = try container.decode(CaptureType.self, forKey: .type)
+        title = try container.decode(String.self, forKey: .title)
+        startedAt = try container.decode(Date.self, forKey: .startedAt)
+        durationSeconds = try container.decode(Int.self, forKey: .durationSeconds)
+        status = try container.decode(String.self, forKey: .status)
+        hasNotes = try container.decode(Bool.self, forKey: .hasNotes)
+
+        noteFailure = (try? container.decodeIfPresent(String.self, forKey: .noteFailure)) ?? nil
+        noteSummary = (try? container.decodeIfPresent(String.self, forKey: .noteSummary)) ?? nil
+        folderId = (try? container.decodeIfPresent(String.self, forKey: .folderId)) ?? nil
     }
 }
 

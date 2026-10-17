@@ -285,6 +285,75 @@ final class MurmurAPIClientTests: XCTestCase {
         XCTAssertNil(items.first?.noteFailure)
     }
 
+    func testListCarriesTheNoteSummaryAndDrawsNoLineWithoutOne() async throws {
+        // The present case and the nothing-to-say case in one body, because they are the two
+        // states a row has to draw: a sentence under the title, or the status wording instead.
+        let body = #"""
+        {"items":[
+          {"id":"cap_1","type":"lecture","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+           "durationSeconds":5400,"status":"ready","hasNotes":true,
+           "noteSummary":"Chirality, and why a mirror image is a different molecule."},
+          {"id":"cap_2","type":"lecture","title":"Just recorded","startedAt":"2026-08-17T09:00:00.000Z",
+           "durationSeconds":600,"status":"generating","hasNotes":false,"noteSummary":null}
+        ]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let items = try await client.listCaptures()
+
+        XCTAssertEqual(
+            items.first?.noteSummary,
+            "Chirality, and why a mirror image is a different molecule."
+        )
+        // Null is nil and not "", so a row can ask `noteSummary == nil` and get the right answer
+        // rather than drawing a blank line where it promised a sentence.
+        XCTAssertNil(items.last?.noteSummary)
+    }
+
+    func testAListWithoutTheSummaryKeyStillDecodesEveryCapture() async throws {
+        // Pinned on the bytes, and on a body that omits the key entirely — which is what every
+        // deployment older than the field sends, including whatever the user's phone is pointed
+        // at on the day the app updates first. `listBody` above is exactly that body.
+        //
+        // The failure this exists to prevent is not a nil summary. It is a thrown decode: the
+        // response decodes as `[CaptureSummary]`, so one unreadable field on one capture throws
+        // the whole array and `listCaptures` reports `unreadable capture list` — an empty library
+        // for a line of text under a title.
+        StubProtocol.handler = { [listBody] _ in (200, listBody) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let items = try await client.listCaptures()
+
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.first?.title, "Organic Chemistry")
+        XCTAssertNil(items.first?.noteSummary)
+        XCTAssertNil(items.last?.noteSummary)
+    }
+
+    func testASummaryOfAnUnexpectedShapeCostsTheLineAndNotTheList() async throws {
+        // A server bug, a proxy that rewrote the body, a field that becomes an object on a later
+        // deployment: whatever the cause, a row can lose its sentence. It must not take the other
+        // captures with it, which is what a strict decode of this field would do.
+        let body = #"""
+        {"items":[
+          {"id":"cap_1","type":"lecture","title":"Organic Chemistry","startedAt":"2026-08-18T09:00:00.000Z",
+           "durationSeconds":5400,"status":"ready","hasNotes":true,"noteSummary":{"text":"Chirality."}},
+          {"id":"cap_2","type":"lecture","title":"Standup","startedAt":"2026-08-17T09:00:00.000Z",
+           "durationSeconds":600,"status":"ready","hasNotes":true,"noteSummary":"Sprint scope."}
+        ]}
+        """#.data(using: .utf8)!
+        StubProtocol.handler = { _ in (200, body) }
+        let client = MurmurAPIClient(baseURL: base, deviceKey: "mk_test", session: makeSession())
+
+        let items = try await client.listCaptures()
+
+        XCTAssertEqual(items.count, 2)
+        XCTAssertNil(items.first?.noteSummary)
+        XCTAssertEqual(items.first?.title, "Organic Chemistry")
+        XCTAssertEqual(items.last?.noteSummary, "Sprint scope.")
+    }
+
     func testListCarriesAFailureReasonPerCapture() async throws {
         let body = #"""
         {"items":[
