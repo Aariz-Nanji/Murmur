@@ -27,10 +27,10 @@ final class HomePaneTextTests: XCTestCase {
 
     private static func capture(
         _ id: String, status: String, hasNotes: Bool, noteSummary: String? = nil,
-        folderId: String? = "f_math"
+        folderId: String? = "f_math", startedAt: Date? = nil
     ) -> CaptureSummary {
         CaptureSummary(
-            id: id, type: .lecture, title: "Lecture \(id)", startedAt: at(2026, 10, 17),
+            id: id, type: .lecture, title: "Lecture \(id)", startedAt: startedAt ?? at(2026, 10, 17),
             durationSeconds: 5520, status: status, hasNotes: hasNotes,
             noteSummary: noteSummary, folderId: folderId
         )
@@ -38,14 +38,41 @@ final class HomePaneTextTests: XCTestCase {
 
     // MARK: - The date eyebrow
 
-    /// `SATURDAY · 17 OCTOBER` (17 Oct 2026 is a Saturday; the artboard's Friday was another year's). A template rather than a format string, so the field order
-    /// and the month name come from the locale instead of being the British ones for ever.
+    /// `SATURDAY · 17 OCTOBER` (17 Oct 2026 is a Saturday; the artboard's Friday was another
+    /// year's). The weekday-then-date order is this function's; the order within the date and the
+    /// month name come from the locale, which `en_US` below proves by flipping them.
     func testTheEyebrowNamesTheWeekdayAndTheDate() {
         XCTAssertEqual(
             HomePaneText.eyebrow(
                 for: Self.at(2026, 10, 17), calendar: Self.calendar, locale: Self.locale
             ),
             "SATURDAY · 17 OCTOBER"
+        )
+    }
+
+    /// A hardcoded `"d MMMM"` would pass the en_GB case above and print `17 OCTOBER` here.
+    func testTheEyebrowFollowsTheLocalesFieldOrder() {
+        XCTAssertEqual(
+            HomePaneText.eyebrow(
+                for: Self.at(2026, 10, 17), calendar: Self.calendar,
+                locale: Locale(identifier: "en_US")
+            ),
+            "SATURDAY · OCTOBER 17"
+        )
+    }
+
+    /// 22:00 UTC on Saturday the 17th is already Sunday the 18th in Auckland (UTC+13 in October).
+    /// The eyebrow must name the calendar's day, not the system's: dropping the formatter's
+    /// `timeZone` line would print Saturday on any machine within a few hours of UTC.
+    func testTheEyebrowNamesTheCalendarsDayNotTheSystemsDay() {
+        var auckland = Self.calendar
+        auckland.timeZone = TimeZone(identifier: "Pacific/Auckland")!
+
+        XCTAssertEqual(
+            HomePaneText.eyebrow(
+                for: Self.at(2026, 10, 17, 22), calendar: auckland, locale: Self.locale
+            ),
+            "SUNDAY · 18 OCTOBER"
         )
     }
 
@@ -67,16 +94,18 @@ final class HomePaneTextTests: XCTestCase {
     /// Re-sorting here would be a second opinion about ordering, and the one the reader sees
     /// should be the one the server paginates by.
     func testRecentIsEverythingElseInTheOrderTheServerSentIt() {
+        // Deliberately not newest-first by date: a re-sort would reorder these.
+        func ready(_ id: String, _ day: Int) -> CaptureSummary {
+            Self.capture(id, status: "ready", hasNotes: true, startedAt: Self.at(2026, 10, day))
+        }
         let captures = [
             Self.capture("1", status: "generating", hasNotes: false),
-            Self.capture("2", status: "ready", hasNotes: true),
-            Self.capture("3", status: "ready", hasNotes: true),
-            Self.capture("4", status: "ready", hasNotes: true),
-            Self.capture("5", status: "ready", hasNotes: true),
+            ready("2", 3), ready("3", 9), ready("4", 5), ready("5", 12),
         ]
 
         XCTAssertEqual(HomePaneText.working(captures).map(\.id), ["1"])
         XCTAssertEqual(HomePaneText.recent(captures).map(\.id), ["2", "3", "4"])
+        XCTAssertEqual(HomePaneText.recent(captures, limit: -1), [])
     }
 
     // MARK: - The headline
@@ -153,15 +182,34 @@ final class HomePaneTextTests: XCTestCase {
         )
     }
 
-    /// A capture that is working but whose badge has no words cannot leave the row empty.
+    /// A capture whose badge has no words cannot leave the row empty.
     func testAWorkingRowWithNoBadgeWordsFallsBackToTheStatus() {
-        // `isWorking` is false for this one, so the pane would not list it — but `workingLine` is
-        // total anyway, because a half-total function is a crash waiting for a new status.
+        // `archiving` is not working, so the pane would not list it — but `workingLine` is total
+        // anyway, because a half-total function is a crash waiting for a new status.
         XCTAssertEqual(
             HomePaneText.workingLine(
                 for: Self.capture("1", status: "archiving", hasNotes: false), folderName: nil
             ),
             "archiving"
+        )
+    }
+
+    /// An empty folder name is no folder: the separator goes with it.
+    func testAnEmptyFolderNameDoesNotLeaveADanglingSeparator() {
+        XCTAssertEqual(
+            HomePaneText.workingLine(
+                for: Self.capture("1", status: "transcribing", hasNotes: false), folderName: ""
+            ),
+            "Transcribing"
+        )
+    }
+
+    /// Exact copy from the artboard.
+    func testTheFooterIsTheArtboardsCopy() {
+        XCTAssertEqual(
+            HomePaneText.footer,
+            "Murmur offers to record when it hears a class start on this Mac. "
+                + "Dictation is always on the hotkey."
         )
     }
 }

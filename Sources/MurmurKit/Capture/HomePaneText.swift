@@ -17,7 +17,7 @@ public enum HomePaneText {
 
     // MARK: - The date eyebrow
 
-    /// `FRIDAY · 17 OCTOBER`, in tracked small caps above the headline.
+    /// `SATURDAY · 17 OCTOBER`, in tracked small caps above the headline.
     ///
     /// Two templates and not one format string. `setLocalizedDateFormatFromTemplate` asks the
     /// locale which order the fields go in and which separator it uses; `"EEEE"` and `"d MMMM"`
@@ -35,10 +35,11 @@ public enum HomePaneText {
             let formatter = DateFormatter()
             formatter.locale = locale
             formatter.calendar = calendar
-            // From `calendar` and not from the formatter's default, which is the system's. In
-            // production they are the same; the moment they are not, the weekday and the date get
-            // computed against different clocks and the eyebrow names a Friday beside a Thursday's
-            // date. `CaptureCardText.time(for:...)` has the same note for the same reason.
+            // From `calendar` and not from the formatter's default, which is the system's. Both
+            // formatters here would default to the same zone, so they could not disagree with each
+            // other; the risk is the whole eyebrow disagreeing with `calendar`. A caller that
+            // hands in a pinned or non-system calendar means that calendar's today, and without
+            // this line a late-evening instant names the system's day instead.
             formatter.timeZone = calendar.timeZone
             formatter.setLocalizedDateFormatFromTemplate(template)
             return formatter.string(from: now)
@@ -71,7 +72,7 @@ public enum HomePaneText {
     public static func recent(
         _ captures: [CaptureSummary], limit: Int = 3
     ) -> [CaptureSummary] {
-        Array(captures.filter { !isWorking($0) }.prefix(limit))
+        Array(captures.filter { !isWorking($0) }.prefix(max(0, limit)))
     }
 
     // MARK: - The headline and the line under it
