@@ -1,0 +1,41 @@
+/// One of Murmur's windows.
+///
+/// Named rather than counted, because the rule below is asked about a *set* and a count cannot say
+/// which window is closing — and `WindowPresenter` has to exclude the one that is about to close,
+/// since a window still reports itself visible inside `windowWillClose`.
+public enum MurmurWindow: String, CaseIterable, Sendable, Hashable {
+    case library
+    case settings
+    case onboarding
+}
+
+/// Whether Murmur has a Dock icon and a place in Cmd-Tab.
+///
+/// Murmur's own two cases rather than `NSApplication.ActivationPolicy`, so that the decision is a
+/// value a test can read and this file needs no AppKit. `WindowPresenter` does the mapping.
+public enum ActivationPolicy: Equatable, Sendable {
+    /// Dock icon, Cmd-Tab, a real App menu.
+    case regular
+    /// Menu bar only — FR-6's normal state.
+    case accessory
+}
+
+/// When Murmur is an accessory app and when it is a regular one.
+///
+/// **Accessory only when no Murmur window is open.** Not "the Library closed, go back to
+/// accessory": Settings and onboarding can be open at the same time, and dropping to `.accessory`
+/// underneath them takes their Dock presence — and their place in Cmd-Tab — away mid-use.
+///
+/// A pure function over the set of open windows, and in its own file, because it is the one piece
+/// of this feature that can **strand a Dock icon** and the one piece that is cheap to test. Both
+/// halves of that matter: a stranded icon is a menu-bar app that looks like it is still running
+/// something, and it is invisible to anyone who does not go looking for it.
+///
+/// Note what this does *not* decide: **when** to ask. The caller applies the policy when the
+/// Library opens and whenever any Murmur window closes, so opening Settings on its own behaves
+/// exactly as it did before the Library existed.
+public enum LibraryActivation {
+    public static func policy(forOpen open: Set<MurmurWindow>) -> ActivationPolicy {
+        open.isEmpty ? .accessory : .regular
+    }
+}

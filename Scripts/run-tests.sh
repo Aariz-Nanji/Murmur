@@ -84,6 +84,7 @@ SOURCES=(
   Sources/MurmurCore/Sync/MacEnrolment.swift
   Sources/MurmurCore/Sync/MeetingSync.swift
   Sources/MurmurCore/Sync/MeetingTranscriptionPipeline.swift
+  Sources/MurmurCore/UI/Library/LibraryActivation.swift
   Sources/MurmurCore/UI/Library/LibraryModel.swift
 )
 
