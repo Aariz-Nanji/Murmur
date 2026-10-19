@@ -8,9 +8,11 @@ import XCTest
 /// the model owns and read from the test body — and it records calls because *which call was made,
 /// with which filter* is most of what there is to assert about a model whose job is fetching.
 ///
-/// `park(_:)` / `waitForArrival()` / `release()` exist for one test: selecting a second lecture
-/// while the first is still in flight. Without a gate that test is a sleep, and a sleep is a test
-/// that passes on a fast machine.
+/// Each of the three reads that can be raced has a gate: `park` holds the call, `waitFor…Arrival`
+/// returns once it has really begun, and `release` lets it answer. Without a gate every one of
+/// those tests is a sleep, and a sleep is a test that passes on a fast machine. They are per-call
+/// rather than one shared gate because two of them have to be open at the same time — a capture
+/// list parked while a second one answers is the whole point of the stale-write tests.
 private actor FakeLibraryReader: LibraryReading {
 
     var folders: [Folder] = []
@@ -21,14 +23,37 @@ private actor FakeLibraryReader: LibraryReading {
     var regeneration = RegenerationRequest(model: "premium", alreadyRunning: false)
     var regenerationError: (any Error)?
 
+    /// Per-filter answers, for the one test that needs `.all` and a folder to return *different*
+    /// lectures — a stale write that landed the right number of the wrong rows would otherwise
+    /// pass.
+    private var capturesByFilter: [FolderFilter: [CaptureSummary]] = [:]
+
     private(set) var requestedFilters: [FolderFilter] = []
     private(set) var fetchedIds: [String] = []
     private(set) var regenerateCalls: [String] = []
+
+    /// The ids whose fetch was still in flight when the model cancelled its task. What pins
+    /// `detailTask?.cancel()`, which the arrival guard would otherwise make invisible.
+    private(set) var cancelledFetchIds: [String] = []
+
+    /// The same, for the capture list: which held list calls saw cancellation. What pins that
+    /// `load()`'s two fetches are *children* of the caller's task rather than detached from it.
+    private(set) var cancelledFilters: [FolderFilter] = []
 
     private var parkedId: String?
     private var parked: CheckedContinuation<Void, Never>?
     private var arrival: CheckedContinuation<Void, Never>?
     private var hasArrived = false
+
+    private var parkedFilter: FolderFilter?
+    private var parkedList: CheckedContinuation<Void, Never>?
+    private var listArrival: CheckedContinuation<Void, Never>?
+    private var listHasArrived = false
+
+    private var parkedRegenerateId: String?
+    private var parkedRegenerate: CheckedContinuation<Void, Never>?
+    private var regenerateArrival: CheckedContinuation<Void, Never>?
+    private var regenerateHasArrived = false
 
     func seed(
         folders: [Folder] = [], captures: [CaptureSummary] = [], details: [CaptureDetail] = []
@@ -41,6 +66,11 @@ private actor FakeLibraryReader: LibraryReading {
     func fail(folders error: any Error) { folderError = error }
     func fail(captures error: any Error) { captureError = error }
     func answer(_ request: RegenerationRequest) { regeneration = request }
+
+    /// What one filter answers, overriding `captures` for that filter alone.
+    func answer(captures: [CaptureSummary], for filter: FolderFilter) {
+        capturesByFilter[filter] = captures
+    }
 
     /// Hold the fetch for `id` until `release()`.
     func park(_ id: String) { parkedId = id }
@@ -58,6 +88,36 @@ private actor FakeLibraryReader: LibraryReading {
         parked = nil
     }
 
+    /// Hold the capture list for `filter` until `releaseList()`.
+    func park(list filter: FolderFilter) { parkedFilter = filter }
+
+    func waitForListArrival() async {
+        if listHasArrived { return }
+        await withCheckedContinuation { listArrival = $0 }
+    }
+
+    func releaseList() {
+        parkedFilter = nil
+        parkedList?.resume()
+        parkedList = nil
+    }
+
+    /// Hold the *first* regenerate for `captureId` until `releaseRegenerate()`.
+    ///
+    /// One-shot on purpose: a second press that the model wrongly let through must reach the
+    /// recorder and fail an assertion, not park behind the first and hang the suite.
+    func parkRegenerate(_ captureId: String) { parkedRegenerateId = captureId }
+
+    func waitForRegenerateArrival() async {
+        if regenerateHasArrived { return }
+        await withCheckedContinuation { regenerateArrival = $0 }
+    }
+
+    func releaseRegenerate() {
+        parkedRegenerate?.resume()
+        parkedRegenerate = nil
+    }
+
     // MARK: - LibraryReading
 
     func listFolders() async throws -> [Folder] {
@@ -67,8 +127,17 @@ private actor FakeLibraryReader: LibraryReading {
 
     func listCaptures(in filter: FolderFilter) async throws -> [CaptureSummary] {
         requestedFilters.append(filter)
+        if parkedFilter == filter {
+            listHasArrived = true
+            listArrival?.resume()
+            listArrival = nil
+            await withCheckedContinuation { parkedList = $0 }
+            // See `fetchCapture`: read after the park, because cancellation is what happens while
+            // the call is held.
+            if Task.isCancelled { cancelledFilters.append(filter) }
+        }
         if let captureError { throw captureError }
-        return captures
+        return capturesByFilter[filter] ?? captures
     }
 
     func fetchCapture(id: String) async throws -> CaptureDetail {
@@ -78,6 +147,10 @@ private actor FakeLibraryReader: LibraryReading {
             arrival?.resume()
             arrival = nil
             await withCheckedContinuation { parked = $0 }
+            // Read *after* the park, because cancellation is what happens while the call is held.
+            // Task-local, so this is the model's own `detailTask` being cancelled even though the
+            // body is running on this actor's executor.
+            if Task.isCancelled { cancelledFetchIds.append(id) }
         }
         guard let detail = details[id] else { throw APIError.rejected("no such capture") }
         return detail
@@ -85,6 +158,13 @@ private actor FakeLibraryReader: LibraryReading {
 
     func regenerateNotes(captureId: String) async throws -> RegenerationRequest {
         regenerateCalls.append(captureId)
+        if parkedRegenerateId == captureId {
+            parkedRegenerateId = nil
+            regenerateHasArrived = true
+            regenerateArrival?.resume()
+            regenerateArrival = nil
+            await withCheckedContinuation { parkedRegenerate = $0 }
+        }
         if let regenerationError { throw regenerationError }
         return regeneration
     }
@@ -286,6 +366,93 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(fetched, ["cap_a", "cap_b"])
     }
 
+    /// The superseded fetch is actually cancelled, and this is the only test that says so.
+    ///
+    /// Deleting `detailTask?.cancel()` leaves every other assertion in this file green — the test
+    /// above asserts the parked fetch *did* start, so the arrival guard alone decides which lecture
+    /// ends up displayed. What the cancel buys is abandoning work nobody is waiting for, which in
+    /// production is `URLSession` dropping the transfer; here it is observed as `Task.isCancelled`
+    /// inside the held call, which is task-local and so is the model's own detail task.
+    func testTheSupersededFetchIsCancelledRatherThanLeftRunning() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(details: [Self.detail("cap_a"), Self.detail("cap_b")])
+        await fake.park("cap_a")
+        let model = LibraryModel(reader: { fake })
+
+        let first = Task { await model.select(captureId: "cap_a") }
+        await fake.waitForArrival()
+
+        // Nothing is cancelled while A is the lecture the user asked for.
+        let beforeSecondClick = await fake.cancelledFetchIds
+        XCTAssertEqual(beforeSecondClick, [])
+
+        await model.select(captureId: "cap_b")
+        await fake.release()
+        await first.value
+
+        let cancelled = await fake.cancelledFetchIds
+        XCTAssertEqual(cancelled, ["cap_a"])
+    }
+
+    /// Clicking a folder while `All lectures` is still loading keeps **the folder's** lectures.
+    ///
+    /// The mirror of the detail race, on the pane where it is likelier: opening the window fires
+    /// the `.all` list, and a user who clicks MATH a moment later can easily be answered in the
+    /// wrong order. Without `reloadCaptures`'s stale guard the late `.all` response lands under the
+    /// MATH heading — the window showing one folder's name over another folder's rows, with
+    /// nothing on screen admitting it.
+    ///
+    /// The two filters answer *different* lectures on purpose; a stale write that happened to
+    /// return the same number of rows would otherwise pass.
+    func testAFolderClickedDuringTheOpeningFetchKeepsItsOwnLectures() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(folders: [Self.mathFolder, Self.physicsFolder])
+        await fake.answer(captures: [Self.summary("cap_all", folderId: nil)], for: .all)
+        await fake.answer(captures: [Self.summary("cap_math")], for: .folder("f_math"))
+        await fake.park(list: .all)
+        let model = LibraryModel(reader: { fake })
+
+        let opening = Task { await model.load() }
+        await fake.waitForListArrival()
+
+        // The click lands before `All lectures` has answered. MATH answers at once.
+        await model.select(.folder("f_math"))
+        XCTAssertEqual(model.captures.value?.map(\.id), ["cap_math"])
+
+        // Now the opening fetch answers, late. Its rows must be dropped, not drawn.
+        await fake.releaseList()
+        await opening.value
+
+        XCTAssertEqual(model.captures.value?.map(\.id), ["cap_math"])
+        XCTAssertEqual(model.listHeading, ListHeading(title: "MATH 2010", count: 9))
+        let requested = await fake.requestedFilters
+        XCTAssertEqual(requested, [.all, .folder("f_math")])
+    }
+
+    /// A window closed mid-load takes both fetches down with it.
+    ///
+    /// `load()` runs the two reads as `async let` children, so cancelling the caller — which is
+    /// what a SwiftUI `.task {}` does when its view goes away — cancels them. Two unstructured
+    /// `Task`s, which is what this started as, do not inherit cancellation: they would outlive the
+    /// window and go on fetching for a model nothing is drawing. That is the entire argument for
+    /// the shape of `load()`, so it is asserted rather than described.
+    func testClosingTheWindowMidLoadCancelsTheFetchesRatherThanOrphaningThem() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(folders: [Self.mathFolder])
+        await fake.park(list: .all)
+        let model = LibraryModel(reader: { fake })
+
+        let opening = Task { await model.load() }
+        await fake.waitForListArrival()
+
+        opening.cancel()
+        await fake.releaseList()
+        await opening.value
+
+        let cancelled = await fake.cancelledFilters
+        XCTAssertEqual(cancelled, [.all])
+    }
+
     /// Changing folder closes the open lecture. Leaving it open would show a MATH note under a
     /// PHYS heading, which is a window lying about what the user is looking at.
     func testChangingFolderClearsTheOpenLecture() async {
@@ -364,6 +531,38 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(model.transcript, .unavailable("This lecture has no transcript."))
     }
 
+    /// The control does not invite the user to open a lecture they have just opened.
+    ///
+    /// "Open a lecture to read its transcript." is right for an empty pane and wrong for every
+    /// other state, and the wrong one is reachable on every slow click — which is exactly when the
+    /// user is looking at it. `.failed` hands back the load failure, because the reason the
+    /// transcript is out of reach is that the lecture did not open and that sentence already names
+    /// why.
+    func testTheTranscriptControlSaysTheLectureIsStillOpeningAndWhyItFailed() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(details: [Self.detail("cap_a")])
+        await fake.park("cap_a")
+        let model = LibraryModel(reader: { fake })
+
+        // The invitation is correct here, and only here.
+        XCTAssertEqual(model.transcript, .unavailable("Open a lecture to read its transcript."))
+
+        let opening = Task { await model.select(captureId: "cap_a") }
+        await fake.waitForArrival()
+        XCTAssertEqual(model.transcript, .unavailable("Still opening this lecture."))
+
+        await fake.release()
+        await opening.value
+        XCTAssertEqual(model.transcript, .available)
+
+        // A lecture that would not open names the reason instead.
+        await model.select(captureId: "cap_missing")
+        XCTAssertEqual(
+            model.transcript,
+            .unavailable("The server rejected this recording: no such capture")
+        )
+    }
+
     // MARK: - Regenerate
 
     /// `alreadyRunning: true` does **not** issue a second request.
@@ -402,6 +601,39 @@ final class LibraryModelTests: XCTestCase {
         // this window deliberately does not do.
         let fetched = await fake.fetchedIds
         XCTAssertEqual(fetched, ["cap_a", "cap_a"])
+    }
+
+    /// A second press while the first request is still on the wire does nothing.
+    ///
+    /// Distinct from the `.alreadyRunning` latch above, which closes the button *after* the server
+    /// has answered. This is the window before any answer exists — a double-click, or an impatient
+    /// second press — and `.requesting` is what closes the button through it. Nothing else in this
+    /// file ever observes that state, so without this test the case could be deleted from
+    /// `canRegenerate` and the suite would stay green.
+    func testASecondPressWhileTheFirstRequestIsOnTheWireIsIgnored() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(details: [Self.detail("cap_a")])
+        await fake.parkRegenerate("cap_a")
+        let model = LibraryModel(reader: { fake })
+
+        await model.select(captureId: "cap_a")
+        XCTAssertTrue(model.canRegenerate)
+
+        let pressed = Task { await model.regenerate() }
+        await fake.waitForRegenerateArrival()
+
+        XCTAssertEqual(model.regeneration, .requesting)
+        XCTAssertEqual(model.regeneration.note, "Asking for a new version…")
+        XCTAssertFalse(model.canRegenerate)
+
+        await model.regenerate()
+
+        await fake.releaseRegenerate()
+        await pressed.value
+
+        let calls = await fake.regenerateCalls
+        XCTAssertEqual(calls, ["cap_a"])
+        XCTAssertEqual(model.regeneration, .queued("A new version is coming, on premium."))
     }
 
     // MARK: - A Mac that was never registered

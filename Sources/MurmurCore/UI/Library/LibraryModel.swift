@@ -186,15 +186,19 @@ public final class LibraryModel {
 
     /// Both lists, at once and independently.
     ///
-    /// Two tasks rather than `async let` or two sequential awaits: a throw from one must not touch
-    /// the other, and a slow folder list must not delay the lectures. That independence is the
-    /// whole point of the three load states, so it is built in here rather than relied upon.
+    /// Concurrent rather than two sequential awaits, because a slow folder list must not delay the
+    /// lectures — that independence is the whole point of the three load states, so it is built in
+    /// here rather than relied upon. Neither call throws: each one lands its own outcome in its own
+    /// `Load`, which is what actually keeps one pane's outage out of the other.
+    ///
+    /// `async let` and not two unstructured `Task`s, and the difference is cancellation. These are
+    /// child tasks, so a window whose `.task {}` is cancelled — closed mid-fetch — cancels both
+    /// fetches with it. Two detached tasks would outlive that and go on writing into a model
+    /// nothing is drawing.
     public func load() async {
-        let folders = Task { @MainActor [weak self] in await self?.reloadFolders() }
-        let captures = Task { @MainActor [weak self] in await self?.reloadCaptures() }
-        // `_ =` because a weak-self task's value is `Void?`, not `Void`.
-        _ = await folders.value
-        _ = await captures.value
+        async let folders: Void = reloadFolders()
+        async let captures: Void = reloadCaptures()
+        _ = await (folders, captures)
     }
 
     /// The sidebar. What Retry calls when the sidebar is the pane that failed.
@@ -248,11 +252,17 @@ public final class LibraryModel {
 
     /// Open a lecture, or close the one that is open.
     ///
-    /// **Cancels the in-flight fetch, and then checks again on arrival.** Two guards rather than
-    /// one, because they catch different things: the cancellation stops work that has not started,
-    /// and the `selectedCaptureId` check drops a response that was already on the wire. Clicking
-    /// three lectures quickly must end on the third; without this the slowest response wins, which
-    /// looks like the window picking a lecture at random.
+    /// **The check on arrival is what decides which lecture wins.** `selectedCaptureId ==
+    /// captureId` on the way back drops a response that was already on the wire: clicking three
+    /// lectures quickly must end on the third, and without that check the slowest response wins,
+    /// which looks like the window picking a lecture at random.
+    ///
+    /// `detailTask?.cancel()` does **not** decide that outcome, and the comment this replaces
+    /// claimed it did. A fetch that has already reached the network answers anyway — the arrival
+    /// check is what ignores it. The cancel earns its line by abandoning the work rather than by
+    /// picking the winner: `URLSession` stops a transfer nobody is waiting for any more.
+    /// `LibraryModelTests` asserts the abandoned fetch really does observe cancellation, so
+    /// deleting the line is a test failure rather than a silent extra download per click.
     public func select(captureId: String?) async {
         detailTask?.cancel()
         detailTask = nil
@@ -391,19 +401,33 @@ public final class LibraryModel {
 
     /// Whether the Transcript control can be pressed, and what to say when it cannot.
     ///
-    /// `CaptureDetail.transcript` is null while a capture is still syncing *and* for a capture
-    /// whose transcript never arrived, so the status is what separates "on its way" from "there
-    /// isn't one". Both are shown as a disabled control with a reason, never as a missing one.
+    /// One switch over all four load states, because every one of them is a different sentence and
+    /// a control that is disabled without saying why is the thing this type exists to prevent.
+    ///
+    /// With a lecture open, `CaptureDetail.transcript` is null while a capture is still syncing
+    /// *and* for a capture whose transcript never arrived, so the status is what separates "on its
+    /// way" from "there isn't one".
+    ///
+    /// With no lecture open there are still two cases, and conflating them was a bug: a detail
+    /// pane that is `.loading` must not say "Open a lecture", because the user has just opened one
+    /// and is waiting. `.failed` hands back the load failure itself — the reason the transcript is
+    /// out of reach is that the lecture did not open, and that sentence already names why.
     public var transcript: TranscriptAvailability {
-        guard let detail = detail.value else {
+        switch detail {
+        case .idle:
             return .unavailable("Open a lecture to read its transcript.")
-        }
-        if detail.transcript != nil { return .available }
-        switch detail.status {
-        case "syncing", "transcribing":
-            return .unavailable("The transcript has not arrived from this lecture yet.")
-        default:
-            return .unavailable("This lecture has no transcript.")
+        case .loading:
+            return .unavailable("Still opening this lecture.")
+        case .failed(let message):
+            return .unavailable(message)
+        case .loaded(let detail):
+            if detail.transcript != nil { return .available }
+            switch detail.status {
+            case "syncing", "transcribing":
+                return .unavailable("The transcript has not arrived from this lecture yet.")
+            default:
+                return .unavailable("This lecture has no transcript.")
+            }
         }
     }
 
