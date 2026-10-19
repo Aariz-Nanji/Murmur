@@ -1,0 +1,425 @@
+import Foundation
+import MurmurKit
+import Observation
+
+/// What one pane knows, and whether it knows it yet.
+///
+/// Four cases and not an optional with a flag beside it: `.idle` and `.loading` are different
+/// screens, and `.loaded([])` and `.failed` are *very* different screens — "this folder is empty"
+/// against "something is broken" — which is the distinction a `[Folder]?` cannot carry.
+public enum Load<Value: Equatable & Sendable>: Equatable, Sendable {
+    case idle
+    case loading
+    case loaded(Value)
+    case failed(String)
+
+    public var value: Value? {
+        if case .loaded(let value) = self { return value }
+        return nil
+    }
+
+    public var isLoaded: Bool {
+        if case .loaded = self { return true }
+        return false
+    }
+
+    /// The reason, in a sentence meant to be shown, or nil when nothing is wrong.
+    public var failure: String? {
+        if case .failed(let message) = self { return message }
+        return nil
+    }
+}
+
+/// Which slice of the library the window is showing.
+///
+/// Two cases, not three: `FolderFilter` offers `.unfiled` and the artboard does not draw a row for
+/// it. Unfiled lectures are still reachable through `All lectures`, and a sidebar row that most
+/// users would never have anything in is a row that only has to be explained.
+public enum LibrarySelection: Equatable, Hashable, Sendable {
+    case all
+    case folder(String)
+
+    /// The wire filter. `.all` maps to `.all`, whose `queryValue` is **nil** — the parameter is
+    /// omitted entirely. An empty `?folderId=` is `400 invalid_folder_id`, which is why this goes
+    /// through `FolderFilter` rather than through a `String?`.
+    public var filter: FolderFilter {
+        switch self {
+        case .all: return .all
+        case .folder(let id): return .folder(id)
+        }
+    }
+}
+
+/// Whether the Transcript control can be pressed, and what to say when it cannot.
+///
+/// The reason travels with the unavailability because the control is **disabled rather than
+/// hidden**: a control that disappears says nothing about why, and "still syncing" and "there
+/// isn't one" are different answers to the same click.
+public enum TranscriptAvailability: Equatable, Sendable {
+    case available
+    case unavailable(String)
+
+    public var isAvailable: Bool { self == .available }
+
+    public var reason: String? {
+        if case .unavailable(let reason) = self { return reason }
+        return nil
+    }
+}
+
+/// What has happened to the Regenerate button.
+///
+/// `alreadyRunning` is its own case rather than a flag on `.queued`, because it is the one answer
+/// that must **latch**: with a job already in flight the button has to stop offering, or the next
+/// press costs another round trip to be told the same thing.
+public enum Regeneration: Equatable, Sendable {
+    case idle
+    case requesting
+    case queued(String)
+    case alreadyRunning(String)
+    case failed(String)
+
+    /// The sentence to show beside the button, or nil when there is nothing to say.
+    public var note: String? {
+        switch self {
+        case .idle: return nil
+        case .requesting: return "Asking for a new version…"
+        case .queued(let note), .alreadyRunning(let note), .failed(let note): return note
+        }
+    }
+}
+
+/// One row of the folder sidebar.
+///
+/// A flat value rather than a `Folder?`, so the pinned `All lectures` row and a real folder are
+/// the same shape to the view — which is what stops the sidebar from being an `if` around two
+/// nearly identical row bodies. `tint` nil and `count` nil are both specific to that first row and
+/// both deliberate; see `LibraryModel.sidebarRows`.
+public struct SidebarRow: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    /// The colour of the 9×9 square. Nil for `All lectures`, which the artboard draws as a muted
+    /// neutral square rather than in any folder's colour — it is a view of the library, not a
+    /// seventh folder.
+    public let tint: FolderTint?
+    /// The server-computed `captureCount`. Nil for `All lectures`, for which no call returns one.
+    public let count: Int?
+    public let selection: LibrarySelection
+}
+
+/// The lecture list's heading: a name, and a count when there honestly is one.
+public struct ListHeading: Equatable, Sendable {
+    public let title: String
+    public let count: Int?
+
+    public init(title: String, count: Int?) {
+        self.title = title
+        self.count = count
+    }
+}
+
+/// Everything the Library window knows, and the only place in it that can be tested.
+///
+/// **This file must not import SwiftUI**, and the reason is testability rather than taste.
+/// `Scripts/run-tests.sh` compiles its `SOURCES` list into one flat module; a model whose state is
+/// expressed in `Color` or in SwiftUI property wrappers is a model nothing checks, which is the
+/// same argument that put `CaptureCardText` and `NoteSectionOrder` in MurmurKit. `@Observable`
+/// comes from `Observation` and is fine — `MeetingWatcher` is already in `SOURCES` and already
+/// uses it.
+///
+/// ### Three load states, not one
+///
+/// A folder list that arrives while the capture list fails must leave the sidebar usable. One
+/// spinner for the whole window turns a partial outage into a blank screen, and the Mac in a
+/// lecture hall is frequently offline — so this is the common path rather than an edge case.
+///
+/// ### No cache
+///
+/// The window fetches on open. That is one well-understood round trip rather than a cache that can
+/// disagree with the server; a cache is worth designing once there is something to reconcile it
+/// against, and today it would only add a way for the Mac to show a note that no longer exists.
+@Observable
+@MainActor
+public final class LibraryModel {
+
+    /// What to say when this Mac has never been registered.
+    ///
+    /// A `static` so the test and the model cannot disagree about the wording, and so the sentence
+    /// names the one thing the user can do about it.
+    public static let notConnected = "This Mac is not connected to Murmur. Register it in Settings."
+
+    public private(set) var folders: Load<[Folder]> = .idle
+    public private(set) var captures: Load<[CaptureSummary]> = .idle
+    public private(set) var detail: Load<CaptureDetail> = .idle
+
+    public private(set) var selection: LibrarySelection = .all
+    public private(set) var selectedCaptureId: String?
+    public private(set) var regeneration: Regeneration = .idle
+
+    /// Whether the detail pane is showing the transcript instead of the note.
+    ///
+    /// **A toggle, not a sheet.** It swaps the body in the same column with the header and toolbar
+    /// unchanged: a note and its transcript are two readings of one thing, and a modal over the top
+    /// makes comparing them a sequence of dismissals. Reset by every selection change, because
+    /// "show me the transcript" is a question about the lecture the user was reading.
+    public var isShowingTranscript = false
+
+    /// Asked per call rather than stored, so enrolling and signing out both take effect at once.
+    ///
+    /// A client built once at init would memoise whichever answer the Keychain gave the first time
+    /// the window opened — `nil` for ever if that was before enrolment. `AppState.meetingSync`
+    /// carries the long version of this argument; the symptom there was lectures with nowhere
+    /// durable to go, and here it is a window that is permanently not connected.
+    private let reader: @MainActor () -> (any LibraryReading)?
+
+    /// The in-flight detail fetch, so the next selection can cancel it.
+    ///
+    /// `@ObservationIgnored` because nothing on screen depends on *which* task this is, and a
+    /// stored property `@Observable` is watching must not be written while a view is being drawn.
+    @ObservationIgnored private var detailTask: Task<Void, Never>?
+
+    public init(reader: @escaping @MainActor () -> (any LibraryReading)?) {
+        self.reader = reader
+    }
+
+    // MARK: - Fetching
+
+    /// Both lists, at once and independently.
+    ///
+    /// Two tasks rather than `async let` or two sequential awaits: a throw from one must not touch
+    /// the other, and a slow folder list must not delay the lectures. That independence is the
+    /// whole point of the three load states, so it is built in here rather than relied upon.
+    public func load() async {
+        let folders = Task { @MainActor [weak self] in await self?.reloadFolders() }
+        let captures = Task { @MainActor [weak self] in await self?.reloadCaptures() }
+        // `_ =` because a weak-self task's value is `Void?`, not `Void`.
+        _ = await folders.value
+        _ = await captures.value
+    }
+
+    /// The sidebar. What Retry calls when the sidebar is the pane that failed.
+    public func reloadFolders() async {
+        guard let reader = reader() else {
+            folders = .failed(Self.notConnected)
+            return
+        }
+        folders = .loading
+        do {
+            folders = .loaded(try await reader.listFolders())
+        } catch {
+            folders = .failed(Self.message(for: error))
+        }
+    }
+
+    /// The lecture list for whatever is selected. What Retry calls when the list is the pane that
+    /// failed.
+    ///
+    /// Guarded against a stale write for the same reason the detail fetch is: a slow response for
+    /// MATH must not land in a window that has moved to PHYS.
+    public func reloadCaptures() async {
+        guard let reader = reader() else {
+            captures = .failed(Self.notConnected)
+            return
+        }
+        let requested = selection
+        captures = .loading
+        do {
+            let items = try await reader.listCaptures(in: requested.filter)
+            guard requested == selection else { return }
+            captures = .loaded(items)
+        } catch {
+            guard requested == selection else { return }
+            captures = .failed(Self.message(for: error))
+        }
+    }
+
+    // MARK: - Selection
+
+    /// Show a different folder, or everything.
+    ///
+    /// Clears the open lecture first. Keeping it would draw a MATH note under a PHYS heading —
+    /// a window lying about what is on screen — and the lecture is not in the new list anyway.
+    public func select(_ selection: LibrarySelection) async {
+        guard selection != self.selection else { return }
+        self.selection = selection
+        await select(captureId: nil)
+        await reloadCaptures()
+    }
+
+    /// Open a lecture, or close the one that is open.
+    ///
+    /// **Cancels the in-flight fetch, and then checks again on arrival.** Two guards rather than
+    /// one, because they catch different things: the cancellation stops work that has not started,
+    /// and the `selectedCaptureId` check drops a response that was already on the wire. Clicking
+    /// three lectures quickly must end on the third; without this the slowest response wins, which
+    /// looks like the window picking a lecture at random.
+    public func select(captureId: String?) async {
+        detailTask?.cancel()
+        detailTask = nil
+        selectedCaptureId = captureId
+        isShowingTranscript = false
+        regeneration = .idle
+
+        guard let captureId else {
+            detail = .idle
+            return
+        }
+        guard let reader = reader() else {
+            detail = .failed(Self.notConnected)
+            return
+        }
+
+        detail = .loading
+        let task = Task { @MainActor [weak self] in
+            do {
+                let fetched = try await reader.fetchCapture(id: captureId)
+                guard let self, self.selectedCaptureId == captureId else { return }
+                self.detail = .loaded(fetched)
+            } catch {
+                guard let self, self.selectedCaptureId == captureId else { return }
+                self.detail = .failed(Self.message(for: error))
+            }
+        }
+        detailTask = task
+        await task.value
+    }
+
+    // MARK: - Regenerate
+
+    /// Whether the button can be pressed.
+    ///
+    /// False for every state in which a job is or may be in flight, which is what makes
+    /// `.alreadyRunning` latch.
+    public var canRegenerate: Bool {
+        guard detail.isLoaded else { return false }
+        switch regeneration {
+        case .idle, .failed: return true
+        case .requesting, .queued, .alreadyRunning: return false
+        }
+    }
+
+    /// Ask for a new set of notes, once.
+    ///
+    /// **One refetch, and no polling.** Generation takes minutes; the result is visible on the next
+    /// fetch or the next open. Polling is a parameter later, not a redesign, and a spinner that
+    /// runs for four minutes is not a better answer than a sentence.
+    public func regenerate() async {
+        guard canRegenerate, let captureId = selectedCaptureId else { return }
+        guard let reader = reader() else {
+            regeneration = .failed(Self.notConnected)
+            return
+        }
+
+        regeneration = .requesting
+        do {
+            let request = try await reader.regenerateNotes(captureId: captureId)
+            if request.alreadyRunning {
+                regeneration = .alreadyRunning("A new version is already on the way.")
+            } else if let model = request.model {
+                regeneration = .queued("A new version is coming, on \(model).")
+            } else {
+                // A deployment older than the field answers 202 with neither. Queued, model
+                // unknown — which is what the phone assumed before the field existed.
+                regeneration = .queued("A new version is coming.")
+            }
+            await refreshDetail()
+        } catch {
+            regeneration = .failed(Self.message(for: error))
+        }
+    }
+
+    /// Re-read the open lecture without disturbing the selection or the regeneration note.
+    ///
+    /// Not `select(captureId:)`, which resets both — calling it here would wipe the sentence the
+    /// user is being shown by the button they just pressed.
+    ///
+    /// The empty `catch` is deliberate and is the only one in this file: the regenerate itself
+    /// succeeded, so reporting a failed refetch as a failure would tell the user their press did
+    /// not work when it did. The pane keeps the note they are reading and the next open shows the
+    /// new version.
+    private func refreshDetail() async {
+        guard let captureId = selectedCaptureId, let reader = reader() else { return }
+        do {
+            let fetched = try await reader.fetchCapture(id: captureId)
+            guard selectedCaptureId == captureId else { return }
+            detail = .loaded(fetched)
+        } catch {
+            // Intentionally ignored. See above.
+        }
+    }
+
+    // MARK: - What the panes draw
+
+    /// `All lectures`, then every folder.
+    ///
+    /// **`All lectures` carries no count.** No call returns one: summing `captureCount` across
+    /// folders omits unfiled captures, and counting the loaded page is the mistake `Folder`'s doc
+    /// comment warns about — a 500-lecture library reported as however many made this page. The
+    /// artboard's `32` under the wordmark and `32` on the row are both dropped for that reason.
+    ///
+    /// Tint comes from `displayTint`, **never** from the optional `tint`. A view that reaches for
+    /// the optional has to remember the fallback, and the one that forgets paints a coloured folder
+    /// as unfiled.
+    public var sidebarRows: [SidebarRow] {
+        var rows = [SidebarRow(
+            id: "all", title: "All lectures", tint: nil, count: nil, selection: .all
+        )]
+        rows += (folders.value ?? []).map { folder in
+            SidebarRow(
+                id: folder.id, title: folder.name, tint: folder.displayTint,
+                count: folder.captureCount, selection: .folder(folder.id)
+            )
+        }
+        return rows
+    }
+
+    /// The lecture list's heading.
+    ///
+    /// A folder's count is the server's `captureCount` and is honest; `All lectures` has none, for
+    /// the reason above. The `"Lectures"` fallback covers a selected folder the sidebar cannot
+    /// name because the folder list failed — unreachable through the UI today, since a failed
+    /// sidebar has no folder rows to click.
+    public var listHeading: ListHeading {
+        switch selection {
+        case .all:
+            return ListHeading(title: "All lectures", count: nil)
+        case .folder(let id):
+            let folder = folders.value?.first { $0.id == id }
+            return ListHeading(title: folder?.name ?? "Lectures", count: folder?.captureCount)
+        }
+    }
+
+    /// Whether the Transcript control can be pressed, and what to say when it cannot.
+    ///
+    /// `CaptureDetail.transcript` is null while a capture is still syncing *and* for a capture
+    /// whose transcript never arrived, so the status is what separates "on its way" from "there
+    /// isn't one". Both are shown as a disabled control with a reason, never as a missing one.
+    public var transcript: TranscriptAvailability {
+        guard let detail = detail.value else {
+            return .unavailable("Open a lecture to read its transcript.")
+        }
+        if detail.transcript != nil { return .available }
+        switch detail.status {
+        case "syncing", "transcribing":
+            return .unavailable("The transcript has not arrived from this lecture yet.")
+        default:
+            return .unavailable("This lecture has no transcript.")
+        }
+    }
+
+    /// The name of the folder a capture is filed in, or nil for unfiled — and nil, too, while the
+    /// folder list has not arrived, which is why every caller treats a missing name as "unfiled"
+    /// and draws one component fewer rather than a placeholder.
+    public func folderName(for folderId: String?) -> String? {
+        guard let folderId else { return nil }
+        return folders.value?.first { $0.id == folderId }?.name
+    }
+
+    /// A sentence to show, from an error.
+    ///
+    /// `APIError.errorDescription` where there is one, because those sentences name the reason and
+    /// say whether it will retry — which is the whole content of a Retry pane.
+    private static func message(for error: any Error) -> String {
+        (error as? APIError)?.errorDescription ?? error.localizedDescription
+    }
+}
