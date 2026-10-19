@@ -143,4 +143,31 @@ final class NoteSectionOrderTests: XCTestCase {
         XCTAssertEqual(SectionCatalogue.heading(for: "definitions"), "Definitions")
         XCTAssertEqual(SectionCatalogue.heading(for: "examQuestions"), "Practice questions")
     }
+
+    /// What the Mac's renderer is handed for a key this build has never heard of: a `.subject`
+    /// case, carrying its records, under a **derived** heading.
+    ///
+    /// Spec test 9. `testAnUnknownSectionReadsLastRatherThanNotAtAll` above already pins the
+    /// *order*; this pins the *shape and the words*, which is what the renderer switches on — a
+    /// generic case and a heading, never a drop. `isKnown` is asked as well because a derived
+    /// heading can legitimately equal a written one, so equality alone would not prove the
+    /// fallback ran.
+    ///
+    /// There is no Mac-specific assertion to make about reading order (spec test 8):
+    /// `NoteSections` is platform-neutral, so there is exactly one order and
+    /// `testAMathsNotePutsItsQuestionsAfterTheMaterialTheyTest` is it. Writing a Mac copy would
+    /// create a second expectation that could drift from the first.
+    func testAnUnknownKeyReachesTheRendererAsASubjectSectionWithADerivedHeading() throws {
+        let sections = try JSONDecoder().decode(NoteSections.self, from: Data("""
+        {"practicalWriteUps":[{"apparatus":"Bunsen burner","method":"Heat gently"}]}
+        """.utf8))
+
+        guard case .subject(let section) = try XCTUnwrap(sections.inReadingOrder.first) else {
+            return XCTFail("an unknown key must arrive as .subject, not be dropped")
+        }
+        XCTAssertEqual(section.key, "practicalWriteUps")
+        XCTAssertEqual(section.items.count, 1)
+        XCTAssertFalse(SectionCatalogue.isKnown("practicalWriteUps"))
+        XCTAssertEqual(SectionCatalogue.heading(for: "practicalWriteUps"), "Practical write ups")
+    }
 }

@@ -191,6 +191,26 @@ public enum CaptureCardText {
         parts.append(duration(seconds: durationSeconds))
         return parts.joined(separator: " · ").uppercased(with: locale)
     }
+
+    // MARK: - Where an outline item begins
+
+    /// `04:10` — where in the recording an outline item begins.
+    ///
+    /// Zero-padded minutes so a column of these lines up in the outline's marker lane; tabular
+    /// figures do the rest. Past an hour it grows a field rather than reporting `91:05`, which is
+    /// a number the reader has to divide — the same argument `duration(seconds:)` makes about
+    /// `80 min`.
+    ///
+    /// Guarded, for `duration(seconds:)`'s reason: `OutlineItem.startMs` is optional and
+    /// server-supplied, and a negative value would otherwise print `-1:-10`.
+    public static func timestamp(ms: Int) -> String {
+        let total = max(0, ms) / 1000
+        let minutes = total / 60
+        let seconds = total % 60
+        if minutes < 60 { return String(format: "%02d:%02d", minutes, seconds) }
+        return String(format: "%d:%02d:%02d", minutes / 60, minutes % 60, seconds)
+    }
+
 }
 
 /// The pill on a card: what is happening to this recording, in two or three words.

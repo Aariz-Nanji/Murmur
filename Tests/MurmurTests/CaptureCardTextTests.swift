@@ -476,4 +476,26 @@ final class CaptureCardTextTests: XCTestCase {
             noteFailure: noteFailure
         )
     }
+
+    // MARK: - An outline item's timestamp
+
+    /// `mm:ss`, zero-padded, so a column of them lines up — the outline's marker lane.
+    func testATimestampIsMinutesAndSeconds() {
+        XCTAssertEqual(CaptureCardText.timestamp(ms: 250_000), "04:10")
+        XCTAssertEqual(CaptureCardText.timestamp(ms: 0), "00:00")
+        XCTAssertEqual(CaptureCardText.timestamp(ms: 2_822_000), "47:02")
+    }
+
+    /// Past an hour it grows a field rather than reporting `91:05`, which is a number the reader
+    /// has to divide — the same argument `duration(seconds:)` makes.
+    func testATimestampPastAnHourGrowsAField() {
+        XCTAssertEqual(CaptureCardText.timestamp(ms: 3_661_000), "1:01:01")
+    }
+
+    /// Guarded rather than trusted, exactly as `duration(seconds:)` is: a negative `startMs` would
+    /// otherwise print `-1:-10` once the format string got hold of it.
+    func testANegativeTimestampIsZero() {
+        XCTAssertEqual(CaptureCardText.timestamp(ms: -5_000), "00:00")
+    }
+
 }
