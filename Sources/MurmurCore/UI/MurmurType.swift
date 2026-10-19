@@ -64,10 +64,55 @@ enum MurmurFontFace: String {
     /// instead of keeping it in another typeface.
     var isAvailable: Bool { NSFont(name: rawValue, size: 12) != nil }
 
+    /// The face as an `NSFont` at a literal point size, with tabular figures if asked.
+    ///
+    /// Tabular figures are requested as a font-descriptor feature (`kNumberSpacingType` /
+    /// `kMonospacedNumbersSelector`) and the font is rebuilt from that descriptor. SwiftUI's
+    /// `Font.monospacedDigit()` is not an option: it is defined against the system font and does
+    /// nothing to a `Font` built from a custom face, so the columns this ramp exists to align
+    /// would silently stay in Inter's proportional figures. A face without the feature is
+    /// unharmed, since the descriptor resolves to the same font.
+    ///
+    /// When the file is missing the result is the system font at `systemFallback`'s weight, and
+    /// the digit request is still honoured, through the system's own tabular variant.
+    func nsFont(size: CGFloat, monospacedDigits: Bool = false) -> NSFont {
+        guard let base = NSFont(name: rawValue, size: size) else {
+            let weight = NSFont.Weight(systemFallback)
+            return monospacedDigits
+                ? .monospacedDigitSystemFont(ofSize: size, weight: weight)
+                : .systemFont(ofSize: size, weight: weight)
+        }
+        guard monospacedDigits else { return base }
+
+        let descriptor = base.fontDescriptor.addingAttributes([
+            .featureSettings: [[
+                NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+                NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector,
+            ]],
+        ])
+        return NSFont(descriptor: descriptor, size: size) ?? base
+    }
+
     /// The face at a literal point size. No Dynamic Type scaling: this is a desktop window with a
     /// real titlebar, and the artboard's sizes are the sizes.
-    func font(size: CGFloat) -> Font {
-        isAvailable ? .custom(rawValue, fixedSize: size) : .system(size: size, weight: systemFallback)
+    ///
+    /// Built from `nsFont` rather than `Font.custom`, because `Font.custom` cannot carry the
+    /// tabular-figures feature. `Font(_: CTFont)` keeps the descriptor, so the feature survives
+    /// into SwiftUI.
+    func font(size: CGFloat, monospacedDigits: Bool = false) -> Font {
+        Font(nsFont(size: size, monospacedDigits: monospacedDigits) as CTFont)
+    }
+}
+
+private extension NSFont.Weight {
+    init(_ weight: Font.Weight) {
+        switch weight {
+        case .black: self = .black
+        case .heavy: self = .heavy
+        case .semibold: self = .semibold
+        case .medium: self = .medium
+        default: self = .regular
+        }
     }
 }
 
@@ -100,10 +145,7 @@ struct MurmurTextStyle {
         self.monospacedDigits = monospacedDigits
     }
 
-    var font: Font {
-        let base = face.font(size: size)
-        return monospacedDigits ? base.monospacedDigit() : base
-    }
+    var font: Font { face.font(size: size, monospacedDigits: monospacedDigits) }
 
     /// What to pass to `lineSpacing`, derived rather than guessed.
     ///
