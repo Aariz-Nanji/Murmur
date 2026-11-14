@@ -43,6 +43,11 @@ struct MenuBarView: View {
 
         Divider()
 
+        Button("Lectures…") {
+            WindowPresenter.library.show()
+        }
+        .keyboardShortcut("l", modifiers: .command)
+
         Button("Settings…") {
             WindowPresenter.settings.show()
         }

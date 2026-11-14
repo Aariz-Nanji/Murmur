@@ -51,6 +51,13 @@ final class LibraryActivationTests: XCTestCase {
         XCTAssertEqual(LibraryActivation.policy(forOpen: Set()), .accessory)
     }
 
+    /// "Show in Dock" is a floor: on, the app stays regular with every window closed.
+    func testShowInDockIsAFloor() {
+        XCTAssertEqual(LibraryActivation.policy(forOpen: [], showInDock: true), .regular)
+        XCTAssertEqual(LibraryActivation.policy(forOpen: [.library], showInDock: true), .regular)
+        XCTAssertEqual(LibraryActivation.policy(forOpen: [], showInDock: false), .accessory)
+    }
+
     private func combinations<T>(of items: [T], taking count: Int) -> [[T]] {
         guard count > 0 else { return [[]] }
         guard let first = items.first else { return [] }

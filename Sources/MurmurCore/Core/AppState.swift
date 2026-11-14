@@ -88,6 +88,22 @@ public final class AppState {
         }
     }
 
+    /// A reader for the Library window, or nil until this Mac has been registered.
+    ///
+    /// Built per call rather than cached, and the difference is the bug `meetingSync` above spends
+    /// a paragraph on: one read before enrolment would memoise `nil` for the life of the process,
+    /// and the window would be permanently "not connected" to a Mac that registered a minute
+    /// later. `MurmurAPIClient` is a value type whose doc comment says call sites construct it
+    /// freely — the `URLSession` is a shared static, so there is nothing per-client to leak.
+    ///
+    /// No cache object here, unlike `meetingSync`: that one wraps a `SyncQueue` with files on disk
+    /// and a lifetime, and this is four stateless reads.
+    public var libraryReader: (any LibraryReading)? {
+        MacEnrolment.deviceKey.map {
+            MurmurAPIClient(baseURL: MacEnrolment.baseURL, deviceKey: $0)
+        }
+    }
+
     /// What this Mac is still holding: classes that have not reached the server, and classes that
     /// have not been transcribed. Drawn by the menu bar through `WaitingSectionText`.
     ///
@@ -362,11 +378,19 @@ public final class AppState {
         }
     }
 
-    /// Accessory (menu bar only) or regular (Dock icon + ⌘-Tab), per the user's preference.
-    public func applyActivationPolicy() {
-        let policy: NSApplication.ActivationPolicy = settings.showInDock ? .regular : .accessory
-        NSApp.setActivationPolicy(policy)
-        murmurLog(.info, Log.app, "app", "activation policy: \(settings.showInDock ? "regular (Dock icon)" : "accessory (menu bar only)")")
+    /// Accessory (menu bar only) or regular (Dock icon + ⌘-Tab).
+    ///
+    /// **The one place that decides.** `showInDock` is a floor: the app is `.regular` if the user
+    /// asked for a Dock icon *or* any Murmur window is open (`LibraryActivation`), and `.accessory`
+    /// otherwise. Callers that know a window is closing pass the open set themselves.
+    public func applyActivationPolicy(openWindows: Set<MurmurWindow>? = nil) {
+        let open = openWindows ?? WindowPresenter.openWindows()
+        let policy = LibraryActivation.policy(forOpen: open, showInDock: settings.showInDock)
+        switch policy {
+        case .regular: NSApp.setActivationPolicy(.regular)
+        case .accessory: NSApp.setActivationPolicy(.accessory)
+        }
+        murmurLog(.info, Log.app, "app", "activation policy: \(policy == .regular ? "regular (Dock icon)" : "accessory (menu bar only)")")
     }
 
     // MARK: - Architecture check (PRD §2)

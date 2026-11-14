@@ -31,11 +31,18 @@ public enum ActivationPolicy: Equatable, Sendable {
 /// halves of that matter: a stranded icon is a menu-bar app that looks like it is still running
 /// something, and it is invisible to anyone who does not go looking for it.
 ///
+/// **`showInDock` is a floor, not a competing authority.** The user's "Show in Dock" setting and
+/// the open windows both bear on the same state, so this is the single rule that combines them:
+/// regular if the setting is on or any window is open. `AppState.applyActivationPolicy` is the only
+/// caller that touches `NSApp`; `WindowPresenter` only supplies the open set.
+///
 /// Note what this does *not* decide: **when** to ask. The caller applies the policy when the
 /// Library opens and whenever any Murmur window closes, so opening Settings on its own behaves
 /// exactly as it did before the Library existed.
 public enum LibraryActivation {
-    public static func policy(forOpen open: Set<MurmurWindow>) -> ActivationPolicy {
-        open.isEmpty ? .accessory : .regular
+    public static func policy(
+        forOpen open: Set<MurmurWindow>, showInDock: Bool = false
+    ) -> ActivationPolicy {
+        showInDock || !open.isEmpty ? .regular : .accessory
     }
 }
