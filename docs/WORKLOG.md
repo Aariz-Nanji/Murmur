@@ -1,7 +1,7 @@
 # Murmur WORKLOG
 
 One file to resume from, in any session. Newest facts win. Mark decisions Claude made alone as "Claude, unconfirmed".
-Last updated: 2026-11-14. Branch `main`, HEAD `277397f` (merge of `backend-skeleton`, pushed).
+Last updated: 2026-11-14. Branch `main`, HEAD is the latest commit on `main` (pushed; see `git log`). GitHub default branch is `main`.
 
 ---
 
@@ -12,7 +12,7 @@ Last updated: 2026-11-14. Branch `main`, HEAD `277397f` (merge of `backend-skele
 - Tests at HEAD: `swift test` 776/0, harness 773.
 - NOT done: the eyes-on walk of the 20 manual checks (section 8). Nobody has looked at the window since the fix wave, except one Dark Mode screenshot.
 - Integrated: `backend-skeleton` was merged into `main` as `277397f` (--no-ff, no conflicts). Tests were 776 before and 773 (harness) after the merge. `git push origin main` created `origin/main`; the remote had no main branch before.
-- The remote's default branch (origin/HEAD) still points at `backend-skeleton`. You may want to change GitHub's default branch to `main`.
+- The remote's default branch is now `main` (switched 2026-11-14; `origin/HEAD` points at `origin/main`). The `gh` active account is `aariz-nanji`.
 - The local `backend-skeleton` was kept: `git branch -d` refused because `origin/backend-skeleton` is stale at `6f7ccdd`. The local branch is fully merged into `main`. New work branches from `main`.
 - The SDD scratch folder `.superpowers/sdd/2026-10-17-mac-library-window` was deleted after the merge.
 - Redesign: every requested design deliverable is complete in Paper ("Murmur — Redesign") across website, iOS, desktop and widgets. **Direction D (Pastel Cards) is chosen for all surfaces and will be built**, borrowing A/C's stage strip for processing clarity. D ships dark-only for now.
@@ -20,11 +20,10 @@ Last updated: 2026-11-14. Branch `main`, HEAD `277397f` (merge of `backend-skele
 
 ### Next steps
 1. The D design system and build plan (in progress): `DESIGN.md` and `docs/superpowers/plans/2026-11-14-pastel-cards-redesign.md`.
-2. iOS onboarding, Settings and the Lock Screen recording design (in progress on `p-3-0`), covering the privacy and mark-label settings and the Action Button / Live Activity feature (decision 21).
-3. Switch the GitHub default branch to `main` (decision 20, pending): run `gh auth switch -u aariz-nanji` then `gh repo edit --default-branch main` and `git remote set-head origin -a`, or use the web UI (Settings → General → Default branch).
-4. Run the manual checks by eye (section 8): start with 18, 19, 20, then 3, 4, 13; step 15 needs rewording first (plan defect).
-5. Update the library spec for search plus the new server search endpoint (search overrides the spec's exclusion; note text and transcripts need backend work).
-6. Optional: clear SHOULD/DEFER items in section 7; drop `Figtree-SemiBold.ttf` and `Figtree-Bold.ttf` into `Resources/Fonts/` and switch the two `MurmurFontFace` cases.
+2. iOS onboarding, Settings and the Lock Screen recording designs are drawn (24 boards on `p-3-0`, see section 5). Next: build them, and work through the follow-ups in section 6.
+3. Run the manual checks by eye (section 8): start with 18, 19, 20, then 3, 4, 13; step 15 needs rewording first (plan defect).
+4. Update the library spec for search plus the new server search endpoint (search overrides the spec's exclusion; note text and transcripts need backend work).
+5. Optional: clear SHOULD/DEFER items in section 7; drop `Figtree-SemiBold.ttf` and `Figtree-Bold.ttf` into `Resources/Fonts/` and switch the two `MurmurFontFace` cases.
 
 ---
 
@@ -107,7 +106,7 @@ Last updated: 2026-11-14. Branch `main`, HEAD `277397f` (merge of `backend-skele
 | 2026-11-14 | (17) iOS ships via the App Store. The Mac ships as a direct download from the website, signed and notarised. Download buttons become an App Store badge and a Mac download | Distribution | **user** |
 | 2026-11-14 | (18) The publisher name stays a placeholder for now | Not decided yet | **user** |
 | 2026-11-14 | (19) Processing shows named stages only (Saved → Transcribed → Uploaded → Notes), with no percentage, on Mac and iOS | No field carries progress today | **user** |
-| 2026-11-14 | (20) User approved switching the GitHub default branch to main. It's **pending**: `gh` (active account Aariz-Nanji) can't resolve aariz-nanji-vizible/Murmur-App. Either switch account (`gh auth switch -u aariz-nanji`) or change it in the GitHub web UI (Settings → General → Default branch) | Default branch still `backend-skeleton` | **user** (approval); not yet applied |
+| 2026-11-14 | (20) User approved switching the GitHub default branch to main. **Done**: default branch is now `main`; `gh` active account switched to `aariz-nanji`; `git remote set-head origin -a` run | Default branch was `backend-skeleton` | **user** (approval); applied |
 | 2026-11-14 | (21) New iOS feature: pressing the Action Button starts a recording, with an active Lock Screen Live Activity. On iOS 18+ this uses AudioRecordingIntent; on iOS 17 it opens the app already recording. A notification or Live Activity lets you choose the folder. While recording, a Mark button in the Live Activity bookmarks from the Lock Screen, and the Action Button also marks | Fast capture from the Lock Screen | **user** |
 | 2026-11-14 | (22) iOS has no dropdown in notifications or Live Activities. Folder choice uses App Intent buttons (cycle through recent folders, or a few recent folders plus "Choose…" which opens the app). The designer is drawing it | Platform limit | Claude note, unconfirmed |
 | 2026-11-14 | (23) "Do the six stored tint names map one-to-one?" is answered by the canonical tint mapping. Resolved | See canonical mapping above | Claude |
@@ -181,6 +180,12 @@ Paper file "Murmur — Redesign". Docs in `docs/design/redesign-2026-11/`.
 - **Website responsive (done)**: spec at `docs/design/redesign-2026-11/website/responsive-spec.md`; where an artboard and the spec disagree, the spec wins. Breakpoints 320 to 1920+, 1312 max content width centred, clamp() type/spacing. 7 artboards: B at 768, 1024, 1920; D at 768, 1024, 1920, 320 (`p-2-0` now 20). B's subject tabs wrap 3x2 below 1024 (no horizontal scroll). D's tilted mockups are art-directed per width (two phones on desktop, one at -12deg on phones, one at -8deg at 320; below 768 the Mac window is dropped, only the meeting offer stays). Sample notes stack the worked example first below 1024. Touch widths lead with "Get it on iPhone". Every clamp() step keeps max/min <= 2.5 with a rem term (WCAG 1.4.4). Known mismatch: the 390 B and D artboards still show a sideways-scrolling tab row; spec says it wraps. Website colours now follow the canonical tint mapping: English moved from lilac to tan (peach), because lilac means unfiled. D's heading is now "Every folder has its colour. Every subject has its shape."
 - **iOS search (done)**: 10 boards on `p-3-0` (now 49). A and D each have S1 entry, S2 live results ("eigen"), S3 opened result with "1 of 3" find bar, S4 no results, S5 offline while notes are being written up. Highlight: A bold navy with yellow underline; D semibold pastel on charcoal, or underlined ink on a card. D's Library has a magnifier control. Scope matches desktop (titles, folders, note sections, transcripts; note text and transcripts need the new server endpoint). Offline: titles, folders, summaries with a banner. A recording still on the phone matches by title only. While notes are being written, transcript matches but notes don't. Audio is never searched. On the teal Live Activity the red dot #FF6B5E sits in an ink chip.
 - **iOS (done)**: 11 artboards; `p-3-0` now 39. Google Sans Flex; tint mapping identical to desktop. States: being written up = dashed outline, step named, 4 stage bars; notes did not generate / transcript only = charcoal card, pastel rim, dark chip; new version failed = filled card, dark chip; detail screens repeat the 4 stages. Recording = big pastel card; Live Activity = teal card with ink Mark button; recording dot #FF6B5E. Grey on charcoal #929292. Card dates use each pastel's own muted ink (e.g. lilac #423645), not desktop's single #333333, because #333333 is too close to titles. Light mode works only as a fallback. Designer's view: recommends A over D (D weaker after Stop); if D is chosen, model its processing screen on A's. Search designs for A and D: see iOS search.
+- **iOS D · Onboarding & Settings (done)**: 15 boards on `p-3-0`, all dark. O1 Welcome, O2 Microphone, O3 Lock Screen & widgets (live preview, "Private" by default), O4 Marks (live preview, "Just a tap" by default), O5 Speech model. Settings: S1 root, S2 Lock Screen & widgets, S3 Marks. U1-U5 show the private and named Lock Screen, the Dynamic Island, a mark with an optional word, and a note with marks.
+- **iOS D · Lock Screen recording (done)**: 9 boards on `p-3-0`, all dark. A is the Face ID table. L1-L4: iOS 18 Action Button start, locked and Private; cycle folder after Face ID; marked. L5-L8: Action Button mark; iOS 17 opens the app already recording; folder sheet; notification fallback.
+  - The folder chooser is a Live Activity button that cycles recent folders. The full list opens the app (needs Face ID). A notification is used only when Live Activities are off.
+  - In Private mode the card is neutral and the folder shows only as a colour swatch until Face ID.
+  - Old D 01/06 now use the non-specific privacy wording. D 04/05 are marked superseded.
+- **Platform limits (these shaped the designs)**: no picker on the Lock Screen; Live Activity height is capped at 160pt, so the named mode drops the level meter; notifications can't run a timer; on iOS 17 the Action Button must open the app.
 
 - Recommendations diverge: iOS A, desktop C, website B. A convergence pass into one shared system is pending your pick.
 - D depends on all apps adopting the theme; website B does not.
@@ -191,7 +196,13 @@ Paper file "Murmur — Redesign". Docs in `docs/design/redesign-2026-11/`.
 
 ## 6. Open questions for the user
 
-None.
+None for the user.
+
+### Follow-ups (not user questions)
+- (a) Info.plist on iPhone and Mac still promises "audio stays on the device". It must change to the non-specific wording. This is a code task, since it's a permission string.
+- (b) On iOS 26, `BGContinuedProcessingTask` always draws a progress bar, which clashes with the stages-only decision (19). Decide later.
+- (c) Revealing folder names after Face ID relies on the system's Live Activity redaction. Check on a device.
+- (d) The "How Murmur handles your recordings" privacy page doesn't exist yet.
 
 Total: 0 open questions. (Answered 2026-11-14 and moved to section 3: distribution, publisher placeholder, transcription progress, tint mapping, direction choice, date ink, dark mode, commit docs, audio wording, iOS target, Live Activity Stop, Lock Screen lecture name and widget titles, mark labels, iOS 17 widget Record, Action Button, subject override, and merge/PR/keep.)
 
@@ -336,3 +347,4 @@ Extra eyes-on carried from the ledger (rows 15, 30, 37): font registration in a 
 - Merged `backend-skeleton` into `main` (`277397f`, --no-ff, no conflicts; tests 776 before, 773 after) and pushed, which created `origin/main`. origin/HEAD still points at `backend-skeleton`. Local `backend-skeleton` kept (`git branch -d` refused; origin copy stale at `6f7ccdd`). SDD scratch folder deleted.
 - User decided: D (Pastel Cards) for all surfaces, per-pastel muted date ink, dark-only, commit the docs, non-specific audio wording (Claude note: privacy policy still needs accurate disclosure, needs legal review), older iOS kept, no Stop on the Live Activity, lecture-name privacy setting and mark-label setting in onboarding, iOS 17 widget Record opens recording, Action Button marks, no per-lecture subject override. Also: manual Start in the Mac popover, search scope confirmed (server endpoint required), paid subscription with placeholder pricing, NotebookLM export "coming soon". Open questions cut from 21 to 4.
 - User then answered the last four: iOS via App Store and Mac direct download (signed, notarised), publisher stays a placeholder, named processing stages with no percentage, and the new Action Button recording feature with Lock Screen Live Activity and Mark. Open questions now 0. Approved switching GitHub's default branch to `main`, but `gh` (account Aariz-Nanji) can't resolve aariz-nanji-vizible/Murmur-App, so it is pending. Logged decisions 17-23.
+- Switched `gh` to `aariz-nanji`, changed the GitHub default branch to `main` (decision 20 done), ran `git remote set-head origin -a`. Designed iOS onboarding, Settings (24 boards on `p-3-0`: "D · Onboarding & Settings" 15, "D · Lock Screen recording" 9); follow-ups (a)-(d) logged in section 6.
