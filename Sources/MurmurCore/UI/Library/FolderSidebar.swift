@@ -11,9 +11,9 @@ import SwiftUI
 /// The sidebar is therefore **vibrant material rather than `paperRaised`**, and that is accepted
 /// rather than fought.
 ///
-/// Every string here comes from the server and is drawn with `Text(verbatim:)`. A folder is named
-/// by a person, and `Text(_:)` would run that name through `LocalizedStringKey`, which interprets
-/// markdown.
+/// Every server string here — the folder names, the failure sentence — is drawn with
+/// `Text(verbatim:)`. A folder is named by a person, and `Text(_:)` would run that name through
+/// `LocalizedStringKey`, which interprets markdown. "Retry" is the app's own literal.
 struct FolderSidebar: View {
 
     let rows: [SidebarRow]

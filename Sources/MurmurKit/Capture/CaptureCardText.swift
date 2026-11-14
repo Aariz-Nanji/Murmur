@@ -177,8 +177,9 @@ public enum CaptureCardText {
     /// same reason.
     ///
     /// The separator travels with the folder name, so an unfiled lecture reads `TODAY · 1H 32M`
-    /// and not `· TODAY · 1H 32M`. `locale` because `uppercased()` is a locale-sensitive operation
-    /// and a no-op in scripts with no case.
+    /// and not `· TODAY · 1H 32M`. `locale` because the case mapping is `uppercased(with:)`, which
+    /// applies that locale's rules (Turkish `i` → `İ`); plain `uppercased()` takes no locale. Either
+    /// is a no-op in scripts with no case.
     public static func eyebrow(
         folderName: String?,
         stamp: String,

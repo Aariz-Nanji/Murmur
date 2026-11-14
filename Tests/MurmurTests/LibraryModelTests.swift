@@ -433,14 +433,15 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(requested, [.all, .folder("f_math")])
     }
 
-    /// A window closed mid-load takes both fetches down with it.
+    /// Cancelling the task that called `load()` cancels the capture-list fetch it started.
     ///
-    /// `load()` runs the two reads as `async let` children, so cancelling the caller — which is
-    /// what a SwiftUI `.task {}` does when its view goes away — cancels them. Two unstructured
-    /// `Task`s, which is what this started as, do not inherit cancellation: they would outlive the
-    /// window and go on fetching for a model nothing is drawing. That is the entire argument for
-    /// the shape of `load()`, so it is asserted rather than described.
-    func testClosingTheWindowMidLoadCancelsTheFetchesRatherThanOrphaningThem() async {
+    /// `load()` runs the two reads as `async let` children, so they inherit the caller's
+    /// cancellation; two unstructured `Task`s, which is what this started as, would not. Production
+    /// does not rely on it today — `WindowPresenter`'s `onShow` calls `load()` from an unstructured
+    /// `Task` that nothing cancels, which is fine because the model lives for the process — so this
+    /// pins the property for any caller that does cancel. Only the capture list is held here, so
+    /// that is the one fetch this observes.
+    func testCancellingTheCallerOfLoadCancelsTheCaptureListFetch() async {
         let fake = FakeLibraryReader()
         await fake.seed(folders: [Self.mathFolder])
         await fake.park(list: .all)

@@ -3,9 +3,10 @@ import SwiftUI
 
 /// The middle pane: one card per lecture in the selected folder.
 ///
-/// Every string is `Text(verbatim:)`. A lecture's title is whatever the server stored, which on a
-/// Mac recording is derived from the app that was in front — untrusted enough that markdown
-/// interpretation is not something to leave switched on.
+/// Every server string is `Text(verbatim:)`; the only `LocalizedStringKey` here is the app's own
+/// "Retry". A lecture's title is whatever the server stored, which on a Mac recording is derived
+/// from the app that was in front — untrusted enough that markdown interpretation is not something
+/// to leave switched on.
 struct LectureList: View {
 
     let heading: ListHeading

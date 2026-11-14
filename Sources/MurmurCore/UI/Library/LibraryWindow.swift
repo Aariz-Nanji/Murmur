@@ -6,7 +6,7 @@ import SwiftUI
 /// A `NavigationSplitView` and not a hand-built `HSplitView`, which is piece 4 of the design: it
 /// gives the native sidebar material, draggable and remembered column widths, keyboard navigation
 /// between panes and VoiceOver behaviour, none of it written. An `HSplitView` of three hand-styled
-/// columns would match the artboard's flat `#F7F4F1` sidebar slightly better and would cost every
+/// columns would match the artboard's flat `paperRaised` sidebar slightly better and would cost every
 /// one of those things.
 ///
 /// `public` because `WindowPresenter` builds it, and the presenter is `public` so the app target

@@ -56,7 +56,9 @@ enum MurmurFontFace: String {
         }
     }
 
-    /// Whether this face actually registered. Asked by `font(size:)` and by `auditOnce()`.
+    /// Whether this face actually registered. Asked by `auditOnce()` and by `TabularFiguresTests`;
+    /// `nsFont(size:monospacedDigits:)` makes the same check inline, through its own
+    /// `NSFont(name:size:)`.
     ///
     /// `NSFont(name:size:)` answers nil for a name nothing registered, which is the only reliable
     /// test available: `Font.custom` does not — it falls back to the *system* font at the *default*
@@ -97,8 +99,10 @@ enum MurmurFontFace: String {
     /// real titlebar, and the artboard's sizes are the sizes.
     ///
     /// Built from `nsFont` rather than `Font.custom`, because `Font.custom` cannot carry the
-    /// tabular-figures feature. `Font(_: CTFont)` keeps the descriptor, so the feature survives
-    /// into SwiftUI.
+    /// tabular-figures feature. What is measured is the `NSFont`: `TabularFiguresTests` lays out
+    /// digits in it and finds them uniform. That `Font(_: CTFont)` carries the descriptor's
+    /// feature through into SwiftUI's rendering is **assumed, not measured** — SwiftUI text cannot
+    /// be inspected from a test — and is checked by eye on the window.
     func font(size: CGFloat, monospacedDigits: Bool = false) -> Font {
         Font(nsFont(size: size, monospacedDigits: monospacedDigits) as CTFont)
     }

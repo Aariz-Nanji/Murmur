@@ -191,10 +191,12 @@ public final class LibraryModel {
     /// here rather than relied upon. Neither call throws: each one lands its own outcome in its own
     /// `Load`, which is what actually keeps one pane's outage out of the other.
     ///
-    /// `async let` and not two unstructured `Task`s, and the difference is cancellation. These are
-    /// child tasks, so a window whose `.task {}` is cancelled — closed mid-fetch — cancels both
-    /// fetches with it. Two detached tasks would outlive that and go on writing into a model
-    /// nothing is drawing.
+    /// `async let` and not two unstructured `Task`s: as child tasks the two fetches have finished
+    /// when this returns, so a caller can await the whole refresh — `onShow` awaits it before
+    /// re-reading the open lecture — and they inherit the caller's cancellation. Production's
+    /// caller is an unstructured `Task` in `WindowPresenter`'s `onShow` that nothing cancels, which
+    /// is fine because this model lives for the process; the cancellation half is pinned by a test
+    /// so that a caller that does cancel never leaves a fetch writing into the model.
     public func load() async {
         async let folders: Void = reloadFolders()
         async let captures: Void = reloadCaptures()
