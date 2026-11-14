@@ -7,12 +7,15 @@ import SwiftUI
 /// spec and is the authority for this surface**. Every word and every grouping rule is
 /// `HomePaneText`'s, in MurmurKit, where a test can reach it; this file is the drawing.
 ///
-/// Built from the lecture list the window already has, so it costs no extra call. With nothing
-/// loaded it draws its greeting over an empty library, which `HomePaneText.headline([])` has words
-/// for.
+/// Built from the lecture list the window already has, so it costs no extra call. Until that list
+/// has loaded — while it is loading, after it failed, on a Mac that is not connected — `captures`
+/// is nil and the pane draws only the date and the footer: no headline, no groups. The list pane
+/// beside it is already saying which of those it is, and an empty-library greeting here would
+/// contradict it. A list that loaded empty is the one case that says "No lectures yet."
 struct HomePane: View {
 
-    let captures: [CaptureSummary]
+    /// Nil until the lecture list has loaded. Not `[]`, which is an answer — an empty library.
+    let captures: [CaptureSummary]?
     /// Resolved by the model from the folder list; nil for an unfiled lecture and nil while the
     /// folder list has not arrived.
     let folderName: (String?) -> String?
@@ -29,8 +32,8 @@ struct HomePane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 46) {
                 greeting
-                if !HomePaneText.working(captures).isEmpty { stillWorking }
-                if !HomePaneText.recent(captures).isEmpty { recent }
+                if !HomePaneText.working(known).isEmpty { stillWorking }
+                if !HomePaneText.recent(known).isEmpty { recent }
                 footer
             }
             .padding(.top, 72)
@@ -41,6 +44,9 @@ struct HomePane: View {
         .background(palette.paper)
     }
 
+    /// The lectures, for the two groups, which are simply absent when nothing is known.
+    private var known: [CaptureSummary] { captures ?? [] }
+
     // MARK: - Greeting
 
     private var greeting: some View {
@@ -48,16 +54,20 @@ struct HomePane: View {
             Text(verbatim: HomePaneText.eyebrow(for: now))
                 .murmurText(MurmurType.homeEyebrow)
                 .foregroundStyle(palette.inkDarkMuted)
-            Text(verbatim: HomePaneText.headline(captures))
-                .murmurText(MurmurType.homeHeadline)
-                .foregroundStyle(palette.inkDark)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 600, alignment: .leading)
-            Text(verbatim: HomePaneText.subhead(captures))
-                .murmurText(MurmurType.homeSubhead)
-                .foregroundStyle(palette.bodyInkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 560, alignment: .leading)
+            if let headline = HomePaneText.headline(captures) {
+                Text(verbatim: headline)
+                    .murmurText(MurmurType.homeHeadline)
+                    .foregroundStyle(palette.inkDark)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 600, alignment: .leading)
+            }
+            if let subhead = HomePaneText.subhead(captures) {
+                Text(verbatim: subhead)
+                    .murmurText(MurmurType.homeSubhead)
+                    .foregroundStyle(palette.bodyInkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 560, alignment: .leading)
+            }
         }
     }
 
@@ -67,7 +77,7 @@ struct HomePane: View {
         VStack(alignment: .leading, spacing: 16) {
             groupEyebrow("STILL WORKING")
             VStack(spacing: 2) {
-                ForEach(HomePaneText.working(captures)) { capture in
+                ForEach(HomePaneText.working(known)) { capture in
                     workingRow(capture)
                 }
             }
@@ -115,7 +125,7 @@ struct HomePane: View {
     private var recent: some View {
         VStack(alignment: .leading, spacing: 16) {
             groupEyebrow("RECENT")
-            let rows = HomePaneText.recent(captures)
+            let rows = HomePaneText.recent(known)
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, capture in
                 recentRow(capture, isLast: index == rows.count - 1)
             }

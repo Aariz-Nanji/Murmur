@@ -52,9 +52,10 @@ public struct LibraryWindow: View {
         switch model.detail {
         case .idle:
             // Nothing selected. The home pane, drawn from the lecture list the window already has
-            // — so it costs no call and says something true the moment the list arrives.
+            // — so it costs no call and says something true the moment the list arrives. Nil, not
+            // `[]`, until it has: a list that is loading or failed is not an empty library.
             HomePane(
-                captures: model.captures.value ?? [],
+                captures: model.captures.value,
                 folderName: { model.folderName(for: $0) },
                 onSelect: { id in Task { await model.select(captureId: id) } }
             )

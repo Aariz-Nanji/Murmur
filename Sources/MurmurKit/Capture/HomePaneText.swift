@@ -77,12 +77,19 @@ public enum HomePaneText {
 
     // MARK: - The headline and the line under it
 
-    /// The large line at the top of the pane.
+    /// The large line at the top of the pane, or nil when there is nothing true to say.
     ///
     /// Four cases, and the empty one is not a rounding of the others: "Everything is written up."
     /// over an empty library is a claim about nothing, and the reader's actual question is where
     /// lectures come from.
-    public static func headline(_ captures: [CaptureSummary]) -> String {
+    ///
+    /// **Nil in, nil out.** `captures` is nil while the lecture list is loading, has failed, or
+    /// this Mac is not connected — the states in which nobody knows what is in the library. Saying
+    /// "No lectures yet." then would call an offline library empty, while the list pane beside it
+    /// correctly says it cannot reach Murmur. The pane draws no headline instead, and leaves the
+    /// explaining to the list, which already names the reason and offers Retry.
+    public static func headline(_ captures: [CaptureSummary]?) -> String? {
+        guard let captures else { return nil }
         if captures.isEmpty { return "No lectures yet." }
         let count = working(captures).count
         switch count {
@@ -97,7 +104,10 @@ public enum HomePaneText {
     /// The artboard's "Everything else from this week is ready to read." loses its clause: nothing
     /// in this window is week-scoped — `listCaptures` returns a page of a folder, not a week — and
     /// a sentence that asserts a filter the data does not have is worse than a shorter one.
-    public static func subhead(_ captures: [CaptureSummary]) -> String {
+    ///
+    /// Nil for a list that has not arrived, for the reason `headline` gives.
+    public static func subhead(_ captures: [CaptureSummary]?) -> String? {
+        guard let captures else { return nil }
         if captures.isEmpty {
             return "Record one on this Mac or on your phone and it will show up here."
         }

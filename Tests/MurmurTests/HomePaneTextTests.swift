@@ -157,6 +157,17 @@ final class HomePaneTextTests: XCTestCase {
         )
     }
 
+    /// A list that has not arrived is not an empty library, and the pane says nothing about it.
+    ///
+    /// Nil is how the window hands over "loading", "failed" and "this Mac is not connected" — the
+    /// three states in which nobody knows what is in the library. "No lectures yet." in any of them
+    /// is the window calling an offline library empty, two panes from the list that correctly says
+    /// it cannot reach Murmur.
+    func testAListThatHasNotArrivedGetsNoHeadlineAndNoSubhead() {
+        XCTAssertNil(HomePaneText.headline(nil))
+        XCTAssertNil(HomePaneText.subhead(nil))
+    }
+
     // MARK: - A working row's line
 
     /// Folder, then the badge's words. The artboard wrote `Transcribing on this Mac`; there is no
