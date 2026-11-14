@@ -198,6 +198,10 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         // An accessory app has to activate itself first, or its window opens behind whatever
         // the user was already looking at — which reads as "the menu item did nothing".
         NSApp.activate(ignoringOtherApps: true)
+        // A minimised window is brought back from the Dock explicitly rather than trusting
+        // `makeKeyAndOrderFront` to do it: a Dock-icon click now routes here for a minimised
+        // Library (`LibraryActivation.windowToReopen`).
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
     }
@@ -208,6 +212,21 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
 
     public var isVisible: Bool {
         window?.isVisible ?? false
+    }
+
+    /// Minimised to the Dock. `isVisible` is false for such a window, which is why this is asked
+    /// separately: it is still open, for the activation policy and for a Dock-icon click.
+    public var isMinimised: Bool {
+        window?.isMiniaturized ?? false
+    }
+
+    /// The presenter for one of Murmur's windows.
+    public static func presenter(for window: MurmurWindow) -> WindowPresenter {
+        switch window {
+        case .library: return library
+        case .settings: return settings
+        case .onboarding: return onboarding
+        }
     }
 
     // MARK: - NSWindowDelegate
@@ -233,11 +252,27 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
     /// `AppState.applyActivationPolicy`, which also knows `showInDock`. One place decides.
     static func applyActivationPolicy(excluding closing: MurmurWindow?, opening: MurmurWindow? = nil) {
         AppState.shared.applyActivationPolicy(
-            openWindows: LibraryActivation.openSet(visible: openWindows(), closing: closing, opening: opening)
+            openWindows: openSet(closing: closing, opening: opening)
         )
     }
 
-    /// The Murmur windows that are on screen, less the one that is closing.
+    /// Every Murmur window that counts as open — on screen or minimised — by
+    /// `LibraryActivation.openSet`'s rule. What every caller of the activation policy asks, so a
+    /// minimised Library is counted on every path and not only on some.
+    static func openSet(closing: MurmurWindow? = nil, opening: MurmurWindow? = nil) -> Set<MurmurWindow> {
+        LibraryActivation.openSet(
+            visible: openWindows(), minimised: minimisedWindows(),
+            closing: closing, opening: opening
+        )
+    }
+
+    /// The Murmur windows minimised to the Dock.
+    static func minimisedWindows() -> Set<MurmurWindow> {
+        Set(MurmurWindow.allCases.filter { presenter(for: $0).isMinimised })
+    }
+
+    /// The Murmur windows that are on screen, less the one that is closing. Minimised ones are
+    /// not on screen and are gathered by `minimisedWindows()`.
     static func openWindows(excluding closing: MurmurWindow? = nil) -> Set<MurmurWindow> {
         var open: Set<MurmurWindow> = []
         if library.isVisible { open.insert(.library) }

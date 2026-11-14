@@ -49,12 +49,33 @@ public enum LibraryActivation {
     /// The pure part: which windows count as open. **`opening` is load-bearing** — `show()` applies
     /// the policy before the window is on screen, so it is not yet visible and would otherwise be
     /// missing from the set, leaving the app `.accessory` with the Library up.
+    ///
+    /// **`minimised` counts as open.** A miniaturised window reports `isVisible == false`, but it
+    /// is in the Dock waiting to come back; dropping it means closing Settings while the Library is
+    /// minimised takes the app to `.accessory` and strands the Library without a Dock tile.
     public static func openSet(
-        visible: Set<MurmurWindow>, closing: MurmurWindow?, opening: MurmurWindow?
+        visible: Set<MurmurWindow>, minimised: Set<MurmurWindow>,
+        closing: MurmurWindow?, opening: MurmurWindow?
     ) -> Set<MurmurWindow> {
-        var open = visible
+        var open = visible.union(minimised)
         if let opening { open.insert(opening) }
         if let closing { open.remove(closing) }
         return open
+    }
+
+    /// Which window a Dock or Launchpad click should bring up, or nil to leave things alone.
+    ///
+    /// Nil when something is already on screen: the click is an ordinary activation. Otherwise a
+    /// minimised window comes back before anything new is shown, the Library first — it is the one
+    /// window that gives Murmur a Dock icon, so it is what that icon most likely stands for. Only
+    /// with nothing open at all does onboarding appear, which is what the click did before the
+    /// Library existed. Without the middle case, minimising the Library and clicking the Dock to
+    /// get it back drew onboarding on top of it.
+    public static func windowToReopen(
+        hasVisibleWindows: Bool, minimised: Set<MurmurWindow>
+    ) -> MurmurWindow? {
+        guard !hasVisibleWindows else { return nil }
+        let preference: [MurmurWindow] = [.library, .settings, .onboarding]
+        return preference.first(where: minimised.contains) ?? .onboarding
     }
 }

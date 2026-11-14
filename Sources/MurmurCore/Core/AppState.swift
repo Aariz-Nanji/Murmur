@@ -384,7 +384,7 @@ public final class AppState {
     /// asked for a Dock icon *or* any Murmur window is open (`LibraryActivation`), and `.accessory`
     /// otherwise. Callers that know a window is closing pass the open set themselves.
     public func applyActivationPolicy(openWindows: Set<MurmurWindow>? = nil) {
-        let open = openWindows ?? WindowPresenter.openWindows()
+        let open = openWindows ?? WindowPresenter.openSet()
         let policy = LibraryActivation.policy(forOpen: open, showInDock: settings.showInDock)
         switch policy {
         case .regular: NSApp.setActivationPolicy(.regular)

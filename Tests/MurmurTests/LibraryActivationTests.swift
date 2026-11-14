@@ -61,15 +61,82 @@ final class LibraryActivationTests: XCTestCase {
     /// The window being shown is not yet visible when the policy is applied, so it must be counted
     /// explicitly or a Library opened alone (showInDock off) stays `.accessory`.
     func testTheWindowBeingOpenedCountsAsOpenBeforeItIsVisible() {
-        let open = LibraryActivation.openSet(visible: [], closing: nil, opening: .library)
+        let open = LibraryActivation.openSet(
+            visible: [], minimised: [], closing: nil, opening: .library
+        )
         XCTAssertEqual(open, [.library])
         XCTAssertEqual(LibraryActivation.policy(forOpen: open, showInDock: false), .regular)
     }
 
     /// And the closing window is still removed, so the last close returns to accessory.
     func testTheWindowBeingClosedIsExcluded() {
-        let open = LibraryActivation.openSet(visible: [.library], closing: .library, opening: nil)
+        let open = LibraryActivation.openSet(
+            visible: [.library], minimised: [], closing: .library, opening: nil
+        )
         XCTAssertEqual(LibraryActivation.policy(forOpen: open, showInDock: false), .accessory)
+    }
+
+    /// A minimised window is still open: it is in the Dock, waiting to come back.
+    ///
+    /// `NSWindow.isVisible` is false for a miniaturised window, so a set built from visibility
+    /// alone drops it. The case that strands it: the Library minimised, Settings open, close
+    /// Settings — the app goes `.accessory` and the minimised Library loses its Dock tile.
+    func testAMinimisedWindowCountsAsOpen() {
+        let alone = LibraryActivation.openSet(
+            visible: [], minimised: [.library], closing: nil, opening: nil
+        )
+        XCTAssertEqual(alone, [.library])
+        XCTAssertEqual(LibraryActivation.policy(forOpen: alone, showInDock: false), .regular)
+
+        let closingSettings = LibraryActivation.openSet(
+            visible: [.settings], minimised: [.library], closing: .settings, opening: nil
+        )
+        XCTAssertEqual(closingSettings, [.library])
+        XCTAssertEqual(
+            LibraryActivation.policy(forOpen: closingSettings, showInDock: false), .regular
+        )
+    }
+
+    // MARK: - Clicking the Dock icon
+
+    /// With nothing visible and nothing minimised, a Dock or Launchpad click shows onboarding, as
+    /// it did before the Library existed.
+    func testAReopenWithNothingOpenShowsOnboarding() {
+        XCTAssertEqual(
+            LibraryActivation.windowToReopen(hasVisibleWindows: false, minimised: []),
+            .onboarding
+        )
+    }
+
+    /// **The case this exists for.** The Library minimised, then the Dock icon clicked to get it
+    /// back: it must come back, rather than onboarding appearing on top of it.
+    func testAReopenWithTheLibraryMinimisedShowsTheLibrary() {
+        XCTAssertEqual(
+            LibraryActivation.windowToReopen(hasVisibleWindows: false, minimised: [.library]),
+            .library
+        )
+        XCTAssertEqual(
+            LibraryActivation.windowToReopen(
+                hasVisibleWindows: false, minimised: [.settings, .library]
+            ),
+            .library
+        )
+    }
+
+    /// Any other minimised window comes back too, rather than onboarding being drawn over it.
+    func testAReopenWithOnlySettingsMinimisedShowsSettings() {
+        XCTAssertEqual(
+            LibraryActivation.windowToReopen(hasVisibleWindows: false, minimised: [.settings]),
+            .settings
+        )
+    }
+
+    /// Something already on screen: the click is a plain activation and nothing new is shown.
+    func testAReopenWithAVisibleWindowShowsNothing() {
+        XCTAssertNil(LibraryActivation.windowToReopen(hasVisibleWindows: true, minimised: []))
+        XCTAssertNil(
+            LibraryActivation.windowToReopen(hasVisibleWindows: true, minimised: [.library])
+        )
     }
 
     private func combinations<T>(of items: [T], taking count: Int) -> [[T]] {
