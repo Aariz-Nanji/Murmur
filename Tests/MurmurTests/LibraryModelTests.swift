@@ -66,6 +66,7 @@ private actor FakeLibraryReader: LibraryReading {
     func fail(folders error: any Error) { folderError = error }
     func fail(captures error: any Error) { captureError = error }
     func answer(_ request: RegenerationRequest) { regeneration = request }
+    func fail(regeneration error: any Error) { regenerationError = error }
 
     /// What one filter answers, overriding `captures` for that filter alone.
     func answer(captures: [CaptureSummary], for filter: FolderFilter) {
@@ -634,6 +635,55 @@ final class LibraryModelTests: XCTestCase {
         let calls = await fake.regenerateCalls
         XCTAssertEqual(calls, ["cap_a"])
         XCTAssertEqual(model.regeneration, .queued("A new version is coming, on premium."))
+    }
+
+    /// A Regenerate answer that arrives after the user opened another lecture is dropped.
+    ///
+    /// `select(captureId:)` resets `regeneration`, and without the arrival check the answer for A
+    /// was written over that reset: B said "A new version is coming" about a job it never asked
+    /// for, and its button stayed disabled because `.queued` latches. Same stale-write rule as
+    /// every other fetch in the model, and no refetch of B is issued on A's behalf.
+    func testARegenerateAnswerForAnotherLectureDoesNotLandOnTheOneNowOpen() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(details: [Self.detail("cap_a"), Self.detail("cap_b")])
+        await fake.parkRegenerate("cap_a")
+        let model = LibraryModel(reader: { fake })
+
+        await model.select(captureId: "cap_a")
+        let pressed = Task { await model.regenerate() }
+        await fake.waitForRegenerateArrival()
+
+        await model.select(captureId: "cap_b")
+        await fake.releaseRegenerate()
+        await pressed.value
+
+        XCTAssertEqual(model.selectedCaptureId, "cap_b")
+        XCTAssertEqual(model.detail.value?.id, "cap_b")
+        XCTAssertEqual(model.regeneration, .idle)
+        XCTAssertTrue(model.canRegenerate)
+        let fetched = await fake.fetchedIds
+        XCTAssertEqual(fetched, ["cap_a", "cap_b"])
+    }
+
+    /// The same for a Regenerate that fails: A's failure is not B's.
+    func testARegenerateFailureForAnotherLectureDoesNotLandOnTheOneNowOpen() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(details: [Self.detail("cap_a"), Self.detail("cap_b")])
+        await fake.fail(regeneration: APIError.rejected("busy"))
+        await fake.parkRegenerate("cap_a")
+        let model = LibraryModel(reader: { fake })
+
+        await model.select(captureId: "cap_a")
+        let pressed = Task { await model.regenerate() }
+        await fake.waitForRegenerateArrival()
+
+        await model.select(captureId: "cap_b")
+        await fake.releaseRegenerate()
+        await pressed.value
+
+        XCTAssertEqual(model.selectedCaptureId, "cap_b")
+        XCTAssertEqual(model.regeneration, .idle)
+        XCTAssertTrue(model.canRegenerate)
     }
 
     // MARK: - A Mac that was never registered

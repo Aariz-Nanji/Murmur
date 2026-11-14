@@ -321,8 +321,13 @@ public final class LibraryModel {
         }
 
         regeneration = .requesting
+        // Both branches check the lecture on arrival, as every other fetch here does.
+        // `select(captureId:)` resets `regeneration`, and an answer for A written after the user
+        // moved to B would tell B a version is coming that it never asked for — and, since
+        // `.queued` latches, leave B's button disabled.
         do {
             let request = try await reader.regenerateNotes(captureId: captureId)
+            guard selectedCaptureId == captureId else { return }
             if request.alreadyRunning {
                 regeneration = .alreadyRunning("A new version is already on the way.")
             } else if let model = request.model {
@@ -334,6 +339,7 @@ public final class LibraryModel {
             }
             await refreshDetail()
         } catch {
+            guard selectedCaptureId == captureId else { return }
             regeneration = .failed(Self.message(for: error))
         }
     }
