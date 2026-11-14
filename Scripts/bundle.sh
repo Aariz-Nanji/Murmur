@@ -67,6 +67,15 @@ if [[ -f "build/${APP_NAME}.icns" ]]; then
   cp "build/${APP_NAME}.icns" "${APP}/Contents/Resources/${APP_NAME}.icns"
 fi
 
+# The two typefaces the Library window is drawn in, registered at launch by
+# ATSApplicationFontsPath in Info.plist. Copied by hand rather than through SwiftPM resources
+# because build.sh has a raw-swiftc fallback that produces no .bundle at all — a font that only
+# exists on the SwiftPM path is a window that renders in San Francisco on the other one.
+if [[ -d Resources/Fonts ]]; then
+  echo "    fonts: $(ls -1 Resources/Fonts/*.ttf | wc -l | tr -d ' ') faces"
+  cp -R Resources/Fonts "${APP}/Contents/Resources/"
+fi
+
 # About Resources/Murmur.entitlements — it deliberately carries no XML comments, because the
 # entitlement parser codesign hands the plist to (AMFI) rejects them outright with an unhelpful
 # "syntax error". What the two keys mean:

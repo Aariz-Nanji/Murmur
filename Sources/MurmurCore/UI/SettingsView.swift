@@ -14,6 +14,8 @@ struct SettingsView: View {
                 .tabItem { Label("Dictation", systemImage: "mic") }
             ModelSettingsTab(state: state)
                 .tabItem { Label("Model", systemImage: "brain") }
+            AccountSettingsTab(state: state)
+                .tabItem { Label("Account", systemImage: "person.crop.circle") }
             AdvancedSettingsTab(state: state)
                 .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
         }
@@ -50,6 +52,23 @@ private struct GeneralSettingsTab: View {
                 Text("Off by default so Murmur stays out of the way. Turn this on to reach it from the Dock and ⌘-Tab instead of the menu bar.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("Meetings") {
+                // The undo for a "Never" clicked by mistake. One click on a panel that appears
+                // mid-sentence turns capture off for that app for good, and before this there was
+                // no way back: the next lecture in it is simply never offered.
+                let never = state.meetingWatcher.suppressedAppNames
+                if never.isEmpty {
+                    Text("Murmur offers to record when a call starts. It never starts on its own.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("Never offered for", value: never.joined(separator: ", "))
+                    Button("Offer for these again") {
+                        state.meetingWatcher.clearSuppressions()
+                    }
+                }
             }
 
             Section("Recording indicator") {
@@ -271,6 +290,103 @@ private struct ModelSettingsTab: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: - Account
+
+/// Connecting this Mac to the same account the phone uses.
+///
+/// Without this tab a class recorded here goes nowhere: the outbox needs a device key, and there
+/// was no way to get one on a Mac. It is the same registration the phone does — one `POST` gated
+/// by a bootstrap secret the user types once and which is never stored — against the same
+/// production alias, which is what makes a lecture recorded on the Mac appear on the phone.
+private struct AccountSettingsTab: View {
+    @Bindable var state: AppState
+
+    @State private var deviceName = Host.current().localizedName ?? "Mac"
+    @State private var bootstrapSecret = ""
+    @State private var isConnecting = false
+    @State private var failure: String?
+    /// Read once when the tab appears and after a change, rather than on every redraw: the answer
+    /// is a Keychain lookup, and SwiftUI redraws far more often than this can change.
+    @State private var isEnrolled = MacEnrolment.isEnrolled
+
+    var body: some View {
+        Form {
+            Section("This Mac") {
+                if isEnrolled {
+                    LabeledContent("Status", value: "Connected")
+                    Text("Classes recorded here are written up and appear in your library, on "
+                         + "this Mac's account, alongside the ones recorded on your phone.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    // Through `AppState`, never `MacEnrolment.signOut()` directly: deleting the
+                    // key without dropping the sync built from it leaves a live client pointed at
+                    // the account the user has just left. See `AppState.disconnectFromServer`.
+                    Button("Disconnect this Mac") {
+                        state.disconnectFromServer()
+                        isEnrolled = false
+                    }
+                } else {
+                    TextField("Name", text: $deviceName)
+                    SecureField("Setup key", text: $bootstrapSecret)
+                    Text("The setup key is the one you used to connect your phone. It is used "
+                         + "once, to register this Mac, and is never stored.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button(isConnecting ? "Connecting…" : "Connect this Mac") { connect() }
+                        .disabled(isConnecting || bootstrapSecret.isEmpty || deviceName.isEmpty)
+                }
+
+                if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            // The same list the menu bar draws, in a window that has room for it. A user who has
+            // just connected wants to see that the classes recorded before they did are now on
+            // their way, and this is where that becomes visible.
+            if !state.waitingMeetings.isEmpty {
+                Section(WaitingSectionText.heading(state.waitingMeetings, on: .mac).capitalized) {
+                    ForEach(state.waitingMeetings, id: \.payload.clientId) { item in
+                        LabeledContent(
+                            item.payload.title,
+                            value: WaitingSectionText.status(for: item, on: .mac).label
+                        )
+                    }
+                    Text(WaitingSectionText.footnote(state.waitingMeetings, on: .mac))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .task { await state.refreshWaiting() }
+    }
+
+    private func connect() {
+        isConnecting = true
+        failure = nil
+        let secret = bootstrapSecret
+        let name = deviceName
+        Task {
+            defer { isConnecting = false }
+            do {
+                try await MacEnrolment.enrol(name: name, bootstrapSecret: secret)
+                // Cleared on success only. A wrong key should leave the field as it was so the
+                // user can correct a typo rather than retype the whole thing.
+                bootstrapSecret = ""
+                isEnrolled = true
+                // Classes recorded before this Mac was connected are on disk with no outbox entry.
+                // Now that there is somewhere durable to put them, go and find them.
+                state.connectedToServer()
+            } catch {
+                failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
     }
 }
 

@@ -87,17 +87,13 @@ public final class ModelManager {
     /// `<root>/<repo-name>` — so the models land *beside* the folder we name, not inside it.
     /// Rather than hard-code a repo name that could change with the model version, look for
     /// any folder under Application Support that contains compiled CoreML models.
+    /// The search itself now lives in `SpeechModelFiles`, and moved for the usual reason: the
+    /// iPhone app has to ask this question — "is the model on this phone?" is the difference
+    /// between a recording that can be transcribed and one that cannot — and it must not construct
+    /// a `ModelManager` to ask it, because that constructs a transcriber, which is a second
+    /// 461 MB copy of the weights. One implementation, two callers.
     public var modelDirectories: [URL] {
-        let root = AppPaths.applicationSupport
-        let contents = (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.isDirectoryKey]
-        )) ?? []
-
-        return contents.filter { url in
-            guard url.hasDirectoryPath, url.lastPathComponent != "Logs" else { return false }
-            let inner = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-            return inner.contains { $0.hasSuffix(".mlmodelc") || $0.hasSuffix(".mlpackage") }
-        }
+        SpeechModelFiles.compiledModelDirectories(in: AppPaths.applicationSupport)
     }
 
     /// True when the model files are already on disk, so we can tell the user whether the
@@ -211,13 +207,26 @@ public final class ModelManager {
     }
 
     private func makeTranscriber() -> any Transcriber {
-        #if canImport(FluidAudio)
+        #if canImport(FluidAudio) && canImport(WhisperKit)
+        switch engine {
+        case .parakeet: return ParakeetTranscriber()
+        case .whisperKit: return WhisperKitTranscriber()
+        case .dual:
+            return DualEngineTranscriber(
+                primary: ParakeetTranscriber(),
+                secondary: WhisperKitTranscriber()
+            )
+        case .stub: return StubTranscriber()
+        }
+        #elseif canImport(FluidAudio)
+        // Parakeet only. The line this replaced said "WhisperKit is not available in this build;
+        // using Parakeet" unconditionally, which stopped being true when the dependency landed.
         switch engine {
         case .parakeet: return ParakeetTranscriber()
         case .stub: return StubTranscriber()
-        case .whisperKit:
-            // Not compiled into this build; fall back rather than crash.
-            murmurLog(.error, Log.model, "model", "WhisperKit is not available in this build; using Parakeet")
+        case .whisperKit, .dual:
+            murmurLog(.error, Log.model, "model",
+                      "\(engine.rawValue) needs WhisperKit, which this build has not linked; using Parakeet")
             return ParakeetTranscriber()
         }
         #else

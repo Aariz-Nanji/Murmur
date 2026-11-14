@@ -56,13 +56,27 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         murmurLog(.info, Log.app, "app", "terminating")
         AppState.shared.engine.shutdown()
+        // Synchronous, and that is the whole reason it exists: this delegate method returns into
+        // `exit`, so a `Task { await recorder.stop() }` started here is never run and the file is
+        // abandoned mid-write. Closing it costs one `queue.sync` and leaves a properly finalised
+        // CAF instead of one that is merely recoverable. The class itself is picked up by orphan
+        // adoption on the next launch — which has to work regardless, because `kill -9` calls
+        // none of this.
+        AppState.shared.meetingRecorder.closeFileForTermination()
     }
 
-    /// Menu bar apps have no windows to reopen, so clicking the icon in Launchpad should
-    /// surface onboarding rather than doing nothing.
+    /// Clicking the Dock or Launchpad icon with nothing on screen brings a minimised window back,
+    /// or surfaces onboarding when there is none, rather than doing nothing.
+    ///
+    /// `hasVisibleWindows` does not count a minimised window, and since the Library gives Murmur a
+    /// Dock icon, "minimise it, click the Dock to get it back" is the ordinary way to reach this —
+    /// which used to draw onboarding on top of the Library. The decision is
+    /// `LibraryActivation.windowToReopen`, where both test runners reach it.
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        if !hasVisibleWindows {
-            OnboardingPresenter.show()
+        if let window = LibraryActivation.windowToReopen(
+            hasVisibleWindows: hasVisibleWindows, minimised: WindowPresenter.minimisedWindows()
+        ) {
+            WindowPresenter.presenter(for: window).show()
         }
         return true
     }

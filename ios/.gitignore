@@ -1,0 +1,5 @@
+# Xcode user state and build output. The project file itself is checked in.
+xcuserdata/
+*.xcworkspace/xcuserdata/
+build/
+DerivedData/

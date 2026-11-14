@@ -18,7 +18,7 @@ import FluidAudio
 ///
 /// An actor, because CoreML inference must not run on the main actor and the model handle must
 /// not be touched from two dictations at once.
-public actor ParakeetTranscriber: Transcriber {
+public actor ParakeetTranscriber: Transcriber, ModelDownloading {
 
     public nonisolated var engine: TranscriptionEngine { .parakeet }
 

@@ -1,16 +1,21 @@
 import AVFoundation
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import Foundation
 import IOKit.hidsystem
 import MurmurKit
 import Observation
 
-/// Murmur needs three *separate* macOS permissions. They are granted independently, they fail
-/// differently, and two of them cannot be re-checked reliably without a relaunch. This type is
+/// Murmur needs several *separate* macOS permissions. They are granted independently, they fail
+/// differently, and most of them cannot be re-checked reliably without a relaunch. This type is
 /// the single place that knows the difference (PRD §6).
 ///
-/// Background for anyone new to macOS: all three live in a system database called **TCC**
+/// Three of them — Microphone, Accessibility, Input Monitoring — are what dictation needs and
+/// are modelled as `Permission` cases that onboarding iterates. Screen Recording, which meeting
+/// capture needs, is a separate flag; see `screenRecordingGranted` for why it is not a fourth case.
+///
+/// Background for anyone new to macOS: they all live in a system database called **TCC**
 /// (Transparency, Consent and Control). TCC keys its decisions off the app's *bundle
 /// identifier plus its code signature*. That has two consequences that bite during development:
 ///
@@ -89,6 +94,16 @@ public final class PermissionsManager {
     public private(set) var accessibility: Status = .notDetermined
     public private(set) var inputMonitoring: Status = .notDetermined
 
+    /// Screen Recording, which is what macOS calls the right to capture system audio through
+    /// ScreenCaptureKit (`SystemAudioCapture`).
+    ///
+    /// Deliberately *not* a `Permission` case. The three above are what dictation — the whole
+    /// app for most users — cannot run without, and `allGranted` / `missing` drive onboarding
+    /// off exactly that list. Adding a fourth case would block onboarding on a permission only
+    /// meeting capture needs, and would ask for screen access from someone who only ever dictates.
+    /// So it is a separate flag, checked at the moment a meeting recording is offered.
+    public private(set) var screenRecordingGranted = false
+
     /// Set once we observe a permission flip from denied → granted while running, meaning the
     /// event tap probably needs to be rebuilt or the app relaunched.
     public private(set) var needsRelaunch = false
@@ -96,11 +111,13 @@ public final class PermissionsManager {
     private var pollTimer: Timer?
     private var lastAccessibility: Status = .notDetermined
     private var lastInputMonitoring: Status = .notDetermined
+    private var lastScreenRecording = false
 
     public init() {
         refresh()
         lastAccessibility = accessibility
         lastInputMonitoring = inputMonitoring
+        lastScreenRecording = screenRecordingGranted
     }
 
     // MARK: - Reading state
@@ -121,17 +138,27 @@ public final class PermissionsManager {
         Permission.allCases.filter { !status(for: $0).isGranted }
     }
 
-    /// Re-read all three from the system. Cheap; safe to call often.
+    /// Re-read every permission from the system. Cheap; safe to call often.
     public func refresh() {
         microphone = Self.microphoneStatus()
         accessibility = AXIsProcessTrusted() ? .granted : .denied
         inputMonitoring = Self.inputMonitoringStatus()
+        // Preflight only — the request variant below shows a prompt, and `refresh()` runs on a
+        // timer while the permissions UI is open, so checking must stay side-effect free.
+        screenRecordingGranted = CGPreflightScreenCaptureAccess()
 
         // A grant that appears while we're running means our event tap was created without it.
         if lastAccessibility != .granted && accessibility == .granted { needsRelaunch = true }
         if lastInputMonitoring != .granted && inputMonitoring == .granted { needsRelaunch = true }
+        // Screen Recording is the same story and is detected the same way — and this, not the
+        // return value of `CGRequestScreenCaptureAccess()`, is where it is normally caught. That
+        // call returns before the user has answered its alert, so the realistic sequence is:
+        // alert appears (or the user goes to System Settings), the 1 Hz poll keeps calling
+        // `refresh()`, and the flip is seen here several ticks later.
+        if !lastScreenRecording && screenRecordingGranted { needsRelaunch = true }
         lastAccessibility = accessibility
         lastInputMonitoring = inputMonitoring
+        lastScreenRecording = screenRecordingGranted
     }
 
     private static func microphoneStatus() -> Status {
@@ -206,6 +233,41 @@ public final class PermissionsManager {
         return status(for: permission)
     }
 
+    /// Ask for Screen Recording, the permission `SystemAudioCapture` needs. Returns the state
+    /// *after* the attempt.
+    ///
+    /// Follows the Accessibility branch of `request(_:)` rather than the Microphone one, because
+    /// it behaves the same way: `CGRequestScreenCaptureAccess()` shows the system alert exactly
+    /// once and never calls back, so a user who said no the first time gets nothing at all from
+    /// it — hence opening the pane too. It returns a Bool, but that Bool is the *preflight*
+    /// answer taken before the user has touched the alert, so it is ignored in favour of
+    /// re-reading the system.
+    ///
+    /// Screen Recording also shares Accessibility's relaunch problem: macOS decides what a
+    /// process may capture when it first asks, so ticking the box mid-session does not bless the
+    /// running copy. Setting `needsRelaunch` is `refresh()`'s job, not this method's — by the
+    /// time the user has answered the alert this call has long since returned, so the flip is
+    /// seen by the poll. There is no second mechanism; `relaunch()` still does the work.
+    @discardableResult
+    public func requestScreenRecording() -> Bool {
+        if !screenRecordingGranted {
+            _ = CGRequestScreenCaptureAccess()
+            refresh()
+            if !screenRecordingGranted { openScreenRecordingSettings() }
+        }
+        murmurLog(.info, Log.permissions, "permissions",
+                  "requested screenRecording -> \(screenRecordingGranted)")
+        return screenRecordingGranted
+    }
+
+    /// The same deep-link form as `Permission.settingsURL`, kept beside its sibling flag rather
+    /// than in that enum for the reason `screenRecordingGranted` explains.
+    public func openScreenRecordingSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else { return }
+        murmurLog(.info, Log.permissions, "permissions", "opening settings pane for screenRecording")
+        NSWorkspace.shared.open(url)
+    }
+
     /// Other copies of Murmur installed on this Mac.
     ///
     /// This matters more than it sounds. System Settings lists every copy under the same name
@@ -229,7 +291,10 @@ public final class PermissionsManager {
     public func resetAllAndRelaunch() {
         guard let identifier = Bundle.main.bundleIdentifier else { return }
 
-        for service in ["Microphone", "Accessibility", "ListenEvent"] {
+        // "ScreenCapture" is tccutil's name for Screen Recording. Included because it is subject
+        // to the same ad-hoc-signature staleness as the other three — a ticked box pointing at a
+        // signature no longer in use.
+        for service in ["Microphone", "Accessibility", "ListenEvent", "ScreenCapture"] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             process.arguments = ["reset", service, identifier]

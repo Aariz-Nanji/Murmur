@@ -4,9 +4,12 @@ import Foundation
 public enum TranscriptionEngine: String, Codable, CaseIterable, Identifiable, Sendable {
     /// FluidAudio's Parakeet TDT v3, running on the Neural Engine. The default.
     case parakeet
-    /// WhisperKit — more robust on heavy accents and noise, but a much larger dependency.
-    /// Specified by the PRD as a swappable alternative; not compiled into this build (see README).
+    /// WhisperKit — more robust on heavy accents, noise and technical vocabulary, but a much
+    /// larger dependency. Compiled in as of this build; it is the second half of `.dual`.
     case whisperKit
+    /// Both of the above over the same audio, with the places they disagreed marked rather than
+    /// resolved. See `DualEngineTranscriber` and `TranscriptCombiner`.
+    case dual
     /// Echoes fixed text. Used by tests and by `make run` before a model has been downloaded,
     /// so the whole hotkey → audio → insert pipeline can be exercised offline.
     case stub
@@ -17,6 +20,7 @@ public enum TranscriptionEngine: String, Codable, CaseIterable, Identifiable, Se
         switch self {
         case .parakeet: return "Parakeet TDT v3"
         case .whisperKit: return "WhisperKit"
+        case .dual: return "Both, with disagreements marked"
         case .stub: return "Test engine"
         }
     }
@@ -26,19 +30,23 @@ public enum TranscriptionEngine: String, Codable, CaseIterable, Identifiable, Se
         case .parakeet:
             return "On-device, runs on the Neural Engine, punctuates and capitalises by itself. ~600 MB."
         case .whisperKit:
-            return "Not included in this build — see the README for why and how to add it."
+            return "On-device Whisper. Slower than Parakeet and better on technical words. ~150 MB."
+        case .dual:
+            return "Runs both engines and marks every word they heard differently, so the notes "
+                + "can work out which reading the lecture meant. Slowest, and the most accurate "
+                + "on mathematics."
         case .stub:
             return "Inserts placeholder text without transcribing. For testing the pipeline."
         }
     }
 
     /// Whether this build can actually run the engine.
-    public var isAvailable: Bool {
-        switch self {
-        case .parakeet, .stub: return true
-        case .whisperKit: return false
-        }
-    }
+    ///
+    /// All of them, now. This used to exclude `.whisperKit`, which was true at the time and had
+    /// gone stale in the direction that matters: a `false` here silently reroutes the user's
+    /// choice to Parakeet in `ModelManager.makeTranscriber`, so leaving it would have shipped the
+    /// second engine and then refused to run it.
+    public var isAvailable: Bool { true }
 }
 
 /// What a transcription produced, plus the numbers the latency budget (§7.2) is measured with.

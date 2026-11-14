@@ -1,8 +1,25 @@
 # Build products
 .build/
 build/
-*.xcodeproj/
+# Device builds land here: `xcodebuild -derivedDataPath ios/build-device` when
+# installing to a real iPhone. Same class of output as build/, different path
+# only so a device build does not fight the simulator one.
+ios/build-device/
 DerivedData/
+
+# NOT `*.xcodeproj/`.
+#
+# That blanket rule was here first, written when this repo was SwiftPM-only and no project file
+# existed. Once ios/MurmurNotes.xcodeproj was added it silently swallowed it: `git add ios/`
+# reported success, the commit went through, and the project file simply was not in it. The
+# failure is invisible at the point it happens, which is what makes it worth a comment rather
+# than a one-line fix.
+#
+# A `!` exception cannot rescue it either — git will not re-include a file whose parent directory
+# is excluded. The rule has to be narrowed instead, which is the correct Xcode convention anyway:
+# project.pbxproj is source and belongs in history; only per-user state does not.
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
 
 # macOS
 .DS_Store

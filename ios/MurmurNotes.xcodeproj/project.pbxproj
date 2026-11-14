@@ -1,0 +1,450 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A1000002 /* MurmurNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* MurmurNotesApp.swift */; };
+		A1000006 /* MurmurKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000005 /* MurmurKit */; };
+		A1000008 /* AudioRecorderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000007 /* AudioRecorderService.swift */; };
+		A1000012 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000011 /* KeychainStore.swift */; };
+		A1000014 /* DeviceEnrolment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000013 /* DeviceEnrolment.swift */; };
+		A1000016 /* CaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000015 /* CaptureCoordinator.swift */; };
+		A1000018 /* NoteQueueNudger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000017 /* NoteQueueNudger.swift */; };
+		A1000102 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000101 /* LibraryView.swift */; };
+		A1000104 /* RecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000103 /* RecordingView.swift */; };
+		A1000106 /* CaptureDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000105 /* CaptureDetailView.swift */; };
+		A1000108 /* EnrolmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000107 /* EnrolmentView.swift */; };
+		A1000110 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000109 /* SettingsView.swift */; };
+		A1000202 /* QuickActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000201 /* QuickActions.swift */; };
+		A1000901 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000900 /* Assets.xcassets */; };
+		A1001002 /* MurmurPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001001 /* MurmurPalette.swift */; };
+		A1001004 /* MurmurTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001003 /* MurmurTheme.swift */; };
+		A1001006 /* MurmurTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001005 /* MurmurTypography.swift */; };
+		A1001008 /* FrostedBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001007 /* FrostedBackdrop.swift */; };
+		A100100A /* Figtree-Black.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001009 /* Figtree-Black.ttf */; };
+		A100100C /* Figtree-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100B /* Figtree-ExtraBold.ttf */; };
+		A100100E /* Inter-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100D /* Inter-Medium.ttf */; };
+		A1001010 /* Inter-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100F /* Inter-Regular.ttf */; };
+		A1001012 /* Inter-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001011 /* Inter-SemiBold.ttf */; };
+		A1001014 /* OFL-Figtree.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1001013 /* OFL-Figtree.txt */; };
+		A1001016 /* OFL-Inter.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1001015 /* OFL-Inter.txt */; };
+		A1001018 /* LibraryCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001017 /* LibraryCards.swift */; };
+		A100101E /* MoveToFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100101D /* MoveToFolderSheet.swift */; };
+		A1001031 /* SheetChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001030 /* SheetChrome.swift */; };
+		A1001033 /* FoldersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001032 /* FoldersView.swift */; };
+		A10FF603 /* NoteChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10FF602 /* NoteChrome.swift */; };
+		A10FF601 /* SubjectSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10FF600 /* SubjectSectionView.swift */; };
+		A1001035 /* FolderEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001034 /* FolderEditSheet.swift */; };
+		A1001061 /* SpeechEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001060 /* SpeechEngine.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
+		A1000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A1000007 /* AudioRecorderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderService.swift; sourceTree = "<group>"; };
+		A1000010 /* MurmurNotes.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MurmurNotes.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1000011 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		A1000013 /* DeviceEnrolment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceEnrolment.swift; sourceTree = "<group>"; };
+		A1000015 /* CaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureCoordinator.swift; sourceTree = "<group>"; };
+		A1000017 /* NoteQueueNudger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteQueueNudger.swift; sourceTree = "<group>"; };
+		A1000101 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		A1000103 /* RecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingView.swift; sourceTree = "<group>"; };
+		A1000105 /* CaptureDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDetailView.swift; sourceTree = "<group>"; };
+		A1000107 /* EnrolmentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnrolmentView.swift; sourceTree = "<group>"; };
+		A1000109 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A1000201 /* QuickActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActions.swift; sourceTree = "<group>"; };
+		A1000900 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A1001001 /* MurmurPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurPalette.swift; sourceTree = "<group>"; };
+		A1001003 /* MurmurTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurTheme.swift; sourceTree = "<group>"; };
+		A1001005 /* MurmurTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurTypography.swift; sourceTree = "<group>"; };
+		A1001007 /* FrostedBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrostedBackdrop.swift; sourceTree = "<group>"; };
+		A1001009 /* Figtree-Black.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Figtree-Black.ttf"; sourceTree = "<group>"; };
+		A100100B /* Figtree-ExtraBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Figtree-ExtraBold.ttf"; sourceTree = "<group>"; };
+		A100100D /* Inter-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Medium.ttf"; sourceTree = "<group>"; };
+		A100100F /* Inter-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Regular.ttf"; sourceTree = "<group>"; };
+		A1001011 /* Inter-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-SemiBold.ttf"; sourceTree = "<group>"; };
+		A1001013 /* OFL-Figtree.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-Figtree.txt"; sourceTree = "<group>"; };
+		A1001015 /* OFL-Inter.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-Inter.txt"; sourceTree = "<group>"; };
+		A1001017 /* LibraryCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCards.swift; sourceTree = "<group>"; };
+		A100101D /* MoveToFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveToFolderSheet.swift; sourceTree = "<group>"; };
+		A1001030 /* SheetChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetChrome.swift; sourceTree = "<group>"; };
+		A1001032 /* FoldersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoldersView.swift; sourceTree = "<group>"; };
+		A10FF602 /* NoteChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteChrome.swift; sourceTree = "<group>"; };
+		A10FF600 /* SubjectSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubjectSectionView.swift; sourceTree = "<group>"; };
+		A1001034 /* FolderEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderEditSheet.swift; sourceTree = "<group>"; };
+		A1001060 /* SpeechEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechEngine.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A1000020 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000006 /* MurmurKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		A1000030 = {
+			isa = PBXGroup;
+			children = (
+				A1000031 /* MurmurNotes */,
+				A1000032 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		A1000031 /* MurmurNotes */ = {
+			isa = PBXGroup;
+			children = (
+				A1000001 /* MurmurNotesApp.swift */,
+				A1000003 /* Info.plist */,
+				A1000900 /* Assets.xcassets */,
+				A1001019 /* Design */,
+				A1000033 /* Recording */,
+				A100101A /* Resources */,
+				A1000200 /* Shortcuts */,
+				A1000034 /* Sync */,
+				A1000100 /* Views */,
+			);
+			path = MurmurNotes;
+			sourceTree = "<group>";
+		};
+		A1000032 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				A1000010 /* MurmurNotes.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A1000033 /* Recording */ = {
+			isa = PBXGroup;
+			children = (
+				A1000007 /* AudioRecorderService.swift */,
+				A1001060 /* SpeechEngine.swift */,
+			);
+			path = Recording;
+			sourceTree = "<group>";
+		};
+		A1000034 /* Sync */ = {
+			isa = PBXGroup;
+			children = (
+				A1000011 /* KeychainStore.swift */,
+				A1000013 /* DeviceEnrolment.swift */,
+				A1000015 /* CaptureCoordinator.swift */,
+				A1000017 /* NoteQueueNudger.swift */,
+			);
+			path = Sync;
+			sourceTree = "<group>";
+		};
+		A1000100 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				A1000101 /* LibraryView.swift */,
+				A1000103 /* RecordingView.swift */,
+				A1000105 /* CaptureDetailView.swift */,
+				A1000107 /* EnrolmentView.swift */,
+				A1000109 /* SettingsView.swift */,
+				A1001017 /* LibraryCards.swift */,
+				A100101D /* MoveToFolderSheet.swift */,
+				A1001032 /* FoldersView.swift */,
+				A10FF600 /* SubjectSectionView.swift */,
+				A1001034 /* FolderEditSheet.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		A1000200 /* Shortcuts */ = {
+			isa = PBXGroup;
+			children = (
+				A1000201 /* QuickActions.swift */,
+			);
+			path = Shortcuts;
+			sourceTree = "<group>";
+		};
+		A1001019 /* Design */ = {
+			isa = PBXGroup;
+			children = (
+				A1001001 /* MurmurPalette.swift */,
+				A1001003 /* MurmurTheme.swift */,
+				A1001005 /* MurmurTypography.swift */,
+				A1001007 /* FrostedBackdrop.swift */,
+				A1001030 /* SheetChrome.swift */,
+				A10FF602 /* NoteChrome.swift */,
+			);
+			path = Design;
+			sourceTree = "<group>";
+		};
+		A100101A /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				A100101B /* Fonts */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		A100101B /* Fonts */ = {
+			isa = PBXGroup;
+			children = (
+				A1001009 /* Figtree-Black.ttf */,
+				A100100B /* Figtree-ExtraBold.ttf */,
+				A100100D /* Inter-Medium.ttf */,
+				A100100F /* Inter-Regular.ttf */,
+				A1001011 /* Inter-SemiBold.ttf */,
+				A1001013 /* OFL-Figtree.txt */,
+				A1001015 /* OFL-Inter.txt */,
+			);
+			path = Fonts;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A1000040 /* MurmurNotes */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000060 /* Build configuration list for PBXNativeTarget "MurmurNotes" */;
+			buildPhases = (
+				A1000041 /* Sources */,
+				A1000020 /* Frameworks */,
+				A1000042 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MurmurNotes;
+			packageProductDependencies = (
+				A1000005 /* MurmurKit */,
+			);
+			productName = MurmurNotes;
+			productReference = A1000010 /* MurmurNotes.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A1000050 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					A1000040 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+				};
+			};
+			buildConfigurationList = A1000051 /* Build configuration list for PBXProject "MurmurNotes" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A1000030;
+			packageReferences = (
+				A1000004 /* XCLocalSwiftPackageReference ".." */,
+			);
+			productRefGroup = A1000032 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				A1000040 /* MurmurNotes */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A1000042 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000901 /* Assets.xcassets in Resources */,
+				A100100A /* Figtree-Black.ttf in Resources */,
+				A100100C /* Figtree-ExtraBold.ttf in Resources */,
+				A100100E /* Inter-Medium.ttf in Resources */,
+				A1001010 /* Inter-Regular.ttf in Resources */,
+				A1001012 /* Inter-SemiBold.ttf in Resources */,
+				A1001014 /* OFL-Figtree.txt in Resources */,
+				A1001016 /* OFL-Inter.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A1000041 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000002 /* MurmurNotesApp.swift in Sources */,
+				A1000008 /* AudioRecorderService.swift in Sources */,
+				A1001061 /* SpeechEngine.swift in Sources */,
+				A1000012 /* KeychainStore.swift in Sources */,
+				A1000014 /* DeviceEnrolment.swift in Sources */,
+				A1000016 /* CaptureCoordinator.swift in Sources */,
+				A1000018 /* NoteQueueNudger.swift in Sources */,
+				A1000102 /* LibraryView.swift in Sources */,
+				A1000104 /* RecordingView.swift in Sources */,
+				A1000106 /* CaptureDetailView.swift in Sources */,
+				A1000108 /* EnrolmentView.swift in Sources */,
+				A1000110 /* SettingsView.swift in Sources */,
+				A1001002 /* MurmurPalette.swift in Sources */,
+				A1001004 /* MurmurTheme.swift in Sources */,
+				A1001006 /* MurmurTypography.swift in Sources */,
+				A1001008 /* FrostedBackdrop.swift in Sources */,
+				A1001018 /* LibraryCards.swift in Sources */,
+				A100101E /* MoveToFolderSheet.swift in Sources */,
+				A1001031 /* SheetChrome.swift in Sources */,
+				A10FF603 /* NoteChrome.swift in Sources */,
+				A1001033 /* FoldersView.swift in Sources */,
+				A10FF601 /* SubjectSectionView.swift in Sources */,
+				A1001035 /* FolderEditSheet.swift in Sources */,
+				A1000202 /* QuickActions.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A1000052 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		A1000053 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A1000061 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGNING_ALLOWED = YES;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MurmurNotes/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aariznanji.murmurnotes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A1000062 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGNING_ALLOWED = YES;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MurmurNotes/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aariznanji.murmurnotes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A1000051 /* Build configuration list for PBXProject "MurmurNotes" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000052 /* Debug */,
+				A1000053 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1000060 /* Build configuration list for PBXNativeTarget "MurmurNotes" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000061 /* Debug */,
+				A1000062 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A1000004 /* XCLocalSwiftPackageReference ".." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A1000005 /* MurmurKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MurmurKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = A1000050 /* Project object */;
+}
