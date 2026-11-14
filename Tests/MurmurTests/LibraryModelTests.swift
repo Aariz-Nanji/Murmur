@@ -68,6 +68,9 @@ private actor FakeLibraryReader: LibraryReading {
     func answer(_ request: RegenerationRequest) { regeneration = request }
     func fail(regeneration error: any Error) { regenerationError = error }
 
+    /// Replace what one lecture's fetch answers, as the server does once a regeneration finishes.
+    func update(_ detail: CaptureDetail) { details[detail.id] = detail }
+
     /// What one filter answers, overriding `captures` for that filter alone.
     func answer(captures: [CaptureSummary], for filter: FolderFilter) {
         capturesByFilter[filter] = captures
@@ -684,6 +687,66 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(model.selectedCaptureId, "cap_b")
         XCTAssertEqual(model.regeneration, .idle)
         XCTAssertTrue(model.canRegenerate)
+    }
+
+    // MARK: - Reopening the window
+
+    /// Reopening re-reads the open note, so a regeneration that finished while the window was
+    /// closed is on screen — without resetting the transcript toggle or the regeneration note.
+    ///
+    /// The model lives for the process, so the window reopens over the note it was closed on, and
+    /// `load()` refreshes only the two lists. Without this the spec's "visible on the next open"
+    /// after Regenerate was false: only clicking the lecture again showed the new version.
+    func testRefreshingTheOpenLectureShowsTheNewNoteAndKeepsWhatTheUserHadOn() async throws {
+        let fake = FakeLibraryReader()
+        await fake.seed(details: [Self.detail("cap_a")])
+        let model = LibraryModel(reader: { fake })
+
+        await model.select(captureId: "cap_a")
+        await model.regenerate()
+        model.isShowingTranscript = true
+        XCTAssertEqual(model.detail.value?.notes.count, 0)
+
+        // The job finishes while the window is closed.
+        await fake.update(Self.detail("cap_a", notes: [NoteVersion(
+            id: "note_2",
+            sections: try Self.sections(#"{"summary":"The regenerated version."}"#),
+            model: "premium", generatedAt: Date(timeIntervalSince1970: 60)
+        )]))
+
+        await model.refreshOpenLecture()
+
+        XCTAssertEqual(model.detail.value?.latestNotes?.sections.summary, "The regenerated version.")
+        XCTAssertTrue(model.isShowingTranscript)
+        XCTAssertEqual(model.regeneration, .queued("A new version is coming, on premium."))
+        XCTAssertEqual(model.selectedCaptureId, "cap_a")
+    }
+
+    /// A note that failed to open is fetched again on reopen, rather than greeting the user with
+    /// the old failure.
+    func testRefreshingTheOpenLectureRetriesOneThatFailed() async {
+        let fake = FakeLibraryReader()
+        let model = LibraryModel(reader: { fake })
+
+        await model.select(captureId: "cap_a")
+        XCTAssertNotNil(model.detail.failure)
+
+        await fake.update(Self.detail("cap_a"))
+        await model.refreshOpenLecture()
+
+        XCTAssertEqual(model.detail.value?.id, "cap_a")
+    }
+
+    /// With no lecture open there is nothing to re-read, and nothing is fetched.
+    func testRefreshingWithNoLectureOpenFetchesNothing() async {
+        let fake = FakeLibraryReader()
+        let model = LibraryModel(reader: { fake })
+
+        await model.refreshOpenLecture()
+
+        let fetched = await fake.fetchedIds
+        XCTAssertEqual(fetched, [])
+        XCTAssertEqual(model.detail, .idle)
     }
 
     // MARK: - A Mac that was never registered

@@ -344,6 +344,26 @@ public final class LibraryModel {
         }
     }
 
+    /// Re-read the open lecture when the window is shown again.
+    ///
+    /// The model lives for the process and `load()` refreshes only the two lists, so a reopened
+    /// window would otherwise draw the note it was closed on — and a Regenerate that finished in
+    /// between, which the spec promises is "visible on the next open", would not be.
+    ///
+    /// A `.loaded` note goes through `refreshDetail()`, which keeps the transcript toggle and the
+    /// regeneration note: reopening the window is not choosing a lecture, and resetting either
+    /// would undo what the user had on. A `.failed` one goes through `select(captureId:)`, because
+    /// there is nothing to keep and the pane must not greet the user with an old failure. A
+    /// `.loading` one is left to the fetch already running.
+    public func refreshOpenLecture() async {
+        guard let captureId = selectedCaptureId else { return }
+        switch detail {
+        case .loaded: await refreshDetail()
+        case .failed: await select(captureId: captureId)
+        case .idle, .loading: return
+        }
+    }
+
     /// Re-read the open lecture without disturbing the selection or the regeneration note.
     ///
     /// Not `select(captureId:)`, which resets both — calling it here would wipe the sentence the
@@ -351,8 +371,9 @@ public final class LibraryModel {
     ///
     /// The empty `catch` is deliberate and is the only one in this file: the regenerate itself
     /// succeeded, so reporting a failed refetch as a failure would tell the user their press did
-    /// not work when it did. The pane keeps the note they are reading and the next open shows the
-    /// new version.
+    /// not work when it did. The pane keeps the note they are reading, and the next open re-reads
+    /// it through `refreshOpenLecture()`. The same reasoning holds there: a reopen that cannot
+    /// reach the server keeps the note on screen rather than replacing it with an error.
     private func refreshDetail() async {
         guard let captureId = selectedCaptureId, let reader = reader() else { return }
         do {

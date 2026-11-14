@@ -60,13 +60,12 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
             Task {
                 let model = WindowPresenter.libraryModel
                 await model.load()
-                // `load()` refreshes the two lists and leaves the open lecture alone. A model kept
-                // across a close can be holding a `.failed` note from before the window was
-                // hidden — a fetch abandoned mid-flight reads as "cancelled" — and a reopened
-                // window must not greet the user with it. Fetch it again.
-                if let open = model.selectedCaptureId, case .failed = model.detail {
-                    await model.select(captureId: open)
-                }
+                // `load()` refreshes the two lists and leaves the open lecture alone, and the model
+                // outlives the window — so without this a reopened window draws the note it was
+                // closed on, and a Regenerate that finished meanwhile stays invisible until the
+                // lecture is clicked again. `refreshOpenLecture()` keeps the transcript toggle
+                // and the regeneration note.
+                await model.refreshOpenLecture()
             }
         }
     ) { LibraryWindow(model: WindowPresenter.libraryModel) }
