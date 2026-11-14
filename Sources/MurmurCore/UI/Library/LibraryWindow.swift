@@ -73,6 +73,14 @@ public struct LibraryWindow: View {
                     Button("Retry") {
                         Task { await model.select(captureId: model.selectedCaptureId) }
                     }
+                    .buttonStyle(.plain)
+                    // Explicit, because the default bordered style takes its label colour from
+                    // the *system* appearance while this pane sits on the fixed light paper:
+                    // in dark mode that was a near-white label on a near-white pill.
+                    .foregroundStyle(palette.accentInk)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(palette.accent))
                 }
             }
         case .loaded(let detail):

@@ -72,6 +72,14 @@ struct LectureList: View {
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Retry", action: onRetry)
+                        .buttonStyle(.plain)
+                        // Explicit, because the default bordered style takes its label colour from
+                        // the *system* appearance while this pane sits on the fixed light paper:
+                        // in dark mode that was a near-white label on a near-white pill.
+                        .foregroundStyle(palette.accentInk)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(palette.accent))
                 }
                 .padding(.horizontal, 24)
             }
