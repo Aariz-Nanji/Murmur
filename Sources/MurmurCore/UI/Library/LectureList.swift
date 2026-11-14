@@ -73,9 +73,11 @@ struct LectureList: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Retry", action: onRetry)
                         .buttonStyle(.plain)
-                        // Explicit, because the default bordered style takes its label colour from
-                        // the *system* appearance while this pane sits on the fixed light paper:
-                        // in dark mode that was a near-white label on a near-white pill.
+                        // The drawn accent pill rather than a stock bordered style. It was made
+                        // explicit when the window still followed the system appearance, and a
+                        // stock button drew a near-white label on a near-white pill in Dark Mode;
+                        // the window now pins the light appearance (`WindowPresenter`'s
+                        // `pinsLightAppearance`), and this style reads on the paper either way.
                         .foregroundStyle(palette.accentInk)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)

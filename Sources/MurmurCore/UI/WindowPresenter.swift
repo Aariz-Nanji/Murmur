@@ -50,6 +50,7 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         minSize: CGSize(width: 1080, height: 640),
         autosaveName: "MurmurLibraryWindow",
         activatesDock: true,
+        pinsLightAppearance: true,
         onShow: {
             // Fetch on open — every open, which a `.task` on the view could not do: the view stays
             // mounted while the window is hidden, so its `task` would run once per launch.
@@ -85,6 +86,16 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
     /// `LibraryActivation` is total over the set of open windows — so Settings left open keeps the
     /// icon — but nothing asks it until the Library has opened once or some window has closed.
     private let activatesDock: Bool
+    /// Whether the window is drawn in the light appearance whatever the system's is.
+    ///
+    /// True only for the Library, which is light-surface only in v1 (the spec's "Dark mode: not
+    /// building"): every pane is drawn in fixed light-palette inks on fixed paper. Left to follow
+    /// the system, Dark Mode turns the sidebar's vibrant material, the toolbar buttons, the
+    /// spinners and the list selection dark while the text on them stays `inkDark` — dark on dark.
+    /// Pinned on the `NSWindow` rather than per view, because the material and the titlebar
+    /// toolbar are AppKit's and take their appearance from the window, not from SwiftUI's
+    /// environment; SwiftUI's `colorScheme` follows the window's appearance in turn.
+    private let pinsLightAppearance: Bool
     private let onShow: (@MainActor () -> Void)?
     private let content: @MainActor () -> AnyView
     private var window: NSWindow?
@@ -97,6 +108,7 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         minSize: CGSize? = nil,
         autosaveName: String? = nil,
         activatesDock: Bool = false,
+        pinsLightAppearance: Bool = false,
         onShow: (@MainActor () -> Void)? = nil,
         @ViewBuilder content: @escaping @MainActor () -> Content
     ) {
@@ -107,6 +119,7 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         self.minSize = minSize
         self.autosaveName = autosaveName
         self.activatesDock = activatesDock
+        self.pinsLightAppearance = pinsLightAppearance
         self.onShow = onShow
         self.content = { AnyView(content()) }
         super.init()
@@ -133,6 +146,8 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         window.title = title
         window.isReleasedWhenClosed = false
         window.delegate = self
+        // Before any content is installed, so nothing is ever drawn in the system's appearance.
+        if pinsLightAppearance { window.appearance = NSAppearance(named: .aqua) }
 
         if isResizable {
             // The artboard drew its own traffic lights and put the wordmark 34 below them. A real
