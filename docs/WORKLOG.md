@@ -19,9 +19,9 @@ Last updated: 2026-11-14. Branch `main`, HEAD `277397f` (merge of `backend-skele
 - `PRODUCT.md`, this file and `docs/design/redesign-2026-11/` are approved for commit (see Decisions log).
 
 ### Next steps
-1. The D design system and build plan (in progress).
-2. The onboarding and Settings design for the new privacy and mark-label settings (in progress; decisions 8 and 9 in section 3).
-3. Answer the remaining open questions in section 6.
+1. The D design system and build plan (in progress): `DESIGN.md` and `docs/superpowers/plans/2026-11-14-pastel-cards-redesign.md`.
+2. iOS onboarding, Settings and the Lock Screen recording design (in progress on `p-3-0`), covering the privacy and mark-label settings and the Action Button / Live Activity feature (decision 21).
+3. Switch the GitHub default branch to `main` (decision 20, pending): run `gh auth switch -u aariz-nanji` then `gh repo edit --default-branch main` and `git remote set-head origin -a`, or use the web UI (Settings → General → Default branch).
 4. Run the manual checks by eye (section 8): start with 18, 19, 20, then 3, 4, 13; step 15 needs rewording first (plan defect).
 5. Update the library spec for search plus the new server search endpoint (search overrides the spec's exclusion; note text and transcripts need backend work).
 6. Optional: clear SHOULD/DEFER items in section 7; drop `Figtree-SemiBold.ttf` and `Figtree-Bold.ttf` into `Resources/Fonts/` and switch the two `MurmurFontFace` cases.
@@ -104,6 +104,13 @@ Last updated: 2026-11-14. Branch `main`, HEAD `277397f` (merge of `backend-skele
 | 2026-11-14 | Search covers titles, folders, every note section and transcripts. A server search endpoint is required | Confirms the design agents' assumed scope | **user** |
 | 2026-11-14 | Murmur is paid, by subscription. Price comes later; the website shows placeholder pricing | Business model | **user** |
 | 2026-11-14 | The website mentions NotebookLM export as "coming soon" | Marketing | **user** |
+| 2026-11-14 | (17) iOS ships via the App Store. The Mac ships as a direct download from the website, signed and notarised. Download buttons become an App Store badge and a Mac download | Distribution | **user** |
+| 2026-11-14 | (18) The publisher name stays a placeholder for now | Not decided yet | **user** |
+| 2026-11-14 | (19) Processing shows named stages only (Saved → Transcribed → Uploaded → Notes), with no percentage, on Mac and iOS | No field carries progress today | **user** |
+| 2026-11-14 | (20) User approved switching the GitHub default branch to main. It's **pending**: `gh` (active account Aariz-Nanji) can't resolve aariz-nanji-vizible/Murmur-App. Either switch account (`gh auth switch -u aariz-nanji`) or change it in the GitHub web UI (Settings → General → Default branch) | Default branch still `backend-skeleton` | **user** (approval); not yet applied |
+| 2026-11-14 | (21) New iOS feature: pressing the Action Button starts a recording, with an active Lock Screen Live Activity. On iOS 18+ this uses AudioRecordingIntent; on iOS 17 it opens the app already recording. A notification or Live Activity lets you choose the folder. While recording, a Mark button in the Live Activity bookmarks from the Lock Screen, and the Action Button also marks | Fast capture from the Lock Screen | **user** |
+| 2026-11-14 | (22) iOS has no dropdown in notifications or Live Activities. Folder choice uses App Intent buttons (cycle through recent folders, or a few recent folders plus "Choose…" which opens the app). The designer is drawing it | Platform limit | Claude note, unconfirmed |
+| 2026-11-14 | (23) "Do the six stored tint names map one-to-one?" is answered by the canonical tint mapping. Resolved | See canonical mapping above | Claude |
 
 ---
 
@@ -115,6 +122,7 @@ Range base `66b633f` (Task 13). Branch HEAD was `401f4b6`; `main` is now `277397
 | SHA | Subject |
 |---|---|
 | `277397f` | Merge branch 'backend-skeleton' (pushed; created origin/main) |
+| `1053110` | docs: product context, work log, and the redesign's design docs (directions A–D) (pushed) |
 
 ### Earlier session (Nov 11), reviewed retroactively 2026-11-14
 Tasks 11-13: `9fd3622` (Task 11 kit, Oct 19) feat(kit): an outline item's timestamp, and the shape the Mac's renderer is handed; `978d91a` (Task 11 NoteSectionViews), `c48672d` (Task 12), `66b633f` feat(mac): a home pane that says what is still being written up (Task 13).
@@ -183,15 +191,9 @@ Paper file "Murmur — Redesign". Docs in `docs/design/redesign-2026-11/`.
 
 ## 6. Open questions for the user
 
-### Website
-1. How will apps be distributed (TestFlight, App Store, direct Mac download, source only), and when?
-2. Who is the publisher named in the footer and privacy policy?
+None.
 
-### Desktop
-3. Show a transcription progress value, given no field carries one today?
-4. Do the stored tint names (sage, tan, clay, slate, moss, rose) map one-to-one to each direction's six colours? D's mapping is in section 3.
-
-Total: 4 open questions. (Answered 2026-11-14 and moved to section 3: direction choice, date ink, dark mode, commit docs, audio wording, iOS target, Live Activity Stop, Lock Screen lecture name and widget titles, mark labels, iOS 17 widget Record, Action Button, subject override, and merge/PR/keep.)
+Total: 0 open questions. (Answered 2026-11-14 and moved to section 3: distribution, publisher placeholder, transcription progress, tint mapping, direction choice, date ink, dark mode, commit docs, audio wording, iOS target, Live Activity Stop, Lock Screen lecture name and widget titles, mark labels, iOS 17 widget Record, Action Button, subject override, and merge/PR/keep.)
 
 ---
 
@@ -333,3 +335,4 @@ Extra eyes-on carried from the ledger (rows 15, 30, 37): font registration in a 
 - Created this WORKLOG and the standing memory rule to keep it updated.
 - Merged `backend-skeleton` into `main` (`277397f`, --no-ff, no conflicts; tests 776 before, 773 after) and pushed, which created `origin/main`. origin/HEAD still points at `backend-skeleton`. Local `backend-skeleton` kept (`git branch -d` refused; origin copy stale at `6f7ccdd`). SDD scratch folder deleted.
 - User decided: D (Pastel Cards) for all surfaces, per-pastel muted date ink, dark-only, commit the docs, non-specific audio wording (Claude note: privacy policy still needs accurate disclosure, needs legal review), older iOS kept, no Stop on the Live Activity, lecture-name privacy setting and mark-label setting in onboarding, iOS 17 widget Record opens recording, Action Button marks, no per-lecture subject override. Also: manual Start in the Mac popover, search scope confirmed (server endpoint required), paid subscription with placeholder pricing, NotebookLM export "coming soon". Open questions cut from 21 to 4.
+- User then answered the last four: iOS via App Store and Mac direct download (signed, notarised), publisher stays a placeholder, named processing stages with no percentage, and the new Action Button recording feature with Lock Screen Live Activity and Mark. Open questions now 0. Approved switching GitHub's default branch to `main`, but `gh` (account Aariz-Nanji) can't resolve aariz-nanji-vizible/Murmur-App, so it is pending. Logged decisions 17-23.
