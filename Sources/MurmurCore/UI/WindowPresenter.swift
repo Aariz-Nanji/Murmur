@@ -116,7 +116,7 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         // Before the window appears, not after: switching activation policy with a window already
         // on screen can leave it behind the app that was in front, which reads as "the menu item
         // did nothing" — the exact failure this whole class exists to avoid.
-        if activatesDock { Self.applyActivationPolicy(excluding: nil) }
+        if activatesDock { Self.applyActivationPolicy(excluding: nil, opening: identity) }
 
         if let window {
             activateAndShow(window)
@@ -217,8 +217,10 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
     ///
     /// Not where the policy is decided: this gathers the open set and hands it to
     /// `AppState.applyActivationPolicy`, which also knows `showInDock`. One place decides.
-    static func applyActivationPolicy(excluding closing: MurmurWindow?) {
-        AppState.shared.applyActivationPolicy(openWindows: openWindows(excluding: closing))
+    static func applyActivationPolicy(excluding closing: MurmurWindow?, opening: MurmurWindow? = nil) {
+        AppState.shared.applyActivationPolicy(
+            openWindows: LibraryActivation.openSet(visible: openWindows(), closing: closing, opening: opening)
+        )
     }
 
     /// The Murmur windows that are on screen, less the one that is closing.

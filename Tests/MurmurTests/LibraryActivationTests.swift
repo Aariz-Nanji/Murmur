@@ -58,6 +58,20 @@ final class LibraryActivationTests: XCTestCase {
         XCTAssertEqual(LibraryActivation.policy(forOpen: [], showInDock: false), .accessory)
     }
 
+    /// The window being shown is not yet visible when the policy is applied, so it must be counted
+    /// explicitly or a Library opened alone (showInDock off) stays `.accessory`.
+    func testTheWindowBeingOpenedCountsAsOpenBeforeItIsVisible() {
+        let open = LibraryActivation.openSet(visible: [], closing: nil, opening: .library)
+        XCTAssertEqual(open, [.library])
+        XCTAssertEqual(LibraryActivation.policy(forOpen: open, showInDock: false), .regular)
+    }
+
+    /// And the closing window is still removed, so the last close returns to accessory.
+    func testTheWindowBeingClosedIsExcluded() {
+        let open = LibraryActivation.openSet(visible: [.library], closing: .library, opening: nil)
+        XCTAssertEqual(LibraryActivation.policy(forOpen: open, showInDock: false), .accessory)
+    }
+
     private func combinations<T>(of items: [T], taking count: Int) -> [[T]] {
         guard count > 0 else { return [[]] }
         guard let first = items.first else { return [] }

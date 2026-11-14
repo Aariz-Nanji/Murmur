@@ -45,4 +45,16 @@ public enum LibraryActivation {
     ) -> ActivationPolicy {
         showInDock || !open.isEmpty ? .regular : .accessory
     }
+
+    /// The pure part: which windows count as open. **`opening` is load-bearing** — `show()` applies
+    /// the policy before the window is on screen, so it is not yet visible and would otherwise be
+    /// missing from the set, leaving the app `.accessory` with the Library up.
+    public static func openSet(
+        visible: Set<MurmurWindow>, closing: MurmurWindow?, opening: MurmurWindow?
+    ) -> Set<MurmurWindow> {
+        var open = visible
+        if let opening { open.insert(opening) }
+        if let closing { open.remove(closing) }
+        return open
+    }
 }
