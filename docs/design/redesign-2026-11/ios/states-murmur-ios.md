@@ -105,3 +105,52 @@ pending = #3B3B3B.
 | No results | Query matches nothing searchable | "No lectures mention “lagrangian”." / "Searched titles, folders, notes and transcripts of 9 lectures." / "Check the spelling, or try a word the lecturer would have said." (new) |
 | Offline | No network | Banner "Offline · searching titles, folders and summaries only. Note text and transcripts need a connection." No In notes / In transcripts groups; a quiet row "Note text and transcripts weren’t searched · Search again when you’re back online." (new) |
 | Server unreachable | Network up, API failing | Same as offline, worded "Murmur can’t reach your server, so only titles, folders and summaries were searched." (new) |
+
+## Direction D · onboarding and settings (chosen direction)
+
+| State | Shows |
+|---|---|
+| Onboarding · Lock Screen & widgets | Live Lock Screen preview with the selected option; "Private" selected, labelled Default; "You can change this in Settings › Lock Screen & widgets." |
+| Onboarding · Marks | Live note preview with a mark; "Just a tap" selected, labelled Default; "You can change this in Settings › Marks." |
+| Onboarding · microphone denied | "Murmur can't record without the microphone. You can turn it on in Settings." + Open Settings |
+| Onboarding · speech model downloading | In-app progress card "Downloading · 64%"; "You can record now. Recordings wait for the model." |
+| Live Activity, private (default) | Ink chip with the red dot, "Recording", "32:10", level, "2 marks", Mark. No lecture or folder name. |
+| Live Activity, name shown | "Linear Algebra · 32:10", level, "2 marks · Linear Algebra", Mark |
+| Dynamic Island compact | Red dot · "32:10" (both modes) |
+| Dynamic Island expanded | Private: "Recording" · 32:10 · Mark. Named: "Linear Algebra" · 32:10 · Mark. |
+| After Stop (Live Activity / island) | State words only: "Saved · Transcribing on this iPhone" → "Writing notes" → "Notes ready". Private mode says "Your recording" instead of the name. No progress bar. |
+| Widgets (Home Screen, Lock Screen, StandBy) | Follow the same Private / name setting |
+| Mark, just a tap | Chip "12:03" |
+| Mark, add a word (on) | Transient card "Marked 32:10" + field "Add a word (optional)" + Skip + 5-second bar; then chip "21:48 · exam" |
+| Mark in the note | Outline card "You marked this · 27:41"; with a word, a dark chip "exam" inside the card |
+| Settings rows | "Lock Screen & widgets — Private", "Marks — Just a tap", "Speech model — On this iPhone", "Folders — 5", "Server — Connected" |
+
+## D · Lock Screen recording
+
+| State | Shows |
+|---|---|
+| Action Button pressed, iOS 18+, locked | Recording starts; the island shows Murmur's indicator; the Live Activity appears at 00:00 |
+| Action Button pressed, iOS 17 | Face ID → Murmur opens already recording, with a banner "Started from the Action Button" |
+| Recording, locked, Private | Neutral card: red-dot "Recording", time, level, "Folder ▸" with a colour swatch, Mark, mark count |
+| Recording, after a Face ID glance, Private | Same, and the folder button shows its name |
+| Recording, name shown | Card in the folder's pastel, lecture name, "Linear Algebra ▸", Mark |
+| Folder cycled | Swatch (Private) or card colour (name shown) changes; VoiceOver "Folder, Linear Algebra, 2 of 5" when unlocked, "Folder, 2 of 5" when locked |
+| Marked | "Marked · 32:10" replaces the level for about 3 s; count increments; system haptic |
+| Action Button mark, unlocked in another app | Dynamic Island expands briefly: red dot, "Marked · 32:10" |
+| Other folder… | Opens Murmur (Face ID) to the "Record into" sheet: recent folders, No folder, New folder… |
+| Live Activities turned off | One notification "Recording since 11:00" (no live timer in a notification) with Mark and Change folder… (Face ID) |
+
+## D · Folders & states (added 2026-11-20)
+
+Row 5 on `p-3-0`, drawn to cover states listed above that had no D board.
+
+| Board | State | Shows |
+|---|---|---|
+| F1 | Settings › Folders | Each folder: colour swatch, name, its subject ("Maths notes", "No subject · general notes"), lecture count. "No folder" row (lilac, dashed, not editable). "To change a lecture's subject, move it to another folder. Notes already written keep their shape until you regenerate them." |
+| F2 | New folder | Name field; six colour swatches (lilac withheld, it means No folder); subject chips None · Maths · Science · History · English · Economics · Computer science; a card in the chosen colour naming the sections that subject produces, from `noteSchemaFor` |
+| F3 | Library, first run (empty) | "No lectures yet."; dashed first-card slot explaining Record, lock and the four stages; peach "One folder per subject" card with Make a folder |
+| F4 | Transcript tab, new version coming | Dashed banner "New version coming · Your current notes stay until it arrives. The transcript never changes."; timestamped transcript with the marked passage ruled in the folder colour |
+| F5 | Recording, interrupted by a call | Card turns to a dashed outline (not live); pill "Paused by a call" with a hollow dot; level track goes flat after the gap; Mark and Pause disabled; "Everything up to 23:14 is saved on this phone." |
+| F6 | Microphone denied / restricted | "The microphone is off for Murmur"; path card Settings › Murmur › Microphone; restricted explanation; Open Settings · Not now; never re-prompts |
+
+Assumptions (Claude, unconfirmed): folders are created on the phone; a subject change doesn't rewrite existing notes until regenerated; Mark is disabled while a call holds the microphone.

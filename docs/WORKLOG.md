@@ -1,7 +1,7 @@
 # Murmur WORKLOG
 
 One file to resume from, in any session. Newest facts win. Mark decisions Claude made alone as "Claude, unconfirmed".
-Last updated: 2026-11-14. Branch `main`, HEAD is the latest commit on `main` (pushed; see `git log`). GitHub default branch is `main`.
+Last updated: 2026-11-20. Branch `main`, HEAD is the latest commit on `main` (pushed; see `git log`). GitHub default branch is `main`.
 
 ---
 
@@ -16,6 +16,7 @@ Last updated: 2026-11-14. Branch `main`, HEAD is the latest commit on `main` (pu
 - The local `backend-skeleton` was kept: `git branch -d` refused because `origin/backend-skeleton` is stale at `6f7ccdd`. The local branch is fully merged into `main`. New work branches from `main`.
 - The SDD scratch folder `.superpowers/sdd/2026-10-17-mac-library-window` was deleted after the merge.
 - Redesign: every requested design deliverable is complete in Paper ("Murmur — Redesign") across website, iOS, desktop and widgets. **Direction D (Pastel Cards) is chosen for all surfaces and will be built**, borrowing A/C's stage strip for processing clarity. D ships dark-only for now.
+- 2026-11-20: the Paper file now holds **only D**. 81 A/B/C boards were deleted after 1x exports to `docs/design/redesign-2026-11/archive-abc/` (see its README). The four brief boards were kept and trimmed to the shared rules plus D. New D boards: iOS row "D · Folders & states" (F1–F6, `p-3-0` y 10250) and two Mac boards (popover/offer states; Library transcript while notes are written, `p-4-0` y 8400). Consistency fixes across existing D boards: banned privacy phrases, per-pastel date ink on Mac cards, Google Sans Flex on Mac (and website) boards, one recording red, manual Start recording in the Mac popover.
 - `PRODUCT.md`, this file and `docs/design/redesign-2026-11/` are approved for commit (see Decisions log).
 
 ### Next steps
@@ -348,3 +349,11 @@ Extra eyes-on carried from the ledger (rows 15, 30, 37): font registration in a 
 - User decided: D (Pastel Cards) for all surfaces, per-pastel muted date ink, dark-only, commit the docs, non-specific audio wording (Claude note: privacy policy still needs accurate disclosure, needs legal review), older iOS kept, no Stop on the Live Activity, lecture-name privacy setting and mark-label setting in onboarding, iOS 17 widget Record opens recording, Action Button marks, no per-lecture subject override. Also: manual Start in the Mac popover, search scope confirmed (server endpoint required), paid subscription with placeholder pricing, NotebookLM export "coming soon". Open questions cut from 21 to 4.
 - User then answered the last four: iOS via App Store and Mac direct download (signed, notarised), publisher stays a placeholder, named processing stages with no percentage, and the new Action Button recording feature with Lock Screen Live Activity and Mark. Open questions now 0. Approved switching GitHub's default branch to `main`, but `gh` (account Aariz-Nanji) can't resolve aariz-nanji-vizible/Murmur-App, so it is pending. Logged decisions 17-23.
 - Switched `gh` to `aariz-nanji`, changed the GitHub default branch to `main` (decision 20 done), ran `git remote set-head origin -a`. Designed iOS onboarding, Settings (24 boards on `p-3-0`: "D · Onboarding & Settings" 15, "D · Lock Screen recording" 9); follow-ups (a)-(d) logged in section 6.
+
+### 2026-11-20
+- Inventoried "Murmur — Redesign": 146 boards (iOS 72, desktop 32, website 20, widgets 22). Kept every D board, including the light-variant and "superseded" D boards, which are labelled as such.
+- Dependency check before deletion: no D board uses an image asset or clone from an A/B/C board (the 7 image fills are all A/C website spectrograms). The briefs hold shared rules D relies on, so they were trimmed, not deleted.
+- Exported all 81 A/B/C boards (60 PNG + one 21-page desktop PDF) to `docs/design/redesign-2026-11/archive-abc/`, then deleted them in Paper.
+- Fixed in existing D boards: 27 texts with banned privacy phrases ("Audio never leaves this Mac", "Never uploaded", "The audio never leaves your device"); 45 Mac card dates from `#333333` to each pastel's ink; ~190 Mac text nodes from system-ui to Google Sans Flex (a background agent did the same on the website D boards); recording red `#D93A3A` → `#FF6B5E` with ink ring; Mac idle popover gained "Start recording".
+- New boards: iOS F1 Settings › Folders, F2 New folder (subject chips + note-shape preview from `noteSchemaFor`), F3 empty first-run library, F4 transcript with "New version coming", F5 recording paused by a call, F6 microphone denied/restricted, plus a row label. Mac: popover/offer states (not connected, speech model failed, disk failing, no Screen Recording permission) and Library transcript while notes are written.
+- Intent and Impeccable skills were not available in this session; their rules were applied by hand from `PRODUCT.md` (impeccable schema) and the design docs. Contrast checked with a WCAG script: all per-pastel inks ≥ 4.6:1; `#929292` on `#2F2F2F` is 4.30 (fails), so new boards use `#A3A3A3` there.
