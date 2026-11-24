@@ -621,6 +621,32 @@ final class DriveSettingsModelTests: XCTestCase {
         await model.settle()
         XCTAssertEqual(model.singleExport, .failed(DriveExportText.message(for: .rateLimited)))
     }
+
+    // MARK: - The Library's "In Drive" line
+
+    /// Asked for the open lecture only when the popover asks, and forgotten on the next selection.
+    func testTheLibraryReadsTheOpenLecturesDriveLocationsOnRequest() async {
+        let drive = FakeDrive()
+        let library = LibraryModel(reader: { FakeLibrary() }, drive: { drive })
+        await library.select(captureId: "c1")
+        XCTAssertEqual(library.exportLocations, .idle)
+
+        await library.refreshExportLocations()
+        XCTAssertEqual(library.exportLocations, .loaded([]))
+        let calls = await drive.calls
+        XCTAssertEqual(calls, ["locations:c1"])
+
+        await library.select(captureId: "c2")
+        XCTAssertEqual(library.exportLocations, .idle)
+    }
+
+    /// A reader that is not also a Drive client (every library test's fake) leaves Drive out.
+    func testALibraryWithNoDriveClientSaysTheMacIsNotConnected() async {
+        let library = LibraryModel(reader: { FakeLibrary() })
+        await library.select(captureId: "c1")
+        await library.refreshExportLocations()
+        XCTAssertEqual(library.exportLocations, .failed(LibraryModel.notConnected))
+    }
 }
 
 private extension FakeDrive {
