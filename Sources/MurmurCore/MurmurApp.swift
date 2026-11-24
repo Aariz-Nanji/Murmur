@@ -20,6 +20,16 @@ public struct MurmurApp: App {
             Image(systemName: state.engine.state.menuBarSymbol)
                 .accessibilityLabel("Murmur")
         }
+        // In the app's File menu while the Library has given Murmur one. Opens the same export
+        // sheet as Settings → Drive, on the Library window.
+        .commands {
+            CommandGroup(after: .importExport) {
+                Button(DriveExportText.exportAllMenuCommand) {
+                    DriveSettingsModel.shared.librarySheet = .exportAll
+                    WindowPresenter.library.show()
+                }
+            }
+        }
 
         // No `Settings` scene: an accessory app can't reliably open one. Settings is a plain
         // NSWindow, opened by WindowPresenter, same as onboarding.

@@ -15,6 +15,19 @@ public struct LibraryWindow: View {
 
     private let model: LibraryModel
     private let palette = MurmurPalette.warm
+    /// The Drive export's model, shared with Settings and the menu command.
+    @Bindable private var drive = DriveSettingsModel.shared
+
+    @State private var showsSingleExport = false
+    /// The folder a sidebar "Drive folder…" or "Export Folder…" is about.
+    @State private var folderSheet: FolderSheet?
+
+    private struct FolderSheet: Identifiable {
+        enum Kind { case pairing, export }
+        let kind: Kind
+        let folder: Folder
+        var id: String { "\(kind)-\(folder.id)" }
+    }
 
     public init(model: LibraryModel) {
         self.model = model
@@ -26,7 +39,11 @@ public struct LibraryWindow: View {
                 rows: model.sidebarRows,
                 state: model.folders,
                 selection: sidebarSelection,
-                onRetry: { Task { await model.reloadFolders() } }
+                onRetry: { Task { await model.reloadFolders() } },
+                exportFooter: drive.sidebarFooter,
+                onExportFooter: { drive.librarySheet = .progress },
+                onDriveFolder: { id in openFolderSheet(.pairing, id) },
+                onExportFolder: { id in openFolderSheet(.export, id) }
             )
             .navigationSplitViewColumnWidth(min: 200, ideal: 248, max: 320)
         } content: {
@@ -45,6 +62,28 @@ public struct LibraryWindow: View {
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar { toolbar }
+        // Picks up an export that was going when Murmur quit: exports advance only while the app
+        // is open.
+        .task { await drive.refresh() }
+        .sheet(item: $drive.librarySheet) { which in
+            DriveExportFlow(
+                model: drive, lectureCount: nil, startsWithProgress: which == .progress,
+                onClose: { drive.librarySheet = nil }
+            )
+        }
+        .sheet(item: $folderSheet) { sheet in
+            switch sheet.kind {
+            case .pairing:
+                FolderPairingSheet(model: drive, folder: sheet.folder) { folderSheet = nil }
+            case .export:
+                FolderExportSheet(model: drive, folder: sheet.folder) { folderSheet = nil }
+            }
+        }
+    }
+
+    private func openFolderSheet(_ kind: FolderSheet.Kind, _ folderId: String) {
+        guard let folder = model.folders.value?.first(where: { $0.id == folderId }) else { return }
+        folderSheet = FolderSheet(kind: kind, folder: folder)
     }
 
     @ViewBuilder
@@ -115,6 +154,18 @@ public struct LibraryWindow: View {
             }
             .disabled(!model.canRegenerate)
             .help(model.regeneration.note ?? "Ask for a new set of notes")
+
+            // Shown only with a lecture open: with none there is nothing for it to export, and
+            // exporting everything is the menu command's and Settings' job.
+            if let detail = model.detail.value {
+                Button(DriveExportText.exportToolbarButton) { showsSingleExport = true }
+                    .help(DriveExportText.exportToDriveMenuItem)
+                    .popover(isPresented: $showsSingleExport, arrowEdge: .bottom) {
+                        SingleExportPopover(
+                            drive: drive, library: model, captureId: detail.id, title: detail.title
+                        )
+                    }
+            }
         }
     }
 
