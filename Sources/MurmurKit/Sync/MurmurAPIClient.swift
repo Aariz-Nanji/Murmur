@@ -580,3 +580,188 @@ public struct MurmurAPIClient: CaptureSyncing {
         return (body["detail"] as? String) ?? "a required setting is missing"
     }
 }
+
+// MARK: - Google Drive export
+
+/// The Drive export routes (`docs/superpowers/specs/2026-11-20-drive-export-design.md`, "API").
+///
+/// In an extension at the end of this file, rather than its own file, because it needs the
+/// client's private plumbing — `authorised`, `send` and `throwIfFailure` — and making those
+/// internal would hand them to the whole module.
+extension MurmurAPIClient: DriveExporting {
+
+    public func googleConnection() async throws -> GoogleConnection? {
+        struct Response: Decodable { let connection: GoogleConnection? }
+        return try await drive("GET", "api/google/connection", as: Response.self,
+                               failure: "unreadable Google connection").connection
+    }
+
+    public func startGoogleConnect() async throws -> GoogleAuthStart {
+        try await drive("POST", "api/google/connection/start", body: EmptyBody(),
+                        as: GoogleAuthStart.self, failure: "unreadable connect response")
+    }
+
+    public func googleSession(id: String) async throws -> GoogleSessionResult {
+        try await drive("GET", "api/google/sessions/\(id)", as: GoogleSessionResult.self,
+                        failure: "unreadable Google session")
+    }
+
+    public func disconnectGoogle() async throws -> GoogleDisconnection {
+        try await drive("DELETE", "api/google/connection", as: GoogleDisconnection.self,
+                        failure: "unreadable disconnect response")
+    }
+
+    public func setDefaultFolder(ref: String) async throws -> GoogleConnection {
+        struct Response: Decodable { let connection: GoogleConnection }
+        return try await drive("PUT", "api/google/connection/default-folder",
+                               body: ["driveFolderRef": ref], as: Response.self,
+                               failure: "unreadable Google connection").connection
+    }
+
+    public func startPicker(target: PickTarget, multiple: Bool) async throws -> GoogleAuthStart {
+        struct Body: Encodable { let target: PickTarget; let multiple: Bool }
+        return try await drive("POST", "api/google/picker/start",
+                               body: Body(target: target, multiple: multiple),
+                               as: GoogleAuthStart.self, failure: "unreadable picker response")
+    }
+
+    public func driveFolders() async throws -> [DriveFolderRef] {
+        struct Response: Decodable { let items: [DriveFolderRef] }
+        return try await drive("GET", "api/drive/folders", as: Response.self,
+                               failure: "unreadable Drive folder list").items
+    }
+
+    public func createDriveFolder(
+        name: String, parent: String, requestId: UUID, mapFolderId: String?
+    ) async throws -> DriveFolderRef {
+        // `requestId` lowercased, as every uuid this client sends: the server compares it as text.
+        struct Body: Encodable { let name: String; let parent: String; let requestId: String; let mapFolderId: String? }
+        struct Response: Decodable { let folder: DriveFolderRef }
+        let body = Body(name: name, parent: parent, requestId: requestId.uuidString.lowercased(),
+                        mapFolderId: mapFolderId)
+        return try await drive("POST", "api/drive/folders", body: body, as: Response.self,
+                               failure: "unreadable new Drive folder").folder
+    }
+
+    public func mappings() async throws -> [FolderMapping] {
+        struct Response: Decodable { let items: [FolderMapping] }
+        return try await drive("GET", "api/drive/mappings", as: Response.self,
+                               failure: "unreadable folder pairings").items
+    }
+
+    public func setMapping(folderId: String, ref: String) async throws -> DriveFolderRef {
+        struct Response: Decodable { let folderId: String; let driveFolder: DriveFolderRef }
+        return try await drive("PUT", "api/drive/mappings/\(folderId)", body: ["driveFolderRef": ref],
+                               as: Response.self, failure: "unreadable folder pairing").driveFolder
+    }
+
+    public func removeMapping(folderId: String) async throws -> Bool {
+        struct Response: Decodable { let folderId: String; let removed: Bool }
+        return try await drive("DELETE", "api/drive/mappings/\(folderId)", as: Response.self,
+                               failure: "unreadable folder pairing").removed
+    }
+
+    public func startExport(_ request: ExportRequest) async throws -> ExportRunSummary {
+        struct Response: Decodable { let run: ExportRunSummary }
+        return try await drive("POST", "api/exports", body: request, as: Response.self,
+                               failure: "unreadable export").run
+    }
+
+    public func activeExports() async throws -> [ExportRunSummary] {
+        struct Response: Decodable { let items: [ExportRunSummary] }
+        return try await drive(
+            "GET", "api/exports",
+            query: [URLQueryItem(name: "active", value: "true"), URLQueryItem(name: "limit", value: "20")],
+            as: Response.self, failure: "unreadable export list"
+        ).items
+    }
+
+    public func export(id: String, items: ExportItemFilter) async throws -> ExportRunDetail {
+        try await drive("GET", "api/exports/\(id)", query: [URLQueryItem(name: "items", value: items.rawValue)],
+                        as: ExportRunDetail.self, failure: "unreadable export")
+    }
+
+    public func runExports() async throws -> ExportDrainReport {
+        // The route works for up to `EXPORT_DRAIN_BUDGET_MS` (25 s) inside a `maxDuration` of
+        // 60 s, so `standard` (60 s) would race the server's own ceiling. `queueDrain` outlasts it.
+        try await drive("POST", "api/exports/run", body: EmptyBody(), timeout: timeouts.queueDrain,
+                        as: ExportDrainReport.self, failure: "unreadable export progress")
+    }
+
+    public func retryExport(id: String, itemIds: [String]?) async throws -> ExportRunSummary {
+        struct Body: Encodable { let itemIds: [String]? }
+        struct Response: Decodable { let run: ExportRunSummary }
+        return try await drive("POST", "api/exports/\(id)/retry", body: Body(itemIds: itemIds),
+                               as: Response.self, failure: "unreadable export").run
+    }
+
+    public func cancelExport(id: String) async throws -> ExportRunSummary {
+        struct Response: Decodable { let run: ExportRunSummary }
+        return try await drive("POST", "api/exports/\(id)/cancel", as: Response.self,
+                               failure: "unreadable export").run
+    }
+
+    public func captureExports(captureId: String) async throws -> [CaptureExportLocation] {
+        struct Response: Decodable { let items: [CaptureExportLocation] }
+        return try await drive("GET", "api/captures/\(captureId)/exports", as: Response.self,
+                               failure: "unreadable export locations").items
+    }
+
+    // MARK: Plumbing
+
+    /// `{}`, for the routes whose documented request is an empty object.
+    private struct EmptyBody: Encodable {}
+
+    private func drive<Response: Decodable>(
+        _ method: String, _ path: String, query: [URLQueryItem] = [],
+        timeout: TimeInterval? = nil, as type: Response.Type, failure: String
+    ) async throws -> Response {
+        try await drive(method, path, query: query, bodyData: nil, timeout: timeout, as: type, failure: failure)
+    }
+
+    private func drive<Response: Decodable>(
+        _ method: String, _ path: String, query: [URLQueryItem] = [], body: some Encodable,
+        timeout: TimeInterval? = nil, as type: Response.Type, failure: String
+    ) async throws -> Response {
+        try await drive(method, path, query: query, bodyData: try JSONEncoder().encode(body),
+                        timeout: timeout, as: type, failure: failure)
+    }
+
+    private func drive<Response: Decodable>(
+        _ method: String, _ path: String, query: [URLQueryItem], bodyData: Data?,
+        timeout: TimeInterval?, as type: Response.Type, failure: String
+    ) async throws -> Response {
+        var url = baseURL.appendingPathComponent(path)
+        if !query.isEmpty, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.queryItems = query
+            url = components.url ?? url
+        }
+        var request = authorised(URLRequest(url: url))
+        request.httpMethod = method
+        // Every route but the drain is a few indexed rows and at most one Drive call. See `standard`.
+        request.timeoutInterval = timeout ?? timeouts.standard
+        if let bodyData {
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = bodyData
+        }
+
+        let (data, status) = try await Self.send(request, using: session)
+        // Checked before `throwIfFailure`, which would fold a 409 into `.rejected` and lose the
+        // run id the app needs to open the export already going.
+        if status == 409 { throw Self.driveConflict(in: data) }
+        try Self.throwIfFailure(status: status, data: data)
+
+        do {
+            return try CapturePayload.decoder.decode(Response.self, from: data)
+        } catch {
+            throw APIError.rejected(failure)
+        }
+    }
+
+    /// A `409`'s `error` code and, for `export_in_progress`, the id of the run already going.
+    private static func driveConflict(in data: Data) -> DriveAPIError {
+        let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let code = (body?["error"] as? String).map { ExportErrorCode(rawValue: $0) ?? .unknownValue }
+        return .conflict(code: code ?? .unknownValue, runId: body?["runId"] as? String)
+    }
+}
