@@ -1,42 +1,24 @@
 import SwiftUI
 import MurmurKit
 
-/// Where a recording goes, asked as a bottom sheet rather than as a context menu.
+/// Where a recording goes: one row per folder, in that folder's pastel.
 ///
-/// Built to the approved design (Paper file `Murmur-UI`, artboard "Move to folder"). Drawn entirely
-/// through `\.murmurTheme`; there is no colour literal in this file.
+/// Drawn to p-3-0 "L7 Choose a folder": every folder is a row filled in its own colour with ink
+/// text, the current one carries a check, "No folder" is outlined in lilac (the colour that means
+/// unfiled), and "New folder…" is a `control` row. A sheet rather than a nested menu because a
+/// menu can only list names — no colour, no count, no room for "No folder" to sit apart.
 ///
-/// ### Why the layout is the way it is
-///
-/// The folders are one list and "Remove from folder" sits below a rule, on its own. That is not
-/// spacing — it is the difference between a choice and the absence of one. Every row above the rule
-/// answers "which folder?"; the row below it answers "no folder", which is a different question
-/// with a different consequence, and putting it seventh in a list of six would make it look like a
-/// seventh folder. The library's cards make the same distinction in colour: `folderNone` is a
-/// raised neutral rather than a seventh tint, for exactly this reason.
-///
-/// ### The absent-versus-null trap
-///
-/// This sheet hands back a `CaptureUpdate.Filing`, never a `String?`. The moment the answer is an
-/// optional id, the third case is gone: `nil` has to mean "unfile", so there is nowhere left to say
-/// "the sheet was dismissed without a choice" — and a dismissal that encoded as `folderId: null`
-/// would unfile the recording the user decided not to move. `Filing` carries all three the whole
-/// way to `CaptureUpdate.encode(to:)`, which writes no `folderId` key at all for `.unchanged`. See
-/// `CaptureUpdate`, whose encoder is hand-written for this.
+/// It hands back a `CaptureUpdate.Filing`, never a `String?`: `nil` would mean "unfile", and
+/// "the user chose nothing" must not be expressible as that.
 struct MoveToFolderSheet: View {
 
-    /// The recording being filed. Shown under the heading so the sheet cannot be about one lecture
-    /// while the user is reading another's name — the same reason the delete dialog is driven by a
-    /// single optional rather than by a flag and a separate value.
     let captureTitle: String
-    /// Where it is now. Nil when it is unfiled.
     let currentFolderId: String?
     let folders: [Folder]
 
-    /// Called with the user's choice. Never called with `.unchanged` — a dismissal simply does not
-    /// call it, which is what keeps "no answer" out of the encoder entirely.
     let onPick: (CaptureUpdate.Filing) -> Void
-    /// Make a folder. Closes this sheet and opens the folder manager; see `LibraryView`.
+    /// Asked for once this sheet has gone; the library opens the folder editor from its
+    /// `onDismiss`, because presenting a second sheet while this one animates out is dropped.
     let onNewFolder: () -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -50,7 +32,7 @@ struct MoveToFolderSheet: View {
             heading
 
             ScrollView {
-                VStack(spacing: 0) {
+                VStack(spacing: 8) {
                     if folders.isEmpty {
                         emptyState
                     } else {
@@ -59,44 +41,26 @@ struct MoveToFolderSheet: View {
                         }
                     }
 
-                    Rectangle()
-                        .fill(palette.hairline)
-                        .frame(height: 1)
-                        .padding(.vertical, 10)
-                        .padding(.horizontal, theme.metrics.gutter)
-
-                    // Only offered when there is something to remove it from. Offering it on an
-                    // already-unfiled recording would be a row that sends a `PATCH` changing
-                    // nothing — which the server answers 400 to, and which `CaptureUpdate.file(_:)`
-                    // would be right to refuse.
                     if currentFolderId != nil {
-                        actionRow(
-                            title: "Remove from folder",
-                            systemImage: "folder.badge.minus"
-                        ) {
+                        actionRow(title: "No folder", systemImage: nil, outline: palette.fill(for: .none)) {
                             choose(.unfiled)
                         }
+                        .accessibilityLabel("No folder")
+                        .accessibilityHint("Removes this recording from its folder")
                     }
 
-                    // The flag first, the dismissal second. The library acts on this in the
-                    // sheet's `onDismiss` — see there for why — so the intent has to be recorded
-                    // before the dismissal that triggers reading it.
-                    actionRow(title: "New folder…", systemImage: "folder.badge.plus") {
+                    actionRow(title: "New folder…", systemImage: "plus", outline: nil) {
                         onNewFolder()
                         dismiss()
                     }
                 }
-                .padding(.bottom, 12)
+                .padding(.bottom, 16)
             }
             .scrollIndicators(.hidden)
         }
-        .background(palette.ground)
-        // A sheet is presented into its own hosting controller, and without this its background is
-        // the system's material — a light grey card under a dark screen.
-        .presentationBackground(palette.ground)
+        .background(palette.groundRaised)
+        .presentationBackground(palette.groundRaised)
         .presentationDetents([.medium, .large])
-        // The system indicator is drawn in a fixed system grey that no theme can reach. Ours is
-        // above, in `hairline`.
         .presentationDragIndicator(.hidden)
         .presentationCornerRadius(theme.metrics.sheetRadius)
     }
@@ -104,19 +68,23 @@ struct MoveToFolderSheet: View {
     // MARK: - Pieces
 
     private var heading: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Move to folder")
-                .murmurText(.sheetTitle)
-                .foregroundStyle(theme.palette.ink)
-                .accessibilityAddTraits(.isHeader)
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Move to folder")
+                    .murmurText(.sheetTitle)
+                    .foregroundStyle(theme.palette.ink)
+                    .accessibilityAddTraits(.isHeader)
 
-            Text(captureTitle)
-                .murmurText(.captionMuted)
-                .foregroundStyle(theme.palette.inkMuted)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(captureTitle)
+                    .murmurText(.captionMuted)
+                    .foregroundStyle(theme.palette.inkQuiet)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            DonePill { dismiss() }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, theme.metrics.gutter)
         .padding(.bottom, 18)
     }
@@ -124,20 +92,13 @@ struct MoveToFolderSheet: View {
     private var emptyState: some View {
         Text("No folders yet. Make one below, then move this recording into it.")
             .murmurText(.body)
-            .foregroundStyle(theme.palette.inkMuted)
+            .foregroundStyle(theme.palette.inkSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, theme.metrics.gutter)
             .padding(.vertical, 8)
     }
 
-    /// One folder: its tint swatch, its name, and a tick when it is the one the recording is in.
-    ///
-    /// The current folder is marked three ways — a tick, a heavier weight, and an accent outline —
-    /// and that redundancy is deliberate. `accent` on `ground` measures 3.44:1, which is fine for a
-    /// border (a non-text element needs 3:1) and would be nowhere near enough to carry the meaning
-    /// on its own. The tick is what a colour-blind user reads; the outline is what everyone else
-    /// notices first.
     private func folderRow(_ folder: Folder) -> some View {
         let palette = theme.palette
         // `displayTint`, not the derivation: this row has to be the colour the recording's card
@@ -146,95 +107,85 @@ struct MoveToFolderSheet: View {
         let isCurrent = folder.id == currentFolderId
 
         return Button {
-            // Choosing the folder it is already in is not a change. Dismiss and say nothing rather
-            // than sending a `PATCH` that moves a recording to where it already is.
+            // Choosing the folder it is already in changes nothing, so it only closes the sheet —
+            // a request that "moves" it to where it is would still publish a reload.
             if isCurrent { dismiss() } else { choose(.folder(folder.id)) }
         } label: {
-            HStack(spacing: 14) {
-                // The six tints measure 7.28:1 (clay) to 8.56:1 (tan) against `ground`, so a
-                // swatch is legible at this size. `folderNone` is 1.57:1 and would be invisible —
-                // which never arises here, because this list holds folders and `folderNone` means
-                // the absence of one.
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(palette.fill(for: tint))
-                    .frame(width: 26, height: 26)
-
+            HStack(spacing: 12) {
                 Text(folder.name)
                     .murmurText(isCurrent ? .rowSelected : .row)
-                    .foregroundStyle(palette.ink)
+                    .foregroundStyle(palette.inkOnCard)
                     .lineLimit(1)
 
                 Spacer(minLength: 10)
 
                 Text(Self.countText(folder.captureCount))
-                    .murmurText(.microMuted)
-                    .foregroundStyle(palette.inkMuted)
+                    .murmurText(.cardMeta)
+                    .foregroundStyle(palette.mutedInk(on: tint))
                     .lineLimit(1)
 
                 if isCurrent {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(palette.accent)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(palette.inkOnCard)
                 }
             }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .background {
-                if isCurrent {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(palette.controlWash)
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(palette.accent, lineWidth: 1.5)
-                }
-            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(
+                palette.fill(for: tint),
+                in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, theme.metrics.gutter - 14)
+        .buttonStyle(PressedFill(dims: true))
+        .padding(.horizontal, theme.metrics.gutter)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(folder.name)
         .accessibilityValue(Self.countText(folder.captureCount))
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// A row below the rule: an action rather than a folder, so a glyph rather than a swatch.
+    /// "No folder" (outlined in lilac) and "New folder…" (a `control` row).
     private func actionRow(
-        title: String, systemImage: String, action: @escaping () -> Void
+        title: String, systemImage: String?, outline: Color?, action: @escaping () -> Void
     ) -> some View {
         let palette = theme.palette
+        let shape = RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
 
         return Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.inkMuted)
-                    .frame(width: 26, height: 26)
-
+            HStack(spacing: 12) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                }
                 Text(title)
                     .murmurText(.row)
                     .foregroundStyle(palette.ink)
                     .lineLimit(1)
-
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background {
+                if let outline {
+                    shape.fill(palette.groundRaised)
+                    shape.strokeBorder(outline, lineWidth: PastelMetrics.rimWidth)
+                } else {
+                    shape.fill(palette.control)
+                }
+            }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, theme.metrics.gutter - 14)
+        .buttonStyle(PressedFill())
+        .padding(.horizontal, theme.metrics.gutter)
     }
 
-    // MARK: - Choosing
+    // MARK: - Acting
 
-    /// Dismiss first, then report.
-    ///
-    /// The order matters on the library's side: the pick triggers a `PATCH` and then one reload, and
-    /// a sheet still on screen while its parent's rows change is a presentation fighting an update.
-    /// Dismissing first also means the user sees the sheet go the instant they tap, rather than
-    /// after a network round trip.
+    /// Close first, then report — the library's reload is driven by the pick, and the sheet should
+    /// already be on its way out when the rows change behind it.
     private func choose(_ filing: CaptureUpdate.Filing) {
         dismiss()
         onPick(filing)
@@ -243,18 +194,4 @@ struct MoveToFolderSheet: View {
     private static func countText(_ count: Int) -> String {
         count == 1 ? "1 recording" : "\(count) recordings"
     }
-}
-
-#Preview("Move to folder") {
-    MoveToFolderSheet(
-        captureTitle: "Fluid Mechanics — Week 3",
-        currentFolderId: "b",
-        folders: [
-            Folder(id: "a", name: "Physics", captureCount: 12, createdAt: .now, updatedAt: .now),
-            Folder(id: "b", name: "Fluid Mechanics", captureCount: 4, createdAt: .now, updatedAt: .now),
-            Folder(id: "c", name: "Thermodynamics", captureCount: 1, createdAt: .now, updatedAt: .now),
-        ],
-        onPick: { _ in },
-        onNewFolder: {}
-    )
 }
