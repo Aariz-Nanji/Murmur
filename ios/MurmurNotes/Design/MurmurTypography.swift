@@ -252,6 +252,57 @@ extension MurmurTextStyle {
         face: .medium, size: 17, lineHeight: 22, tracking: 0,
         metrics: .headline, maxSize: 30
     )
+
+    // MARK: The note screen (boards 07, U5, F4)
+
+    /// "Summary", "Results". 20 / 26 semibold, title3.
+    static let noteHeading = MurmurTextStyle(
+        face: .semibold, size: 20, lineHeight: 26, tracking: 0,
+        metrics: .title3, maxSize: 36
+    )
+
+    /// A record's name on its pastel card. 17 / 22 semibold.
+    static let noteRecordTitle = MurmurTextStyle(
+        face: .semibold, size: 17, lineHeight: 22, tracking: 0,
+        metrics: .body, maxSize: 34
+    )
+
+    /// A record's text on its pastel card. 16 / 23.
+    static let noteRecordBody = MurmurTextStyle(
+        face: .regular, size: 16, lineHeight: 23, tracking: 0,
+        metrics: .callout, maxSize: 32
+    )
+
+    /// "You marked this · 27:41". 15 / 20 semibold, tabular.
+    static let markHeading = MurmurTextStyle(
+        face: .semibold, size: 15, lineHeight: 20, tracking: 0,
+        metrics: .subheadline, monospacedDigits: true, maxSize: 30
+    )
+
+    /// A marked passage's time in the transcript. 15 / 20 semibold, tabular.
+    static let markTimeMarked = markHeading
+
+    /// Notes | Transcript | Marks. 16 / 20; 600 when selected.
+    static let segment = MurmurTextStyle(
+        face: .regular, size: 16, lineHeight: 20, tracking: 0,
+        metrics: .callout, maxSize: 30
+    )
+    static let segmentSelected = MurmurTextStyle(
+        face: .semibold, size: 16, lineHeight: 20, tracking: 0,
+        metrics: .callout, maxSize: 30
+    )
+
+    /// The timer in the Lock Screen preview (board S2). 34 / 40 medium, tabular, fixed.
+    static let lockPreviewTimer = MurmurTextStyle(
+        face: .medium, size: 34, lineHeight: 40, tracking: -0.01,
+        metrics: .largeTitle, monospacedDigits: true, maxSize: 34
+    )
+
+    /// The step panel's headline: "Writing science notes…". 20 / 26.
+    static let stepHeadline = MurmurTextStyle(
+        face: .regular, size: 20, lineHeight: 26, tracking: 0,
+        metrics: .title3, maxSize: 36
+    )
 }
 
 // MARK: - The roles the existing screens ask for, mapped onto the D ramp

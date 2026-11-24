@@ -29,6 +29,23 @@ struct MurmurNotesApp: App {
     }
 }
 
+/// Keeps the edge swipe back on screens that draw their own D back control.
+///
+/// The library, search and the note screen hide the system bar and draw a 52pt rounded-square
+/// back button instead (Design D). UIKit ties the interactive pop gesture's delegate to the bar,
+/// so hiding it also took away swipe-to-go-back — the gesture an iPhone user reaches for first.
+/// Re-delegating it here gives it back, and only when there is something to go back to.
+extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
+    override open func viewDidLoad() {
+        super.viewDidLoad()
+        interactivePopGestureRecognizer?.delegate = self
+    }
+
+    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        viewControllers.count > 1
+    }
+}
+
 /// Whether this phone has a device key, as something a screen can change.
 ///
 /// It used to be a `@State` on `MurmurNotesApp`, seeded once from the Keychain, which was fine
