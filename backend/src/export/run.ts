@@ -5,7 +5,7 @@ import {
   type ExportItemRow, type ExportOutcome, type ExportRunRow,
 } from '@/db/schema'
 import { STRANDED_AFTER_MS } from '@/notes/job'
-import { docUrl } from '@/google/drive'
+import { docUrl, folderUrl } from '@/google/drive'
 import { isUuid } from '@/api/ids'
 import { ConnectionLostError, type ExportDeps } from '@/export/deps'
 import {
@@ -320,7 +320,9 @@ async function runDestination(db: DbClient, run: ExportRunRow): Promise<DriveFol
   const [row] = await db.select().from(driveFolders).where(and(
     eq(driveFolders.userId, run.userId), eq(driveFolders.driveFolderId, driveFolderId),
   )).limit(1)
-  return row ? driveFolderRefJson(row) : { ...driveFolderRefJson(null, driveFolderId), name: 'Google Drive' }
+  // A folder with no row (it was forgotten after a disconnect): its id and link, with a plain name.
+  return row ? driveFolderRefJson(row)
+    : { id: driveFolderId, driveFolderId, name: 'Google Drive', url: folderUrl(driveFolderId), origin: 'picked' }
 }
 
 function errorJson(code: string | null, fill: { name?: string } = {}): ExportErrorJson | null {

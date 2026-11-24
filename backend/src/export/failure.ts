@@ -1,4 +1,5 @@
 import { DriveError } from '@/google/drive'
+import { GoogleOAuthError } from '@/google/oauth'
 import type { ExportErrorCode } from '@/google/errors'
 
 /**
@@ -33,6 +34,10 @@ export type DriveFailure = { code: ExportErrorCode; transient: boolean; stopRun:
  *   because `MAX_ITEM_ATTEMPTS` bounds it.
  */
 export function classifyDriveError(e: unknown): DriveFailure {
+  // Google's token endpoint unreachable while refreshing is the same outage, seen one hop earlier.
+  if (e instanceof GoogleOAuthError && e.kind === 'unavailable') {
+    return { code: 'drive_unavailable', transient: true, stopRun: false }
+  }
   if (!(e instanceof DriveError)) return { code: 'unknown', transient: true, stopRun: false }
   switch (e.kind) {
     case 'rate_limited': return { code: 'rate_limited', transient: true, stopRun: false }

@@ -8,7 +8,8 @@ import type { Database } from '@/db/client'
 import { DriveError, DOC_MIME, FOLDER_MIME } from '@/google/drive'
 import type { FakeDriveClient } from '@/google/fakeDrive'
 import { classifyDriveError, driveBackoffMs, EXPORT_ERROR_MESSAGES } from '@/export/failure'
-import type { FakeTokenSource } from '@/export/fakeTokens'
+import type { FakeGoogleOAuth } from '@/google/fakeOAuth'
+import { resumePausedRuns } from '@/google/connection'
 import type { ExportDeps } from '@/export/deps'
 import { createRun, parseExportRequest, userCaptureIds, type ExportRequest } from '@/export/runs'
 import { prepareRun } from '@/export/plan'
@@ -18,7 +19,7 @@ import {
 import { STRANDED_AFTER_MS } from '@/notes/job'
 import {
   setupExport, seedDefaultUser, seedUser, seedConnection, seedDriveFolder, seedFolder, seedLecture,
-  seedMapping, type SeededUser,
+  seedMapping, revokeGrant, refreshTokenOf, type SeededUser,
 } from './helpers/export'
 
 describe('classifyDriveError', () => {
@@ -51,6 +52,12 @@ describe('classifyDriveError', () => {
     expect(classifyDriveError('string')).toEqual({ code: 'unknown', transient: true, stopRun: false })
   })
 
+  it("treats Google's token endpoint being down as drive_unavailable", async () => {
+    const { GoogleOAuthError } = await import('@/google/oauth')
+    expect(classifyDriveError(new GoogleOAuthError('unavailable', 'x')))
+      .toEqual({ code: 'drive_unavailable', transient: true, stopRun: false })
+  })
+
   it('re-exports the closed message table', () => {
     expect(EXPORT_ERROR_MESSAGES.rate_limited).toContain('slow down')
   })
@@ -80,7 +87,7 @@ describe('driveBackoffMs', () => {
 let db: Database
 let close: () => Promise<void>
 let drive: FakeDriveClient
-let tokens: FakeTokenSource
+let oauth: FakeGoogleOAuth
 let deps: ExportDeps
 let user: SeededUser
 let connectionId: string
@@ -109,7 +116,7 @@ const runRow = async (runId: string) => (await db.select().from(exportRuns).wher
 
 describe('the export runner', () => {
   beforeEach(async () => {
-    ;({ db, close, drive, tokens, deps } = await setupExport())
+    ;({ db, close, drive, oauth, deps } = await setupExport())
     user = await seedDefaultUser(db)
     const { connection } = await seedConnection(db, user.userId, {
       defaultFolder: { driveFolderId: 'drv-default', name: 'Murmur Notes' }, drive,
@@ -362,7 +369,8 @@ describe('the export runner', () => {
       await start({ kind: 'bulk', mode: 'mirror' })
       drive.failNext('createDoc', new DriveError('unauthorized', 401, 'x'))
       await drainAll()
-      expect(tokens.invalidated).toEqual([connectionId])
+      // One refresh for the first token, one more after the 401 dropped it.
+      expect(oauth.calls.filter((c) => c.method === 'refresh')).toHaveLength(2)
       expect(docs()).toHaveLength(1)
     })
 
@@ -370,16 +378,19 @@ describe('the export runner', () => {
       await seedLecture(db, { deviceId: user.deviceId })
       const run = await start({ kind: 'bulk', mode: 'mirror' })
       await prepareRun(deps, run)
-      tokens.revoked.add(user.userId)
+      revokeGrant(oauth, user.userId, connectionId)
       const r = await drainExports(deps, user.userId, DRAIN)
       expect(r.active).toBe(0)
       expect((await runRow(run.id)).status).toBe('paused_reconnect')
+      const [conn] = await db.select().from(googleConnections).where(eq(googleConnections.id, connectionId))
+      expect(conn.status).toBe('needs_reconnect')
       expect((await itemsOf(run.id))[0]).toMatchObject({ status: 'pending', attempts: 0 })
       expect((await runSummary(db, user.userId, run.id))?.error?.code).toBe('needs_reconnect')
 
-      // Reconnecting the same account is W1-5's job; it moves the run back to running.
-      tokens.revoked.delete(user.userId)
-      await db.update(exportRuns).set({ status: 'running' }).where(eq(exportRuns.id, run.id))
+      // Reconnecting the same account (W1-5's callback) reactivates the connection and resumes.
+      oauth.invalidRefreshTokens.delete(refreshTokenOf(user.userId))
+      await db.update(googleConnections).set({ status: 'active' }).where(eq(googleConnections.id, connectionId))
+      expect(await resumePausedRuns(db, user.userId)).toBe(1)
       await drainAll()
       expect((await runRow(run.id)).status).toBe('finished')
       expect(docs()).toHaveLength(1)

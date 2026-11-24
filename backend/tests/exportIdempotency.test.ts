@@ -4,7 +4,6 @@ import { captureExports, exportItems, exportRuns } from '@/db/schema'
 import type { Database } from '@/db/client'
 import { DriveError, DOC_MIME } from '@/google/drive'
 import type { FakeDriveClient } from '@/google/fakeDrive'
-import type { FakeTokenSource } from '@/export/fakeTokens'
 import type { ExportDeps } from '@/export/deps'
 import { exportOne, exportsForCapture } from '@/export/records'
 import { createRun } from '@/export/runs'
@@ -16,13 +15,12 @@ import {
 let db: Database
 let close: () => Promise<void>
 let drive: FakeDriveClient
-let tokens: FakeTokenSource
 let deps: ExportDeps
 let user: SeededUser
 let accountId: string
 
 beforeEach(async () => {
-  ;({ db, close, drive, tokens, deps } = await setupExport())
+  ;({ db, close, drive, deps } = await setupExport())
   user = await seedDefaultUser(db)
   const { connection } = await seedConnection(db, user.userId, {
     defaultFolder: { driveFolderId: 'drv-default', name: 'Murmur Notes' }, drive,

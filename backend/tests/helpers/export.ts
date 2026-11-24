@@ -7,21 +7,38 @@ import {
 import type { Database } from '@/db/client'
 import type { NoteSections } from '@/db/types'
 import { generateDeviceKey, hashDeviceKey } from '@/auth/deviceKey'
-import { FakeDriveClient } from '@/google/fakeDrive'
-import { FakeTokenSource } from '@/export/fakeTokens'
+import { encryptRefreshToken } from '@/google/crypto'
+import { invalidateAccessToken } from '@/google/connection'
+import type { FakeDriveClient } from '@/google/fakeDrive'
+import type { FakeGoogleOAuth } from '@/google/fakeOAuth'
 import type { ExportDeps } from '@/export/deps'
+import { fakeGoogleDeps, TEST_TOKEN_KEY } from './google'
 
 /**
- * Shared fixtures for W2's export tests: a database, the fakes, and seeders for users,
- * connections, folders and lectures. W2 owns this file (it serves only `tests/export*.test.ts`).
+ * Shared fixtures for W2's export tests: a database, W1's fakes (`fakeGoogleDeps`), and seeders
+ * for users, connections, folders and lectures. W2 owns this file (it serves only
+ * `tests/export*.test.ts`).
+ *
+ * Tokens are production's: `accessTokenFor` decrypts the seeded refresh token `rt-<userId>`
+ * and `FakeGoogleOAuth` refreshes it into `ya29.fake-for-rt-<userId>-<n>`, so a test can tell
+ * from any Drive call's token which user it was made for.
  */
 export async function setupExport(): Promise<{
-  db: Database; close: () => Promise<void>; drive: FakeDriveClient; tokens: FakeTokenSource; deps: ExportDeps
+  db: Database; close: () => Promise<void>; drive: FakeDriveClient; oauth: FakeGoogleOAuth; deps: ExportDeps
 }> {
   const { db, close } = await createTestDb()
-  const drive = new FakeDriveClient()
-  const tokens = new FakeTokenSource(db)
-  return { db, close, drive, tokens, deps: { db, drive, tokens } }
+  const { deps, drive, oauth } = fakeGoogleDeps(db)
+  return { db, close, drive, oauth, deps }
+}
+
+export const refreshTokenOf = (userId: string) => `rt-${userId}`
+/** The prefix of every access token the fake OAuth issues for this user. */
+export const accessTokenPrefix = (userId: string) => `ya29.fake-for-${refreshTokenOf(userId)}-`
+
+/** As Google revoking the grant: the next refresh answers `invalid_grant`. Drops the cached token. */
+export function revokeGrant(oauth: FakeGoogleOAuth, userId: string, connectionId: string): void {
+  oauth.invalidRefreshTokens.add(refreshTokenOf(userId))
+  invalidateAccessToken(connectionId)
 }
 
 export type SeededUser = { userId: string; deviceId: string; key: string }
@@ -49,18 +66,18 @@ export async function seedDevice(db: Database, userId: string, name: string): Pr
  */
 export async function seedConnection(db: Database, userId: string, opts: {
   accountId?: string; email?: string; defaultFolder?: { driveFolderId: string; name: string }
-  drive?: FakeDriveClient; ownerToken?: string
+  drive?: FakeDriveClient
 } = {}) {
   const [connection] = await db.insert(googleConnections).values({
     userId,
     googleAccountId: opts.accountId ?? `acct-${userId}`,
     googleEmail: opts.email ?? `${userId.slice(0, 6)}@example.test`,
-    refreshTokenEnc: 'v1.fake.fake.fake',
+    refreshTokenEnc: encryptRefreshToken(refreshTokenOf(userId), userId, TEST_TOKEN_KEY),
     scopes: 'https://www.googleapis.com/auth/drive.file',
   }).returning()
   let defaultRow = null
   if (opts.defaultFolder) {
-    opts.drive?.seedFolder(opts.defaultFolder.driveFolderId, opts.defaultFolder.name, { ownerToken: opts.ownerToken })
+    opts.drive?.seedFolder(opts.defaultFolder.driveFolderId, opts.defaultFolder.name)
     defaultRow = await seedDriveFolder(db, userId, connection.id, opts.defaultFolder.driveFolderId, opts.defaultFolder.name)
     await db.update(googleConnections).set({ defaultDriveFolderId: opts.defaultFolder.driveFolderId })
       .where(eq(googleConnections.id, connection.id))

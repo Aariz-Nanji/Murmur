@@ -1,15 +1,14 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import {
   captures, folders, folderMappings, exportRuns, exportItems,
-  type ExportRunPlan, type ExportRunRow, type GoogleConnectionRow,
+  type ExportRunPlan, type ExportRunRow,
 } from '@/db/schema'
 import { redactSecrets } from '@/google/crypto'
+import { accessTokenFor } from '@/google/connection'
+import { ensureChildFolder, resolveFolder } from '@/google/folders'
 import { ConnectionLostError, type ExportDeps } from '@/export/deps'
 import { classifyDriveError, type ExportErrorCode } from '@/export/failure'
-import {
-  checkFolder, driveFolderByDriveId, driveFolderByRef, ensureChildFolder, resolveFolderRef,
-  type ResolvedFolder,
-} from '@/export/destinations'
+import { resolveDefaultFolder, resolvePairing, type ResolvedFolder } from '@/export/destinations'
 import { userCapture, userCaptureIds, type ExportRequest } from '@/export/runs'
 
 export type PrepareOutcome = 'running' | 'failed' | 'paused_reconnect' | 'pending' | 'lost'
@@ -39,34 +38,14 @@ async function failRun(deps: ExportDeps, run: ExportRunRow, code: ExportErrorCod
   return row ? 'failed' : 'lost'
 }
 
-/** The pairing for a Murmur folder, if its Drive folder still resolves. */
-async function pairedFolder(
-  deps: ExportDeps, userId: string, connection: GoogleConnectionRow, folderId: string,
-): Promise<{ mapped: boolean; resolved: ResolvedFolder | null }> {
-  const [mapping] = await deps.db.select().from(folderMappings).where(and(
-    eq(folderMappings.userId, userId), eq(folderMappings.connectionId, connection.id),
-    eq(folderMappings.folderId, folderId),
-  )).limit(1)
-  if (!mapping) return { mapped: false, resolved: null }
-  const row = await driveFolderByRef(deps.db, userId, connection.id, mapping.driveFolderRef)
-  if (!row) return { mapped: true, resolved: null }
-  return { mapped: true, resolved: await checkFolder(deps, userId, { row, driveFolderId: row.driveFolderId }) }
-}
-
-/** The connection's default folder, checked. */
-async function defaultFolder(deps: ExportDeps, userId: string, connection: GoogleConnectionRow): Promise<ResolvedFolder | null> {
-  if (!connection.defaultDriveFolderId) return null
-  const row = await driveFolderByDriveId(deps.db, userId, connection.id, connection.defaultDriveFolderId)
-  return checkFolder(deps, userId, { row, driveFolderId: connection.defaultDriveFolderId })
-}
-
 /**
  * The run's one preparing step (spec "Prepare"): resolve the root, list the captures, work out
  * where each Murmur folder goes, insert one item per capture, and set the run `running`.
  *
- * Idempotent and re-runnable. Folder creation is deduplicated, items are inserted
- * `on conflict do nothing`, and a transient Drive failure puts the run back to `pending` so the
- * next drain prepares it again from the top. Every Drive call carries this run's user's token.
+ * Idempotent and re-runnable. Folder creation is W1-7's deduplicated `ensureChildFolder`, items
+ * are inserted `on conflict do nothing`, and a transient Drive failure puts the run back to
+ * `pending` so the next drain prepares it again from the top. Every Drive call carries this run's
+ * user's token.
  */
 export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<PrepareOutcome> {
   const claimed = await fencedRun(deps, run, { status: 'preparing' })
@@ -76,7 +55,7 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
   const req = run.request as unknown as ExportRequest
 
   try {
-    const token = await deps.tokens.accessTokenFor(userId)
+    const token = await accessTokenFor(deps, userId)
     if (!token.ok) throw new ConnectionLostError(token.code)
     const connection = token.connection
     // The run writes to the account it was started against. A different account connected since
@@ -87,50 +66,56 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
 
     // 1. The root: the request's destination; for a single lecture, then its folder's pairing;
     //    then the default folder.
-    let root: ResolvedFolder | null = null
+    let root: ResolvedFolder | null
     let ids: string[]
     if (req.kind === 'single') {
       const capture = await userCapture(deps.db, userId, req.captureId)
       if (!capture) return failRun(deps, run, 'capture_deleted', 'capture is gone')
       ids = [capture.id]
       if (req.destination) {
-        root = await resolveFolderRef(deps, userId, connection.id, req.destination)
+        root = await resolveFolder(deps, userId, req.destination)
       } else {
-        const paired = capture.folderId ? await pairedFolder(deps, userId, connection, capture.folderId) : null
-        root = paired?.resolved?.ok ? paired.resolved : await defaultFolder(deps, userId, connection)
+        const paired = capture.folderId ? await resolvePairing(deps, userId, connection, capture.folderId) : null
+        root = paired?.mapped && paired.resolved.ok
+          ? paired.resolved
+          : await resolveDefaultFolder(deps, userId, connection)
       }
     } else {
       root = req.destination
-        ? await resolveFolderRef(deps, userId, connection.id, req.destination)
-        : await defaultFolder(deps, userId, connection)
+        ? await resolveFolder(deps, userId, req.destination)
+        : await resolveDefaultFolder(deps, userId, connection)
       ids = await userCaptureIds(deps.db, userId)
     }
     if (!root) return failRun(deps, run, 'no_default_folder', 'no destination and no default folder')
     if (!root.ok) {
       const code = root.code === 'not_found' ? 'destination_missing' : root.code
-      return failRun(deps, run, code, `root ${root.name}: ${root.code}`)
+      return failRun(deps, run, code, `root: ${root.code}`)
     }
+    const rootId = root.driveFolderId
 
     // 2. Where each Murmur folder goes. Unfiled lectures always go to the root, in both modes.
-    const plan: ExportRunPlan = { rootDriveFolderId: root.driveFolderId, folders: {}, unfiled: root.driveFolderId }
+    const plan: ExportRunPlan = { rootDriveFolderId: rootId, folders: {}, unfiled: rootId }
     const warnings: string[] = []
     const rows = ids.length === 0 ? [] : await deps.db.select({ id: captures.id, folderId: captures.folderId })
       .from(captures).where(inArray(captures.id, ids))
     const byId = new Map(rows.map((r) => [r.id, r.folderId]))
 
     if (req.kind === 'bulk') {
-      const folderIds = [...new Set(rows.map((r) => r.folderId).filter((f): f is string => !!f))].sort()
-      const folderRows = folderIds.length === 0 ? [] : await deps.db.select().from(folders).where(inArray(folders.id, folderIds))
+      const folderIds = [...new Set(rows.map((r) => r.folderId).filter((f): f is string => !!f))]
+      const folderRows = folderIds.length === 0 ? []
+        : await deps.db.select().from(folders).where(inArray(folders.id, folderIds))
+      // A fixed order, so a re-run prepare makes the same calls in the same order.
       for (const folder of folderRows.sort((a, b) => (a.id < b.id ? -1 : 1))) {
         if (req.mode === 'mirror') {
-          const child = await ensureChildFolder(deps, userId, connection.id, {
-            parentDriveFolderId: root.driveFolderId, name: folder.name, murmurFolderId: folder.id,
+          const child = await ensureChildFolder(deps, userId, {
+            parentDriveFolderId: rootId, name: folder.name, murmurFolderId: folder.id,
           })
           plan.folders[folder.id] = child.driveFolderId
           continue
         }
-        const paired = await pairedFolder(deps, userId, connection, folder.id)
-        if (paired.resolved?.ok) {
+        const paired = await resolvePairing(deps, userId, connection, folder.id)
+        if (paired.mapped && paired.resolved.ok) {
+          // Directly into the paired folder: no subfolder.
           plan.folders[folder.id] = paired.resolved.driveFolderId
           continue
         }
@@ -140,8 +125,8 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
         if (unmapped === 'skip') {
           plan.folders[folder.id] = 'skip'
         } else if (unmapped === 'create') {
-          const child = await ensureChildFolder(deps, userId, connection.id, {
-            parentDriveFolderId: root.driveFolderId, name: folder.name, murmurFolderId: folder.id,
+          const child = await ensureChildFolder(deps, userId, {
+            parentDriveFolderId: rootId, name: folder.name, murmurFolderId: folder.id,
           })
           plan.folders[folder.id] = child.driveFolderId
           // Saved as the pairing, so the next export reuses it.
@@ -152,7 +137,7 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
             set: { driveFolderRef: child.id, updatedAt: sql`now()` },
           })
         } else {
-          plan.folders[folder.id] = root.driveFolderId
+          plan.folders[folder.id] = rootId
         }
       }
     }
@@ -161,8 +146,8 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
     // 3. One item per capture. A re-run prepare adds nothing twice.
     const values = ids.map((captureId) => {
       const folderId = byId.get(captureId) ?? null
-      const parent = req.kind === 'single' ? root.driveFolderId
-        : folderId ? (plan.folders[folderId] ?? root.driveFolderId) : plan.unfiled
+      const parent = req.kind === 'single' ? rootId
+        : folderId ? (plan.folders[folderId] ?? rootId) : plan.unfiled
       return parent === 'skip'
         ? { runId: run.id, userId, captureId, parentDriveFolderId: null, status: 'skipped' as const, errorCode: 'folder_not_exported' }
         : { runId: run.id, userId, captureId, parentDriveFolderId: parent }
@@ -174,6 +159,8 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
   } catch (error) {
     if (error instanceof ConnectionLostError) {
       if (error.code === 'not_connected') return failRun(deps, run, 'not_connected', error.message)
+      // `accessTokenFor` has already paused the user's runs; this fenced write is for the case
+      // where the connection was already marked before this drain started.
       const row = await fencedRun(deps, run, { status: 'paused_reconnect', lastError: error.message })
       return row ? 'paused_reconnect' : 'lost'
     }

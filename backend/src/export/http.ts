@@ -14,7 +14,7 @@ import { driveFolderRefJson } from '@/export/destinations'
 /**
  * The export routes' handlers, each `handle…(request, deps)`. The `route.ts` files are thin
  * wrappers that check configuration and build production deps; tests call these directly with
- * `FakeDriveClient` and `FakeTokenSource`. Handlers live here, not in `route.ts`, because Next
+ * W1's `fakeGoogleDeps` (`FakeDriveClient`, `FakeGoogleOAuth`). Handlers live here, not in `route.ts`, because Next
  * refuses a route module that exports anything but its methods and config.
  *
  * Every handler takes the user from authentication only, and every id that is not this user's

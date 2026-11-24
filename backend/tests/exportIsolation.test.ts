@@ -4,13 +4,12 @@ import { captureExports, exportItems, exportRuns, googleConnections, driveFolder
 import type { Database } from '@/db/client'
 import { DOC_MIME } from '@/google/drive'
 import type { FakeDriveClient } from '@/google/fakeDrive'
-import type { FakeTokenSource } from '@/export/fakeTokens'
 import type { ExportDeps } from '@/export/deps'
 import { createRun } from '@/export/runs'
 import { prepareRun } from '@/export/plan'
 import {
   setupExport, seedDefaultUser, seedUser, seedConnection, seedDriveFolder, seedFolder, seedLecture,
-  seedMapping, request, type SeededUser,
+  seedMapping, request, accessTokenPrefix, type SeededUser,
 } from './helpers/export'
 
 vi.mock('next/server', async (importOriginal) => ({
@@ -25,15 +24,14 @@ const http = await import('@/export/http')
  * items, and every attempt answers `404 not_found`. Two users, two devices, two fake tokens;
  * asserted on rows as well as on responses.
  *
- * The connection, folder and mapping *routes* (`/api/google/*`, `/api/drive/*`) are W1-6 and
- * W1-7's and their isolation tests live with them. What is asserted here is that nothing in the
- * export path can reach B's connection, folders or pairings through A's key.
+ * The connection, folder and mapping routes are W1's (`google/routes.ts`); one test here calls
+ * them too, so this file states the whole acceptance criterion in one place. The rest assert that
+ * nothing in the export path can reach B's connection, folders or pairings through A's key.
  */
 
 let db: Database
 let close: () => Promise<void>
 let drive: FakeDriveClient
-let tokens: FakeTokenSource
 let deps: ExportDeps
 let a: SeededUser
 let b: SeededUser
@@ -45,22 +43,20 @@ let bDriveRef: string
 const NOT_FOUND = { error: 'not_found' }
 
 beforeEach(async () => {
-  ;({ db, close, drive, tokens, deps } = await setupExport())
+  ;({ db, close, drive, deps } = await setupExport())
   a = await seedDefaultUser(db, 'A phone')
   b = await seedUser(db, 'B')
-  const tokenA = tokens.tokenFor(a.userId)
-  const tokenB = tokens.tokenFor(b.userId)
 
   // Each has a connection, a default folder only their token can see, and a pairing for the same
   // (unscoped) Murmur folder "Math" to a different Drive folder.
   const { connection: ca } = await seedConnection(db, a.userId, {
-    email: 'a@example.test', defaultFolder: { driveFolderId: 'drv-a-default', name: 'A Notes' }, drive, ownerToken: tokenA,
+    email: 'a@example.test', defaultFolder: { driveFolderId: 'drv-a-default', name: 'A Notes' }, drive,
   })
   const { connection: cb } = await seedConnection(db, b.userId, {
-    email: 'b@example.test', defaultFolder: { driveFolderId: 'drv-b-default', name: 'B Notes' }, drive, ownerToken: tokenB,
+    email: 'b@example.test', defaultFolder: { driveFolderId: 'drv-b-default', name: 'B Notes' }, drive,
   })
   const math = await seedFolder(db, 'Math')
-  drive.seedFolder('drv-b-math', 'B Math', { ownerToken: tokenB })
+  drive.seedFolder('drv-b-math', 'B Math')
   const bMath = await seedDriveFolder(db, b.userId, cb.id, 'drv-b-math', 'B Math')
   bDriveRef = bMath.id
   await seedMapping(db, b.userId, cb.id, math.id, bMath.id)
@@ -122,6 +118,7 @@ describe("acceptance 3: user A cannot see, run or read user B's exports", () => 
   })
 
   it("A's drain never claims B's items, never uses B's pairing or connection, and carries only A's token", async () => {
+    const [bConnBefore] = await db.select().from(googleConnections).where(eq(googleConnections.userId, b.userId))
     const created = await http.handleCreateExport(asA('/api/exports', 'POST', { kind: 'bulk', mode: 'map' }), deps)
     expect(created.status).toBe(202)
     const aRunId = (await created.json()).run.id
@@ -146,7 +143,7 @@ describe("acceptance 3: user A cannot see, run or read user B's exports", () => 
 
     // Every Drive call carried A's token, and nothing was written under B's name.
     expect(drive.calls.length).toBeGreaterThan(0)
-    expect(new Set(drive.calls.map((c) => c.accessToken))).toEqual(new Set([tokens.tokenFor(a.userId)]))
+    expect(drive.calls.every((c) => c.accessToken.startsWith(accessTokenPrefix(a.userId)))).toBe(true)
     const records = await db.select().from(captureExports)
     expect(records.every((r) => r.userId === a.userId)).toBe(true)
     const aItems = await db.select().from(exportItems).where(eq(exportItems.runId, aRunId))
@@ -154,9 +151,43 @@ describe("acceptance 3: user A cannot see, run or read user B's exports", () => 
 
     // B's connection, folders and pairing rows are as they were.
     const [bConn] = await db.select().from(googleConnections).where(eq(googleConnections.userId, b.userId))
-    expect(bConn).toMatchObject({ status: 'active', refreshTokenEnc: 'v1.fake.fake.fake' })
+    expect(bConn).toEqual(bConnBefore)
     expect(await db.select().from(driveFolders).where(eq(driveFolders.userId, b.userId))).toHaveLength(2)
     expect(await db.select().from(folderMappings).where(eq(folderMappings.userId, b.userId))).toHaveLength(1)
+  })
+
+  it("A cannot see or use B's connection or pairings through W1's routes either (spec test 3, connection half)", async () => {
+    const google = await import('@/google/routes')
+    const conn = await (await google.handleGetConnection(asA('/api/google/connection', 'GET'), deps)).json()
+    expect(conn.connection.email).toBe('a@example.test')
+    const folders = await (await google.handleListDriveFolders(asA('/api/drive/folders', 'GET'), deps)).json()
+    expect(folders.items.map((f: { driveFolderId: string }) => f.driveFolderId)).toEqual(['drv-a-default'])
+    const mappings = await (await google.handleListMappings(asA('/api/drive/mappings', 'GET'), deps)).json()
+    expect(mappings.items).toEqual([])
+
+    const [mapping] = await db.select().from(folderMappings).where(eq(folderMappings.userId, b.userId))
+    const params = { params: Promise.resolve({ folderId: mapping.folderId }) }
+    const put = await google.handleSetMapping(
+      asA(`/api/drive/mappings/${mapping.folderId}`, 'PUT', { driveFolderRef: bDriveRef }), deps, params)
+    expect(put.status).toBe(404)
+    expect(await put.json()).toEqual(NOT_FOUND)
+    const setDefault = await google.handleSetDefaultFolder(
+      asA('/api/google/connection/default-folder', 'PUT', { driveFolderRef: bDriveRef }), deps)
+    expect(setDefault.status).toBe(404)
+    expect(await setDefault.json()).toEqual(NOT_FOUND)
+
+    // A disconnecting leaves B's connection, folders, pairing and run exactly as they were.
+    const bBefore = {
+      conn: await db.select().from(googleConnections).where(eq(googleConnections.userId, b.userId)),
+      folders: await db.select().from(driveFolders).where(eq(driveFolders.userId, b.userId)),
+      mappings: await db.select().from(folderMappings).where(eq(folderMappings.userId, b.userId)),
+      runs: await db.select().from(exportRuns).where(eq(exportRuns.userId, b.userId)),
+    }
+    expect((await google.handleDeleteConnection(asA('/api/google/connection', 'DELETE'), deps)).status).toBe(200)
+    expect(await db.select().from(googleConnections).where(eq(googleConnections.userId, b.userId))).toEqual(bBefore.conn)
+    expect(await db.select().from(driveFolders).where(eq(driveFolders.userId, b.userId))).toEqual(bBefore.folders)
+    expect(await db.select().from(folderMappings).where(eq(folderMappings.userId, b.userId))).toEqual(bBefore.mappings)
+    expect(await db.select().from(exportRuns).where(eq(exportRuns.userId, b.userId))).toEqual(bBefore.runs)
   })
 
   it("A cannot read B's items through A's own run either", async () => {
