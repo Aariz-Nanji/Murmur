@@ -44,12 +44,21 @@ done
 candidates=("$SWIFT")
 [[ "$SWIFT" != "swift" ]] && candidates+=(swift)   # Xcode's, if a downloaded one was preferred
 
+# `MURMUR_UNIVERSAL=1` builds one arm64 + x86_64 binary, for a release that has to run on Intel
+# Macs too. Off by default because it roughly doubles compile time. The binary's directory is
+# asked of SwiftPM rather than assumed, because it differs between build systems and toolchains
+# (the 6.4 toolchain writes to .build/out/Products/<Config>, with .build/<config> a symlink to it).
+# Resource bundles land beside the binary either way, which is where bundle.sh looks for them.
+arch_flags=()
+[[ "${MURMUR_UNIVERSAL:-0}" == "1" ]] && arch_flags=(--arch arm64 --arch x86_64)
+
 for swift_candidate in "${candidates[@]}"; do
   "$swift_candidate" package describe >/dev/null 2>&1 || continue
-  echo "==> Building with SwiftPM ($CONFIG)"
+  echo "==> Building with SwiftPM ($CONFIG${arch_flags:+, universal})"
   [[ "$swift_candidate" != "swift" ]] && echo "    toolchain: $("$swift_candidate" --version | head -1)"
-  if "$swift_candidate" build -c "$CONFIG" --product Murmur; then
-    echo "$ROOT/.build/$CONFIG/Murmur"
+  if "$swift_candidate" build -c "$CONFIG" --product Murmur ${arch_flags[@]+"${arch_flags[@]}"}; then
+    bin_dir="$("$swift_candidate" build -c "$CONFIG" --product Murmur ${arch_flags[@]+"${arch_flags[@]}"} --show-bin-path)"
+    echo "$bin_dir/Murmur"
     exit 0
   fi
   echo "==> $swift_candidate could not build; trying the next toolchain" >&2
