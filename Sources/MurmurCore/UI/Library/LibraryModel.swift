@@ -178,8 +178,24 @@ public final class LibraryModel {
     /// stored property `@Observable` is watching must not be written while a view is being drawn.
     @ObservationIgnored private var detailTask: Task<Void, Never>?
 
-    public init(reader: @escaping @MainActor () -> (any LibraryReading)?) {
+    /// Where the open lecture already is in Google Drive: the export popover's "In Drive" line.
+    ///
+    /// `.idle` until asked for. Fetched when the popover opens, not on every selection, so reading
+    /// lectures costs no extra call for someone who never exports.
+    public private(set) var exportLocations: Load<[CaptureExportLocation]> = .idle
+
+    /// The Drive client, asked per call for the reason `reader` is.
+    private let drive: @MainActor () -> (any DriveExporting)?
+
+    /// `drive` defaults to the reader itself when it is also a Drive client, which
+    /// `MurmurAPIClient` is, so production needs no second closure and the library tests' fake
+    /// reader (which is not one) leaves Drive out entirely.
+    public init(
+        reader: @escaping @MainActor () -> (any LibraryReading)?,
+        drive: (@MainActor () -> (any DriveExporting)?)? = nil
+    ) {
         self.reader = reader
+        self.drive = drive ?? { reader() as? any DriveExporting }
     }
 
     // MARK: - Fetching
@@ -271,6 +287,7 @@ public final class LibraryModel {
         selectedCaptureId = captureId
         isShowingTranscript = false
         regeneration = .idle
+        exportLocations = .idle
 
         guard let captureId else {
             detail = .idle
@@ -385,6 +402,36 @@ public final class LibraryModel {
         } catch {
             // Intentionally ignored. See above.
         }
+    }
+
+    // MARK: - Google Drive
+
+    /// The open lecture's Drive locations. What the export popover calls when it opens, and again
+    /// after an export finishes. Checked on arrival like every other fetch here.
+    public func refreshExportLocations() async {
+        guard let captureId = selectedCaptureId else {
+            exportLocations = .idle
+            return
+        }
+        guard let drive = drive() else {
+            exportLocations = .failed(Self.notConnected)
+            return
+        }
+        if !exportLocations.isLoaded { exportLocations = .loading }
+        do {
+            let locations = try await drive.captureExports(captureId: captureId)
+            guard selectedCaptureId == captureId else { return }
+            exportLocations = .loaded(locations)
+        } catch {
+            guard selectedCaptureId == captureId else { return }
+            exportLocations = .failed(Self.message(for: error))
+        }
+    }
+
+    /// The open lecture's folder, when there is one and the sidebar has it: what the single
+    /// export's default destination is worked out from.
+    public var selectedFolderId: String? {
+        detail.value?.folderId
     }
 
     // MARK: - What the panes draw
