@@ -55,7 +55,7 @@ public final class PermissionsManager {
         public var why: String {
             switch self {
             case .microphone:
-                return "To hear you while you hold the dictation key. Audio is transcribed on this Mac and never uploaded."
+                return "To hear you while you hold the dictation key, and during a class you chose to record. Speech is transcribed on this Mac."
             case .accessibility:
                 return "To type the transcribed text into whichever app you're using, and to avoid pasting into password fields."
             case .inputMonitoring:
