@@ -4,9 +4,15 @@ import { isUuid } from '@/api/ids'
 import { redactSecrets } from '@/google/crypto'
 import { exportErrorJson, isExportErrorCode } from '@/google/errors'
 import {
-  getConnection, defaultFolderFor, disconnect, connectionJson, type GoogleDeps,
+  getConnection, defaultFolderFor, disconnect, connectionJson, ConnectionUnavailableError,
+  type GoogleDeps,
 } from '@/google/connection'
 import { driveFolderJson } from '@/google/json'
+import { DriveError } from '@/google/drive'
+import { GoogleOAuthError } from '@/google/oauth'
+import {
+  listDriveFolders, resolveFolder, ensureChildFolderDetailed, setMapping, removeMapping, listMappings,
+} from '@/google/folders'
 import { startSession, completeCallback } from '@/google/sessions'
 import {
   withAuthedGoogle, withGoogle, json, notFound, invalidPayload, invalidJson, readBody,
@@ -187,5 +193,109 @@ export function handleStartPicker(request: Request, source: DepsSource): Promise
       multiple: body.multiple === true,
     })
     return json({ sessionId, authorizeUrl, callbackScheme: CALLBACK_SCHEME })
+  })
+}
+
+// --- Drive folders and pairings -------------------------------------------------------------
+
+/** Longest folder name the API takes (spec: 1–200 characters). */
+const MAX_FOLDER_NAME = 200
+
+/**
+ * A Drive call that could not be made answers with a code the app already knows, never with
+ * Google's text: no usable connection (409), or Drive/Google not answering (503, try again).
+ */
+function driveFailure(e: unknown): Response {
+  if (e instanceof ConnectionUnavailableError) return json({ error: e.code }, 409)
+  if ((e instanceof DriveError && (e.kind === 'unavailable' || e.kind === 'rate_limited'))
+    || (e instanceof GoogleOAuthError && e.kind === 'unavailable')) {
+    return json({ error: 'drive_unavailable' }, 503)
+  }
+  throw e
+}
+
+export function handleListDriveFolders(request: Request, source: DepsSource): Promise<Response> {
+  return withAuthedGoogle(request, source, async (deps, auth) =>
+    json({ items: (await listDriveFolders(deps.db, auth.userId)).map(driveFolderJson) }))
+}
+
+/**
+ * "Create folder" from the export screen: `{ name, parent, requestId, mapFolderId? }`.
+ * `201` the first time, `200` with the same folder for a repeated `requestId`, so a retried tap
+ * never makes a second folder. With `mapFolderId` the folder is also saved as that Murmur
+ * folder's pairing.
+ */
+export function handleCreateDriveFolder(request: Request, source: DepsSource): Promise<Response> {
+  return withAuthedGoogle(request, source, async (deps, auth) => {
+    const body = await readBody(request)
+    if (!body) return invalidJson()
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    if (!name || name.length > MAX_FOLDER_NAME) return invalidPayload(`name must be 1 to ${MAX_FOLDER_NAME} characters.`)
+    if (typeof body.parent !== 'string' || !body.parent) {
+      return invalidPayload("parent must be a Drive folder id from GET /api/drive/folders, or 'root'.")
+    }
+    if (!isUuid(body.requestId)) return invalidPayload('requestId must be a uuid the client generates once per tap.')
+    if (body.mapFolderId !== undefined && !isUuid(body.mapFolderId)) return invalidPayload('mapFolderId must be a folder id.')
+    const parent = body.parent
+    const requestId = body.requestId
+    const mapFolderId = body.mapFolderId as string | undefined
+
+    const connection = await getConnection(deps.db, auth.userId)
+    if (!connection) return json({ error: 'not_connected' }, 409)
+    if (mapFolderId) {
+      const [folder] = await deps.db.select({ id: folders.id }).from(folders).where(eq(folders.id, mapFolderId)).limit(1)
+      if (!folder) return notFound()
+    }
+
+    try {
+      const resolved = await resolveFolder(deps, auth.userId, parent)
+      if (!resolved.ok) return resolved.code === 'not_found' ? notFound() : json({ error: resolved.code }, 409)
+      const { row, created } = await ensureChildFolderDetailed(deps, auth.userId, {
+        parentDriveFolderId: resolved.driveFolderId, name, requestId,
+      })
+      if (mapFolderId) await setMapping(deps.db, auth.userId, mapFolderId, row.id)
+      return json({ folder: driveFolderJson(row) }, created ? 201 : 200)
+    } catch (e) {
+      return driveFailure(e)
+    }
+  })
+}
+
+export function handleListMappings(request: Request, source: DepsSource): Promise<Response> {
+  return withAuthedGoogle(request, source, async (deps, auth) => {
+    const rows = await listMappings(deps.db, auth.userId)
+    return json({
+      items: rows.map((r) => ({ folderId: r.folderId, folderName: r.folderName, driveFolder: driveFolderJson(r.driveFolder) })),
+    })
+  })
+}
+
+export function handleSetMapping(
+  request: Request,
+  source: DepsSource,
+  { params }: { params: Promise<{ folderId: string }> },
+): Promise<Response> {
+  return withAuthedGoogle(request, source, async (deps, auth) => {
+    const { folderId } = await params
+    const body = await readBody(request)
+    if (!body) return invalidJson()
+    if (typeof body.driveFolderRef !== 'string') {
+      return invalidPayload('driveFolderRef must be a Drive folder id from GET /api/drive/folders.')
+    }
+    const result = await setMapping(deps.db, auth.userId, folderId, body.driveFolderRef)
+    if (!result.ok) return result.code === 'not_connected' ? json({ error: 'not_connected' }, 409) : notFound()
+    return json({ folderId: result.folderId, driveFolder: driveFolderJson(result.driveFolder) })
+  })
+}
+
+export function handleRemoveMapping(
+  request: Request,
+  source: DepsSource,
+  { params }: { params: Promise<{ folderId: string }> },
+): Promise<Response> {
+  return withAuthedGoogle(request, source, async (deps, auth) => {
+    const { folderId } = await params
+    if (!isUuid(folderId)) return notFound()
+    return json({ folderId, removed: await removeMapping(deps.db, auth.userId, folderId) })
   })
 }
