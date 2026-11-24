@@ -60,6 +60,7 @@ struct SettingsView: View {
 
                 recordingGroup
                 speechModelGroup
+                DriveSettingsGroup()
                 phoneGroup
                 deviceGroup
 
