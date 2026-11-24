@@ -61,6 +61,9 @@ struct FoldersView: View {
     /// "new folder" is its own flag rather than a nested optional nobody can read.
     @State private var editing: Folder?
     @State private var isCreating = false
+    /// Which folder's Drive pairing is open. Pairings live on the server, not on the folder, so
+    /// nothing here needs settling afterwards.
+    @State private var pairing: Folder?
 
     @State private var notice: String?
     @State private var error: String?
@@ -88,6 +91,9 @@ struct FoldersView: View {
             FolderEditSheet(folder: nil) { intent in
                 Task { await commit(intent) }
             }
+        }
+        .sheet(item: $pairing) { folder in
+            DriveFolderMappingView(folder: folder)
         }
         .confirmationDialog(
             deleting.map { "Delete “\($0.name)”?" } ?? "Delete this folder?",
@@ -248,6 +254,9 @@ struct FoldersView: View {
     private func actions(_ folder: Folder) -> some View {
         Button { editing = folder } label: {
             Label("Edit name and colour", systemImage: "pencil")
+        }
+        Button { pairing = folder } label: {
+            Label(DriveExportText.driveFolderMenuItem, systemImage: "externaldrive")
         }
         Divider()
         Button(role: .destructive) { deleting = folder } label: {
