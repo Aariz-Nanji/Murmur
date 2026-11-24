@@ -62,7 +62,7 @@ struct DriveSettingsTab: View {
             case .unknown, .loading:
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(MacDriveText.loading).foregroundStyle(.secondary)
+                    Text(DriveExportText.checkingDriveVisible).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
             case .notEnrolled:
@@ -77,7 +77,7 @@ struct DriveSettingsTab: View {
                 .foregroundStyle(.secondary)
             case .failed(let message):
                 Text(verbatim: message).foregroundStyle(.secondary)
-                Button("Retry") { Task { await model.refresh() } }
+                Button(DriveExportText.tryAgain) { Task { await model.refresh() } }
             case .notConnected:
                 Button(DriveExportText.connectButton) { Task { await model.connect() } }
                     .buttonStyle(.borderedProminent)
@@ -85,12 +85,12 @@ struct DriveSettingsTab: View {
                 privacyFootnote
             case .connected(let connection):
                 Text(verbatim: DriveExportText.accountRow(email: connection.email))
-                LabeledContent(MacDriveText.statusLabel, value: MacDriveText.connectedStatus)
+                LabeledContent(DriveExportText.statusRowLabel, value: DriveExportText.connectedStatus)
                 disconnectButton
                 privacyFootnote
             case .needsReconnect(let connection):
                 Text(verbatim: DriveExportText.accountRow(email: connection.email))
-                LabeledContent(MacDriveText.statusLabel) {
+                LabeledContent(DriveExportText.statusRowLabel) {
                     DriveChip(text: DriveExportText.needsReconnectChip)
                 }
                 Text(verbatim: DriveExportText.message(for: .needsReconnect))
@@ -139,7 +139,7 @@ struct DriveSettingsTab: View {
                                 Task { await model.chooseDefaultFolder() }
                             }
                             if model.driveFolders.count > 1 {
-                                Section(MacDriveText.knownFolders) {
+                                Section(DriveExportText.knownFoldersHeading) {
                                     ForEach(model.driveFolders.filter { $0.id != folder.id }) { other in
                                         Button { Task { await model.setDefaultFolder(other) } } label: {
                                             Text(verbatim: other.name)
@@ -186,7 +186,7 @@ struct DriveSettingsTab: View {
                 Button(DriveExportText.exportAllLecturesEllipsis) { sheet = .export }
                     .disabled(!model.canExport)
             }
-            Text(MacDriveText.reExportNote)
+            Text(DriveExportText.reExportReplacesEdits)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Text(verbatim: DriveExportText.progressFootnote)

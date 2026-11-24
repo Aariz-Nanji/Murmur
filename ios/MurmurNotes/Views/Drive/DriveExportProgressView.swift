@@ -110,7 +110,7 @@ struct DriveExportProgressView: View {
                     center.follow(runId: runId)
                 }
             }
-            .accessibilityHint(DriveCopy.opensGoogleHint)
+            .accessibilityHint(DriveExportText.opensGoogleHint)
             .padding(.horizontal, theme.metrics.gutter)
 
         case .failed:
@@ -200,7 +200,7 @@ struct DriveExportProgressView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(showsSkipped ? DriveCopy.expanded : DriveCopy.collapsed)
+                .accessibilityValue(showsSkipped ? DriveExportText.expanded : DriveExportText.collapsed)
 
                 if showsSkipped {
                     ForEach(skipped) { item in

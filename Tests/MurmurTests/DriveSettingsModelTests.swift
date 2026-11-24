@@ -536,6 +536,31 @@ final class DriveSettingsModelTests: XCTestCase {
         XCTAssertNil(model.sidebarFooter)
     }
 
+    /// At launch, before any Drive screen opens: an export left going when Murmur quit carries on,
+    /// and nothing but the active runs is read.
+    func testResumingAtLaunchFollowsAnActiveRunAndReadsNothingElse() async {
+        let drive = FakeDrive()
+        await drive.seed(connection: Self.connection())
+        let running = Self.run("r3", status: .running, counts: Self.counts(total: 6, done: 1), active: true)
+        await drive.seedActive([running])
+        await drive.seedRun(ExportRunDetail(run: Self.run("r3", counts: Self.counts(total: 6, done: 6)), items: []))
+        let model = makeModel(drive)
+
+        await model.resumeActiveExports()
+        XCTAssertEqual(model.sidebarFooter, "Exporting to Drive · 1 of 6")
+        await model.settle()
+        XCTAssertEqual(model.progress?.counts.done, 6)
+        let calls = await drive.calls
+        XCTAssertFalse(calls.contains("connection"), "launch read the connection: \(calls)")
+    }
+
+    /// An unregistered Mac has no client, so launch asks nothing.
+    func testResumingAtLaunchOnAnUnregisteredMacDoesNothing() async {
+        let model = makeModel(nil)
+        await model.resumeActiveExports()
+        XCTAssertNil(model.progress)
+    }
+
     // MARK: - Exporting one folder
 
     /// One single-lecture run per lecture, dictation left out, summed into one progress.

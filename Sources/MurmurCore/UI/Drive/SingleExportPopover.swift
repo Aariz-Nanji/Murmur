@@ -32,7 +32,7 @@ struct SingleExportPopover: View {
                     fallback: drive.defaultDestination(forFolderId: library.selectedFolderId)
                 )
                 Toggle(DriveExportText.includeTranscripts, isOn: $includeTranscript)
-                Text(MacDriveText.reExportNote)
+                Text(DriveExportText.reExportReplacesEdits)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

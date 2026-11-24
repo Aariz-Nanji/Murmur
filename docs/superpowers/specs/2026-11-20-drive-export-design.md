@@ -539,7 +539,8 @@ type ExportRunSummary = {
   counts: { total: number, pending: number, running: number, done: number,
             unchanged: number /* subset of done */, skipped: number, failed: number },
   error: ExportError | null,             // run-level only
-  nextPollMs: number | null,             // null when the run is no longer active
+  nextPollMs: number | null,             // null when the run is no longer active (finished, failed,
+                                         // cancelled); a paused_reconnect run is still active
 }
 type ExportItemSummary = {
   id: string, captureId: string, title: string, folderName: string | null,
@@ -935,44 +936,63 @@ Rendering:
 
 Each has a recommendation; the plan is written to the recommendation.
 
+**All decided on 2026-11-24: the user approved every recommendation below.** Each item is marked, and the build (W1–W6 on `feature/drive-export`) follows them.
+
 1. **Identity scope.** Recommend: add `users` and `devices.user_id`, and scope only the new export
    tables and the captures an export reads. Scoping `/api/captures` and `/api/folders` is a
    separate change, needed before a second real person is enrolled.
+   **Decided 2026-11-24: as recommended.**
 2. **The 2026-10-02 folder-Doc spec.** Recommend: this spec supersedes its credentials and Drive
    client, and the folder Doc is re-planned later as a third mode on this connection. Do not build
    the old plan as written.
+   **Decided 2026-11-24: as recommended.**
 3. **File format.** Recommend: one Google Doc per lecture, uploaded as HTML (Markdown as the
    fallback). Not `.md` or `.pdf`.
+   **Decided 2026-11-24: as recommended.**
 4. **Re-export behaviour.** Recommend: update the same Doc in place, which replaces any hand edits
    and is stated in the Doc. The alternatives are a new copy each time, or skipping lectures
    already exported.
+   **Decided 2026-11-24: as recommended.**
 5. **Include transcripts.** Recommend: an "Include transcripts" toggle, off by default.
+   **Decided 2026-11-24: as recommended.**
 6. **Which lectures.** Recommend: lectures and meetings with notes; skip dictation; skip lectures
    whose notes are not ready, and list them as skipped.
+   **Decided 2026-11-24: as recommended.**
 7. **Unpaired folders in map mode.** Recommend: put them in the default folder; "create a folder"
    and "don't export" are per-folder choices on the export screen.
+   **Decided 2026-11-24: as recommended.**
 8. **Unfiled lectures in mirror mode.** Recommend: directly in the destination, not an "Unfiled"
    subfolder (as the brief says).
+   **Decided 2026-11-24: as recommended.**
 9. **Docs moved or deleted in Drive.** Recommend: update a moved Doc where it is, and recreate a
    deleted one and say so.
+   **Decided 2026-11-24: as recommended.**
 10. **Deleting in Murmur.** Recommend: never delete or move Drive files automatically.
+   **Decided 2026-11-24: as recommended.**
 11. **Doc date.** Recommend: the date in the name uses the lecture's start in the user's time zone,
     sent by the app on the export request (`timeZone`). The alternative is UTC, which is simpler
     and is wrong late at night.
+   **Decided 2026-11-24: as recommended.**
 12. **Consent screen status.** Recommend: publish to **Production** before real use, because Testing
     issues refresh tokens that expire in 7 days. Use Testing (with your account as a test user)
     only during development.
+   **Decided 2026-11-24: as recommended.**
 13. **Brand verification.** Recommend: not now. Verification is not mandatory for non-sensitive
     scopes. Showing the app name and logo on the consent screen needs a homepage, a privacy policy
     and a verified domain, which the unbuilt website would provide.
+   **Decided 2026-11-24: as recommended.**
 14. **The Picker path.** Recommend: Google's OAuth one-pick, if task W1-0 confirms it works with a
     Web client; otherwise the hosted JS Picker page (adds an API key and the project number).
+   **Decided 2026-11-24: as recommended.** The one-pick path is built; whether it holds waits on W1-0 Q1, which the owner runs. A "no" there means building the fallback page.
 15. **Mac Settings placement.** Recommend: a new "Drive" tab. The redesign's tab bar then has seven
     tabs, which is a design call; the alternative is to fold it into the redesign's account tab.
+   **Decided 2026-11-24: as recommended.**
 16. **Background progress.** Recommend: exports advance only while an app is open, with no cron.
     A `CRON_SECRET` cron is the alternative, and it changes the export route's auth model.
+   **Decided 2026-11-24: as recommended.**
 17. **Privacy policy.** Must disclose the stored Google token and the Drive writes. Needs legal
     review.
+   **Accepted 2026-11-24.** The policy is not written yet; the legal review is still outstanding and blocks a public launch, not the owner's own use.
 
 ## Google OAuth configuration checklist
 

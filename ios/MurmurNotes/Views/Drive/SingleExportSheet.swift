@@ -82,7 +82,7 @@ struct SingleExportSheet: View {
         .disabled(run?.isActive == true)
 
         if isAlreadyThere {
-            GroupFootnote(DriveCopy.singleUpdatesInPlace)
+            GroupFootnote(DriveExportText.singleUpdatesInPlace)
         }
 
         if let run, run.isActive {

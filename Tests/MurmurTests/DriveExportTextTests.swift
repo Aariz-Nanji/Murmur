@@ -170,6 +170,51 @@ final class DriveExportTextTests: XCTestCase {
         XCTAssertEqual(DriveExportText.shortLabel(for: .unknownValue), DriveExportText.shortLabel(for: .unknown))
     }
 
+    // MARK: - Screen furniture (moved from the apps' DriveCopy and MacDriveText)
+
+    func testSharedScreenCopy() {
+        XCTAssertEqual(DriveExportText.checkingDrive, "Checking Google Drive")
+        XCTAssertEqual(DriveExportText.checkingDriveVisible, "Checking Google Drive…")
+        XCTAssertEqual(DriveExportText.exportInProgressRow, "Exporting to Drive")
+        XCTAssertEqual(DriveExportText.unpairedFoldersHeading, "Folders with no Drive folder")
+        XCTAssertEqual(DriveExportText.createFolderForEach, "Make a Drive folder for each")
+        XCTAssertEqual(DriveExportText.knownFoldersHeading, "Folders Murmur can add to")
+        XCTAssertEqual(DriveExportText.myDrive, "My Drive")
+        XCTAssertEqual(DriveExportText.cancel, "Cancel")
+        XCTAssertEqual(DriveExportText.close, "Close")
+        XCTAssertEqual(DriveExportText.stayConnected, "Stay connected")
+        XCTAssertEqual(DriveExportText.unpairedNoDefault, "Not paired.")
+        XCTAssertEqual(DriveExportText.unpairedExplanation(defaultFolderName: "Murmur Notes"),
+                       "Not paired. Its lectures go to Murmur Notes unless you choose otherwise when exporting.")
+    }
+
+    func testReExportSentencesSayTheDocIsUpdatedNotCopied() {
+        XCTAssertEqual(DriveExportText.bulkUpdatesInPlace,
+                       "Lectures already in Drive are updated in their existing Docs, so exporting again does not make copies.")
+        XCTAssertEqual(DriveExportText.singleUpdatesInPlace,
+                       "Already exported here. Exporting again updates the same Doc.")
+        XCTAssertEqual(DriveExportText.reExportReplacesEdits,
+                       "Exporting a lecture again updates the same Doc in place, so changes made to that Doc in Drive are replaced.")
+    }
+
+    func testMacOnlyCopy() {
+        XCTAssertEqual(DriveExportText.exportFolderMenuItem, "Export Folder to Google Drive…")
+        XCTAssertEqual(DriveExportText.connectedStatus, "Connected")
+        XCTAssertEqual(DriveExportText.statusRowLabel, "Status")
+        XCTAssertEqual(DriveExportText.stopExport, "Stop export")
+        XCTAssertEqual(DriveExportText.noMurmurFolders, "No Murmur folders yet.")
+        XCTAssertEqual(DriveExportText.destinationLabel, "Destination")
+        XCTAssertEqual(DriveExportText.modeLabel, "Folders")
+        XCTAssertEqual(DriveExportText.folderProgressHeading("Math"), "Exporting “Math” to Google Drive")
+    }
+
+    func testAccessibilityCopy() {
+        XCTAssertEqual(DriveExportText.expanded, "Expanded")
+        XCTAssertEqual(DriveExportText.collapsed, "Collapsed")
+        XCTAssertEqual(DriveExportText.opensGoogleHint, "Opens Google in a secure browser sheet")
+        XCTAssertEqual(DriveExportText.opensPickerHint, "Opens Google's folder picker")
+    }
+
     // MARK: - The copy rules
 
     func testNoStringMakesAPromiseTheAppCannotKeep() {
@@ -177,6 +222,11 @@ final class DriveExportTextTests: XCTestCase {
             DriveExportText.privacyFootnote, DriveExportText.progressFootnote,
             DriveExportText.disconnectConfirmation, DriveExportText.disconnectConfirmationTitle,
             DriveExportText.countsLine(counts), DriveExportText.progressTitle(for: counts),
+            DriveExportText.bulkUpdatesInPlace, DriveExportText.singleUpdatesInPlace,
+            DriveExportText.reExportReplacesEdits, DriveExportText.unpairedNoDefault,
+            DriveExportText.unpairedExplanation(defaultFolderName: "Murmur Notes"),
+            DriveExportText.folderProgressHeading("Math"), DriveExportText.exportInProgressRow,
+            DriveExportText.checkingDrive, DriveExportText.checkingDriveVisible,
         ]
         all += ExportErrorCode.allCases.map { DriveExportText.message(for: $0) }
         all += ExportErrorCode.allCases.map { DriveExportText.shortLabel(for: $0) }

@@ -61,7 +61,7 @@ struct DriveFolderMappingView: View {
                 }
             }
         }
-        .accessibilityHint(DriveCopy.opensGoogleHint)
+        .accessibilityHint(DriveExportText.opensGoogleHint)
         .padding(.horizontal, theme.metrics.gutter)
     }
 }
@@ -88,13 +88,13 @@ private struct DriveFolderChoices: View {
             }
 
             GroupSurface {
-                DriveRow(title: DriveExportText.chooseDriveFolder, hint: DriveCopy.opensPickerHint) {
+                DriveRow(title: DriveExportText.chooseDriveFolder, hint: DriveExportText.opensPickerHint) {
                     Task { error = await center.pairWithPicker(folderId: folder.id) }
                 }
                 DriveRowDivider()
                 DriveRow(
                     title: DriveExportText.createFolderChoice(
-                        folderName: folder.name, in: defaultFolder?.name ?? DriveCopy.myDrive
+                        folderName: folder.name, in: defaultFolder?.name ?? DriveExportText.myDrive
                     ),
                     showsChevron: false
                 ) {
@@ -118,7 +118,7 @@ private struct DriveFolderChoices: View {
 
             let others = center.knownFolders.filter { $0.id != defaultFolder?.id }
             if !others.isEmpty {
-                GroupLabel(DriveCopy.knownFoldersHeading.uppercased())
+                GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
                 GroupSurface {
                     ForEach(Array(others.enumerated()), id: \.element.id) { index, driveFolder in
                         if index > 0 { DriveRowDivider() }
@@ -138,8 +138,8 @@ private struct DriveFolderChoices: View {
         if let pairing {
             return DriveExportText.pairedLine(driveFolderName: pairing.driveFolder.name)
         }
-        guard let defaultFolder else { return DriveCopy.unpairedNoDefault }
-        return DriveCopy.unpairedExplanation(defaultFolderName: defaultFolder.name)
+        guard let defaultFolder else { return DriveExportText.unpairedNoDefault }
+        return DriveExportText.unpairedExplanation(defaultFolderName: defaultFolder.name)
     }
 }
 
@@ -246,7 +246,7 @@ struct DriveFolderPairingLabel: View {
             return DriveExportText.pairedLine(driveFolderName: pairing.driveFolder.name)
         }
         if let unpairedLine { return unpairedLine }
-        guard let defaultFolder = center.connection?.defaultFolder else { return DriveCopy.unpairedNoDefault }
+        guard let defaultFolder = center.connection?.defaultFolder else { return DriveExportText.unpairedNoDefault }
         return DriveExportText.unpairedLine(defaultFolderName: defaultFolder.name)
     }
 }

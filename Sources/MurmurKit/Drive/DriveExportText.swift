@@ -168,6 +168,64 @@ public enum DriveExportText {
         }
     }
 
+    // MARK: - Screen furniture
+    //
+    // Moved here from the iPhone's `DriveCopy` and the Mac's `MacDriveText`, so both apps say the
+    // same thing in the same words and the copy tests can read every sentence. Where the two apps
+    // had near-identical wording for one idea, the more precise one was kept for both.
+
+    /// Spoken (iPhone) while the connection is being read.
+    public static let checkingDrive = "Checking Google Drive"
+    /// Shown (Mac) while the connection is being read.
+    public static let checkingDriveVisible = "Checking Google Drive…"
+    /// The settings row that reopens a run in progress, with its "37 of 214" as the value.
+    public static let exportInProgressRow = "Exporting to Drive"
+
+    /// Re-exporting writes into the same Doc rather than adding a copy (decision 4).
+    public static let bulkUpdatesInPlace = "Lectures already in Drive are updated in their existing Docs, so exporting again does not make copies."
+    public static let singleUpdatesInPlace = "Already exported here. Exporting again updates the same Doc."
+    public static let reExportReplacesEdits = "Exporting a lecture again updates the same Doc in place, so changes made to that Doc in Drive are replaced."
+
+    /// Map mode's one choice for every Murmur folder without a pairing. The server takes one
+    /// `unmapped` value per run, so this is one choice rather than one per folder.
+    public static let unpairedFoldersHeading = "Folders with no Drive folder"
+    public static let createFolderForEach = "Make a Drive folder for each"
+    /// The heading over the Drive folders Murmur already has access to.
+    public static let knownFoldersHeading = "Folders Murmur can add to"
+    /// My Drive's name, where a folder is made when there is no default folder yet.
+    public static let myDrive = "My Drive"
+
+    /// The pairing screen's line for a folder with no pairing.
+    public static func unpairedExplanation(defaultFolderName: String) -> String {
+        "Not paired. Its lectures go to \(defaultFolderName) unless you choose otherwise when exporting."
+    }
+    /// Before a default folder exists there is nowhere for an unpaired folder to go.
+    public static let unpairedNoDefault = "Not paired."
+
+    public static let cancel = "Cancel"
+    public static let close = "Close"
+    public static let stayConnected = "Stay connected"
+
+    // Mac-only furniture.
+    public static let exportFolderMenuItem = "Export Folder to Google Drive…"
+    public static let connectedStatus = "Connected"
+    public static let statusRowLabel = "Status"
+    public static let stopExport = "Stop export"
+    public static let noMurmurFolders = "No Murmur folders yet."
+    public static let destinationLabel = "Destination"
+    public static let modeLabel = "Folders"
+
+    /// A folder export's progress heading, so it is clear which slice of the library is going.
+    public static func folderProgressHeading(_ folderName: String) -> String {
+        "Exporting “\(folderName)” to Google Drive"
+    }
+
+    // VoiceOver values and hints.
+    public static let expanded = "Expanded"
+    public static let collapsed = "Collapsed"
+    public static let opensGoogleHint = "Opens Google in a secure browser sheet"
+    public static let opensPickerHint = "Opens Google's folder picker"
+
     // MARK: - Errors
 
     /// The server's sentence when it sent one, otherwise ours.

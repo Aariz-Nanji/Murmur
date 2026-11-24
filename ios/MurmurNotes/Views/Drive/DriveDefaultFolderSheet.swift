@@ -30,7 +30,7 @@ struct DriveDefaultFolderSheet: View {
                 ) {
                     Task { await pick() }
                 }
-                .accessibilityHint(DriveCopy.opensPickerHint)
+                .accessibilityHint(DriveExportText.opensPickerHint)
 
                 WideQuietButton(
                     title: DriveExportText.makeMurmurFolder, systemImage: "folder.badge.plus",
@@ -47,7 +47,7 @@ struct DriveDefaultFolderSheet: View {
 
             if !center.knownFolders.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    GroupLabel(DriveCopy.knownFoldersHeading.uppercased())
+                    GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
                     GroupSurface {
                         ForEach(Array(center.knownFolders.enumerated()), id: \.element.id) { index, folder in
                             if index > 0 { DriveRowDivider() }

@@ -42,7 +42,7 @@ struct DriveSettingsGroup: View {
             Button(DriveExportText.disconnectButton, role: .destructive) {
                 Task { error = await center.disconnect() }
             }
-            Button(DriveCopy.stayConnected, role: .cancel) {}
+            Button(DriveExportText.stayConnected, role: .cancel) {}
         } message: {
             Text(DriveExportText.disconnectConfirmation)
         }
@@ -60,7 +60,7 @@ struct DriveSettingsGroup: View {
                     .tint(theme.palette.inkMuted)
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .padding(.vertical, 8)
-                    .accessibilityLabel(DriveCopy.checking)
+                    .accessibilityLabel(DriveExportText.checkingDrive)
             }
         case .notConfigured:
             DriveNotConfiguredNote()
@@ -89,7 +89,7 @@ struct DriveSettingsGroup: View {
             ) {
                 Task { await connect() }
             }
-            .accessibilityHint(DriveCopy.opensGoogleHint)
+            .accessibilityHint(DriveExportText.opensGoogleHint)
             .padding(.horizontal, theme.metrics.gutter)
             .padding(.top, 4)
 
@@ -121,14 +121,14 @@ struct DriveSettingsGroup: View {
                     title: DriveExportText.defaultFolderRow(
                         name: connection.defaultFolder?.name ?? DriveExportText.chooseDriveFolder
                     ),
-                    hint: DriveCopy.opensPickerHint
+                    hint: DriveExportText.opensPickerHint
                 ) { isChoosingDefault = true }
                 DriveRowDivider()
                 DriveRow(title: DriveExportText.foldersInDrive) { isShowingPairings = true }
                 DriveRowDivider()
                 if let run = center.activeBulkRun {
                     DriveRow(
-                        title: DriveCopy.exportInProgressRow,
+                        title: DriveExportText.exportInProgressRow,
                         value: DriveExportText.progressTitle(for: run.counts)
                     ) { isShowingExport = true }
                 } else {
@@ -175,7 +175,7 @@ struct DriveSettingsGroup: View {
             ) {
                 Task { await connect() }
             }
-            .accessibilityHint(DriveCopy.opensGoogleHint)
+            .accessibilityHint(DriveExportText.opensGoogleHint)
             .padding(.horizontal, theme.metrics.gutter)
             .padding(.top, 4)
         }

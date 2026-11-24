@@ -30,11 +30,11 @@ struct ExportProgressSheet: View {
 
             HStack {
                 if model.progress?.isActive == true {
-                    Button(MacDriveText.cancelExport) { Task { await model.cancelExport() } }
+                    Button(DriveExportText.stopExport) { Task { await model.cancelExport() } }
                         .disabled(model.isWorking)
                 }
                 Spacer()
-                Button(MacDriveText.close, action: onClose)
+                Button(DriveExportText.close, action: onClose)
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -99,7 +99,7 @@ struct ExportProgressSheet: View {
     private func heading(_ progress: DriveSettingsModel.Progress) -> String {
         switch progress.scope {
         case .all: return DriveExportText.progressHeading
-        case .folder(let name): return MacDriveText.folderProgressHeading(name)
+        case .folder(let name): return DriveExportText.folderProgressHeading(name)
         }
     }
 

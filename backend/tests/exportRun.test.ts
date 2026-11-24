@@ -386,6 +386,9 @@ describe('the export runner', () => {
       expect(conn.status).toBe('needs_reconnect')
       expect((await itemsOf(run.id))[0]).toMatchObject({ status: 'pending', attempts: 0 })
       expect((await runSummary(db, user.userId, run.id))?.error?.code).toBe('needs_reconnect')
+      // Still active (it holds the bulk slot and resumes on reconnect), so the app keeps polling
+      // it and notices the resume; a drain cannot move it, so `active` above is 0.
+      expect((await runSummary(db, user.userId, run.id))?.nextPollMs).toBe(2000)
 
       // Reconnecting the same account (W1-5's callback) reactivates the connection and resumes.
       oauth.invalidRefreshTokens.delete(refreshTokenOf(user.userId))

@@ -14,7 +14,8 @@ import Foundation
 ///   one request's work. It repeats until the server answers `active == 0`, waits
 ///   `idleDrainInterval` between calls that did nothing (an item waiting out a Drive backoff, say)
 ///   instead of spinning, and stops early when the only active runs are paused for a reconnect,
-///   because no drain moves those.
+///   because no drain moves those. The poll loop starts it again by itself when it sees such a
+///   run advancing once more, after the person reconnects.
 /// - **One poll loop per followed run**, never two: `export(id:)` every `nextPollMs` (2,000 ms
 ///   while active), yielding each summary to every follower, and stopping when the server answers
 ///   `nextPollMs == null`. A second `follow` of the same run joins the existing loop.
@@ -47,9 +48,11 @@ public actor ExportProgressDriver {
     private var followers: [String: [UUID: AsyncStream<ExportRunSummary>.Continuation]] = [:]
     private var latest: [String: ExportRunSummary] = [:]
     private var drain: Loop?
-    /// Set when the drain stopped because it ran out of retries rather than because the work was
-    /// done, so a poll that later sees the run still advancing knows to start it again.
-    private var drainGaveUp = false
+    /// Set when the drain stopped with work still to do: it ran out of retries, or every active
+    /// run was paused for a reconnect. A poll that later sees a run advancing again (the person
+    /// reconnected, and the server moved the run back to `running`) starts the drain again, so
+    /// no caller has to remember to `follow` a second time.
+    private var drainAwaitsResume = false
 
     public init(
         api: any DriveExporting,
@@ -145,7 +148,7 @@ public actor ExportProgressDriver {
                     end(runId: runId, token: token)
                     return
                 }
-                if drainGaveUp && run.status.isAdvancing { startDraining() }
+                if drainAwaitsResume && run.status.isAdvancing { startDraining() }
                 // Clamped so a bad number can neither spin the loop nor park it for minutes.
                 wait = .milliseconds(min(max(ms, 250), 60_000))
             } catch {
@@ -189,7 +192,7 @@ public actor ExportProgressDriver {
 
     private func startDraining() {
         guard drain == nil else { return }
-        drainGaveUp = false
+        drainAwaitsResume = false
         let token = UUID()
         let task = Task { await self.drainLoop(token: token) }
         drain = Loop(token: token, task: task)
@@ -217,8 +220,11 @@ public actor ExportProgressDriver {
                 for run in report.runs where loops[run.id] != nil { publish(run) }
 
                 let advancing = report.runs.contains { $0.status.isAdvancing }
+                // A paused run is not counted in `active` (no drain can move it), but it is in
+                // `runs`, and a reconnect will set it going again.
+                let paused = report.runs.contains { $0.status == .pausedReconnect }
                 if report.active == 0 || (report.steps == 0 && !report.runs.isEmpty && !advancing) {
-                    endDrain(token: token, gaveUp: false)
+                    endDrain(token: token, awaitsResume: paused)
                     return
                 }
                 wait = report.steps == 0 ? Self.idleDrainInterval : nil
@@ -226,12 +232,12 @@ public actor ExportProgressDriver {
                 guard drain?.token == token, !Task.isCancelled else { return }
                 guard Self.isRetryable(error) else {
                     Log.app.debug("export drain refused: \(error.localizedDescription, privacy: .public)")
-                    endDrain(token: token, gaveUp: false)
+                    endDrain(token: token, awaitsResume: false)
                     return
                 }
                 failures += 1
                 guard backoff.shouldRetry(after: failures) else {
-                    endDrain(token: token, gaveUp: true)
+                    endDrain(token: token, awaitsResume: true)
                     return
                 }
                 wait = .seconds(backoff.delay(forAttempt: failures))
@@ -242,10 +248,10 @@ public actor ExportProgressDriver {
         }
     }
 
-    private func endDrain(token: UUID, gaveUp: Bool) {
+    private func endDrain(token: UUID, awaitsResume: Bool) {
         guard drain?.token == token else { return }
         drain = nil
-        drainGaveUp = gaveUp
+        drainAwaitsResume = awaitsResume
     }
 
     // MARK: -
