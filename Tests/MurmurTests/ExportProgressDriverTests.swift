@@ -305,6 +305,44 @@ final class ExportProgressDriverTests: XCTestCase {
         await driver.stop(runId: "A")
     }
 
+    func testDrainingRestartsByItselfWhenAPausedRunResumes() async throws {
+        let api = FakeExporter()
+        // Paused, then (after the person reconnects elsewhere in the app) running again.
+        await api.script("A", [
+            .success(summary("A", .pausedReconnect, nextPollMs: 2_000)),
+            running(), running(), finished(),
+        ])
+        await api.scriptRuns([
+            // What the server answers: a paused run is listed but not counted as drainable.
+            report(steps: 0, active: 0, runs: [summary("A", .pausedReconnect, nextPollMs: 2_000)]),
+            report(steps: 3, active: 0, runs: [summary("A", .running, nextPollMs: 2_000)]),
+        ])
+        let sleeper = Sleeper(gated: true)
+        let driver = makeDriver(api, sleeper)
+
+        let stream = await driver.follow(runId: "A")
+        await eventually("draining stops while paused") {
+            let draining = await driver.isDraining
+            let calls = await api.runCalls
+            return !draining && calls == 1
+        }
+        await eventually("the poll loop waits") { await sleeper.pendingCount == 1 }
+
+        // The next poll sees the run moving again. Nobody calls `follow` a second time.
+        await sleeper.release()
+        await eventually("draining restarts on its own") { await api.runCalls == 2 }
+
+        let releaser = Task {
+            while !Task.isCancelled {
+                await sleeper.release()
+                await Task.yield()
+            }
+        }
+        defer { releaser.cancel() }
+        let values = try await finishValues(stream)
+        XCTAssertEqual(values.last?.status, .finished)
+    }
+
     func testDrainBacksOffOnTransportErrors() async throws {
         let api = FakeExporter()
         await api.script("A", [running()])

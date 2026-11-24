@@ -155,8 +155,6 @@ public final class DriveSettingsModel {
     @ObservationIgnored private var runForItem: [String: String] = [:]
     /// The bulk run `progress` describes, when it describes one.
     @ObservationIgnored private var activeBulkRunId: String?
-    /// The single-lecture run a folder export is working through right now.
-    @ObservationIgnored private var currentFolderRunId: String?
 
     public init(
         api: @escaping @MainActor () -> (any DriveExporting)?,
@@ -197,6 +195,16 @@ public final class DriveSettingsModel {
         if progress == nil || progress?.isActive == false {
             await resumeActiveRun(api)
         }
+    }
+
+    /// At launch: carry on with an export that was going when Murmur quit, without waiting for the
+    /// Drive tab or the Library to open. Reads only the active runs; the connection and folders are
+    /// read when a Drive screen appears. Quiet on failure (an unregistered Mac, no network, an
+    /// unconfigured server): the next `refresh()` tries again.
+    public func resumeActiveExports() async {
+        guard let api = api() else { return }
+        guard progress == nil || progress?.isActive == false else { return }
+        await resumeActiveRun(api)
     }
 
     private func readConnection(_ api: any DriveExporting) async throws {
@@ -243,13 +251,10 @@ public final class DriveSettingsModel {
         guard await trip(api, start: { try await api.startGoogleConnect() }) != nil else { return }
         do { try await readConnection(api) } catch { land(error); return }
         await readFoldersAndMappings(api)
-        // The driver stops draining a run that is paused for a reconnect, and nothing restarts
-        // it on its own, so following again is what makes the run carry on.
-        if progress?.isActive == true, let runId = activeBulkRunId {
-            follow(runId: runId)
-        } else if progress?.isActive == true, let runId = currentFolderRunId {
-            _ = await driver(for: api).follow(runId: runId)
-        } else {
+        // A paused run being followed carries on by itself: the driver keeps polling it, and
+        // starts draining again when the server moves it back to running. Only a paused run
+        // nobody is following yet needs picking up.
+        if progress?.isActive != true {
             await resumeActiveRun(api)
         }
     }
@@ -542,8 +547,6 @@ public final class DriveSettingsModel {
     /// Follow one single-lecture run to its end and fold its one item into the folder's progress.
     private func runOne(runId: String, api: any DriveExporting) async {
         let driver = driver(for: api)
-        currentFolderRunId = runId
-        defer { currentFolderRunId = nil }
         for await _ in await driver.follow(runId: runId) {}
         guard !Task.isCancelled else { return }
         guard let detail = try? await api.export(id: runId, items: .all) else { return }

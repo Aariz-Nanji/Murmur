@@ -54,6 +54,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         AppState.shared.start()
 
+        // Exports advance only while Murmur is open, so one left going at quit carries on now
+        // rather than when the Drive tab or the Library next opens.
+        Task { await DriveSettingsModel.shared.resumeActiveExports() }
+
         if AppState.shared.isShowingOnboarding {
             OnboardingPresenter.show()
         }
