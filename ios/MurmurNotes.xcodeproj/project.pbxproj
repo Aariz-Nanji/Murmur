@@ -34,13 +34,6 @@
 		A1001004 /* MurmurTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001003 /* MurmurTheme.swift */; };
 		A1001006 /* MurmurTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001005 /* MurmurTypography.swift */; };
 		A1001008 /* FrostedBackdrop.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001007 /* FrostedBackdrop.swift */; };
-		A100100A /* Figtree-Black.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001009 /* Figtree-Black.ttf */; };
-		A100100C /* Figtree-ExtraBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100B /* Figtree-ExtraBold.ttf */; };
-		A100100E /* Inter-Medium.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100D /* Inter-Medium.ttf */; };
-		A1001010 /* Inter-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A100100F /* Inter-Regular.ttf */; };
-		A1001012 /* Inter-SemiBold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = A1001011 /* Inter-SemiBold.ttf */; };
-		A1001014 /* OFL-Figtree.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1001013 /* OFL-Figtree.txt */; };
-		A1001016 /* OFL-Inter.txt in Resources */ = {isa = PBXBuildFile; fileRef = A1001015 /* OFL-Inter.txt */; };
 		A1001018 /* LibraryCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001017 /* LibraryCards.swift */; };
 		A100101E /* MoveToFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100101D /* MoveToFolderSheet.swift */; };
 		A1001031 /* SheetChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001030 /* SheetChrome.swift */; };
@@ -129,13 +122,6 @@
 		A1001003 /* MurmurTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurTheme.swift; sourceTree = "<group>"; };
 		A1001005 /* MurmurTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurTypography.swift; sourceTree = "<group>"; };
 		A1001007 /* FrostedBackdrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrostedBackdrop.swift; sourceTree = "<group>"; };
-		A1001009 /* Figtree-Black.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Figtree-Black.ttf"; sourceTree = "<group>"; };
-		A100100B /* Figtree-ExtraBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Figtree-ExtraBold.ttf"; sourceTree = "<group>"; };
-		A100100D /* Inter-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Medium.ttf"; sourceTree = "<group>"; };
-		A100100F /* Inter-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Regular.ttf"; sourceTree = "<group>"; };
-		A1001011 /* Inter-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-SemiBold.ttf"; sourceTree = "<group>"; };
-		A1001013 /* OFL-Figtree.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-Figtree.txt"; sourceTree = "<group>"; };
-		A1001015 /* OFL-Inter.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-Inter.txt"; sourceTree = "<group>"; };
 		A1001017 /* LibraryCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryCards.swift; sourceTree = "<group>"; };
 		A100101D /* MoveToFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MoveToFolderSheet.swift; sourceTree = "<group>"; };
 		A1001030 /* SheetChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetChrome.swift; sourceTree = "<group>"; };
@@ -313,13 +299,6 @@
 			children = (
 				DD000013 /* OFL-GoogleSansFlex.txt */,
 				DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */,
-				A1001009 /* Figtree-Black.ttf */,
-				A100100B /* Figtree-ExtraBold.ttf */,
-				A100100D /* Inter-Medium.ttf */,
-				A100100F /* Inter-Regular.ttf */,
-				A1001011 /* Inter-SemiBold.ttf */,
-				A1001013 /* OFL-Figtree.txt */,
-				A1001015 /* OFL-Inter.txt */,
 			);
 			path = Fonts;
 			sourceTree = "<group>";
@@ -484,13 +463,6 @@
 				DD000014 /* OFL-GoogleSansFlex.txt in Resources */,
 				DD000012 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf in Resources */,
 				A1000901 /* Assets.xcassets in Resources */,
-				A100100A /* Figtree-Black.ttf in Resources */,
-				A100100C /* Figtree-ExtraBold.ttf in Resources */,
-				A100100E /* Inter-Medium.ttf in Resources */,
-				A1001010 /* Inter-Regular.ttf in Resources */,
-				A1001012 /* Inter-SemiBold.ttf in Resources */,
-				A1001014 /* OFL-Figtree.txt in Resources */,
-				A1001016 /* OFL-Inter.txt in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -651,7 +623,7 @@
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -675,7 +647,7 @@
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -699,7 +671,7 @@
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MurmurWidgets/Info.plist;
@@ -725,7 +697,7 @@
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 4;
 				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MurmurWidgets/Info.plist;
