@@ -50,6 +50,13 @@ final class RecordingLiveActivity {
         }
     }
 
+    /// Put the Live Activity up at 0:00, ahead of the recorder starting. See
+    /// `RecordingRemote.beginRecording` for why it must come first.
+    func prepareForStart() {
+        guard activity == nil else { return }
+        start(.init(status: .recording, elapsedSeconds: 0, capturedAt: Date()))
+    }
+
     // MARK: -
 
     private func observe() {

@@ -120,14 +120,23 @@ final class RecordingRemote: RecordingControlling {
             await waitForLibrary()
         }
 
-        if let link {
-            switch link.start() {
-            case .started: break
-            case .busyTranscribing: throw RemoteError.busyTranscribing
-            case .failed: throw RemoteError.couldNotStart(nil)
+        // The Live Activity goes up *before* the microphone opens. iOS 18 only lets an
+        // `AudioRecordingIntent` record in the background alongside a Live Activity, so it has to
+        // exist by the time input starts; if the start then fails, `sync()` takes it down again.
+        liveActivity.prepareForStart()
+        do {
+            if let link {
+                switch link.start() {
+                case .started: break
+                case .busyTranscribing: throw RemoteError.busyTranscribing
+                case .failed: throw RemoteError.couldNotStart(nil)
+                }
+            } else {
+                try startHeadless()
             }
-        } else {
-            try startHeadless()
+        } catch {
+            liveActivity.sync()
+            throw error
         }
 
         lastStart = Date()
