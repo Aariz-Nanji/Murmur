@@ -30,6 +30,8 @@ export const ACTIVE_POLL_MS = 2_000
 
 /** Runs the drain advances. `paused_reconnect` is active but waits for a person, not a drain. */
 const WORKABLE_RUN_STATUSES = ['pending', 'preparing', 'running'] as const
+/** Runs whose summary carries `nextPollMs`: the workable ones, and a run waiting for a reconnect. */
+const POLLED_RUN_STATUSES = [...WORKABLE_RUN_STATUSES, 'paused_reconnect'] as const
 /** Capture states that mean "notes are on their way" rather than "there will be none". */
 const NOTES_IN_PROGRESS = ['transcribing', 'syncing', 'generating']
 
@@ -343,7 +345,10 @@ async function summarise(db: DbClient, run: ExportRunRow): Promise<ExportRunSumm
     if (r.status === 'done' && r.outcome === 'unchanged') counts.unchanged += r.n
   }
   const destination = await runDestination(db, run)
-  const active = (WORKABLE_RUN_STATUSES as readonly string[]).includes(run.status)
+  // A paused run is still active (it holds the bulk slot, and `GET /api/exports?active=true`
+  // lists it), so it keeps a poll interval: the app goes on polling it and sees the moment a
+  // reconnect sets it running again. Only finished, failed and cancelled runs answer null.
+  const active = (POLLED_RUN_STATUSES as readonly string[]).includes(run.status)
   return {
     id: run.id,
     kind: run.kind,

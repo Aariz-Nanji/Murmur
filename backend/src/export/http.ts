@@ -3,6 +3,7 @@ import { and, eq } from 'drizzle-orm'
 import { driveFolders } from '@/db/schema'
 import { authenticateRequest, unauthorized } from '@/auth/deviceKey'
 import { docUrl } from '@/google/drive'
+import { redactSecrets } from '@/google/crypto'
 import type { ExportDeps } from '@/export/deps'
 import { createRun, parseExportRequest, userCapture } from '@/export/runs'
 import {
@@ -47,7 +48,7 @@ function drainAfterResponse(deps: ExportDeps, userId: string, startedAt: number)
     })
   } catch (error) {
     if ((error as { __NEXT_ERROR_CODE?: string } | null)?.__NEXT_ERROR_CODE !== 'E468') {
-      console.error('could not schedule the export drain:', error)
+      console.error('could not schedule the export drain:', redactSecrets(error instanceof Error ? error.message : String(error)))
     }
   }
 }
