@@ -50,6 +50,13 @@
       "when": 1790086624109,
       "tag": "0006_wooden_penance",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795534899587,
+      "tag": "0007_opposite_captain_flint",
+      "breakpoints": true
     }
   ]
 }
