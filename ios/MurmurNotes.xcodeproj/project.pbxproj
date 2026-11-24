@@ -49,6 +49,17 @@
 		A10FF601 /* SubjectSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10FF600 /* SubjectSectionView.swift */; };
 		A1001035 /* FolderEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001034 /* FolderEditSheet.swift */; };
 		A1001061 /* SpeechEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001060 /* SpeechEngine.swift */; };
+		A10D0002 /* GoogleAuthSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0001 /* GoogleAuthSession.swift */; };
+		A10D0004 /* DriveCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0003 /* DriveCopy.swift */; };
+		A10D0006 /* DriveExportCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0005 /* DriveExportCenter.swift */; };
+		A10D0008 /* DriveComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0007 /* DriveComponents.swift */; };
+		A10D000A /* DriveSettingsGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0009 /* DriveSettingsGroup.swift */; };
+		A10D000C /* DriveDefaultFolderSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D000B /* DriveDefaultFolderSheet.swift */; };
+		A10D000E /* DriveFolderMappingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D000D /* DriveFolderMappingView.swift */; };
+		A10D0010 /* DriveExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D000F /* DriveExportSheet.swift */; };
+		A10D0012 /* DriveExportProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0011 /* DriveExportProgressView.swift */; };
+		A10D0014 /* SingleExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0013 /* SingleExportSheet.swift */; };
+		A10D0016 /* DriveDemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0015 /* DriveDemo.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -95,6 +106,17 @@
 		A10FF600 /* SubjectSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubjectSectionView.swift; sourceTree = "<group>"; };
 		A1001034 /* FolderEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderEditSheet.swift; sourceTree = "<group>"; };
 		A1001060 /* SpeechEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechEngine.swift; sourceTree = "<group>"; };
+		A10D0001 /* GoogleAuthSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleAuthSession.swift; sourceTree = "<group>"; };
+		A10D0003 /* DriveCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveCopy.swift; sourceTree = "<group>"; };
+		A10D0005 /* DriveExportCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveExportCenter.swift; sourceTree = "<group>"; };
+		A10D0007 /* DriveComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveComponents.swift; sourceTree = "<group>"; };
+		A10D0009 /* DriveSettingsGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveSettingsGroup.swift; sourceTree = "<group>"; };
+		A10D000B /* DriveDefaultFolderSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveDefaultFolderSheet.swift; sourceTree = "<group>"; };
+		A10D000D /* DriveFolderMappingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveFolderMappingView.swift; sourceTree = "<group>"; };
+		A10D000F /* DriveExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveExportSheet.swift; sourceTree = "<group>"; };
+		A10D0011 /* DriveExportProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveExportProgressView.swift; sourceTree = "<group>"; };
+		A10D0013 /* SingleExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleExportSheet.swift; sourceTree = "<group>"; };
+		A10D0015 /* DriveDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveDemo.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -158,6 +180,7 @@
 				A1000013 /* DeviceEnrolment.swift */,
 				A1000015 /* CaptureCoordinator.swift */,
 				A1000017 /* NoteQueueNudger.swift */,
+				A10D0001 /* GoogleAuthSession.swift */,
 			);
 			path = Sync;
 			sourceTree = "<group>";
@@ -176,6 +199,7 @@
 				A1001032 /* FoldersView.swift */,
 				A10FF600 /* SubjectSectionView.swift */,
 				A1001034 /* FolderEditSheet.swift */,
+				A10D0100 /* Drive */,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -228,6 +252,23 @@
 				A1001015 /* OFL-Inter.txt */,
 			);
 			path = Fonts;
+			sourceTree = "<group>";
+		};
+		A10D0100 /* Drive */ = {
+			isa = PBXGroup;
+			children = (
+				A10D0003 /* DriveCopy.swift */,
+				A10D0005 /* DriveExportCenter.swift */,
+				A10D0007 /* DriveComponents.swift */,
+				A10D0009 /* DriveSettingsGroup.swift */,
+				A10D000B /* DriveDefaultFolderSheet.swift */,
+				A10D000D /* DriveFolderMappingView.swift */,
+				A10D000F /* DriveExportSheet.swift */,
+				A10D0011 /* DriveExportProgressView.swift */,
+				A10D0013 /* SingleExportSheet.swift */,
+				A10D0015 /* DriveDemo.swift */,
+			);
+			path = Drive;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -345,6 +386,17 @@
 				A10FF601 /* SubjectSectionView.swift in Sources */,
 				A1001035 /* FolderEditSheet.swift in Sources */,
 				A1000202 /* QuickActions.swift in Sources */,
+				A10D0002 /* GoogleAuthSession.swift in Sources */,
+				A10D0004 /* DriveCopy.swift in Sources */,
+				A10D0006 /* DriveExportCenter.swift in Sources */,
+				A10D0008 /* DriveComponents.swift in Sources */,
+				A10D000A /* DriveSettingsGroup.swift in Sources */,
+				A10D000C /* DriveDefaultFolderSheet.swift in Sources */,
+				A10D000E /* DriveFolderMappingView.swift in Sources */,
+				A10D0010 /* DriveExportSheet.swift in Sources */,
+				A10D0012 /* DriveExportProgressView.swift in Sources */,
+				A10D0014 /* SingleExportSheet.swift in Sources */,
+				A10D0016 /* DriveDemo.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

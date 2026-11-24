@@ -35,6 +35,11 @@ struct CaptureDetailView: View {
     /// rather than looking as though the button did nothing.
     @State private var regenerationNotice: String?
 
+    /// Where this lecture already is in Google Drive, for the "In Drive: Maths · Open" line.
+    /// Empty when it has never been exported, or when Drive export is not available at all.
+    @State private var driveLocations: [CaptureExportLocation] = []
+    @State private var isExportingToDrive = false
+
     private enum Section: String, CaseIterable {
         case notes = "Notes"
         case transcript = "Transcript"
@@ -80,6 +85,17 @@ struct CaptureDetailView: View {
         }
         .task { await load() }
         .task { await loadFolders() }
+        .task { await loadDriveLocations() }
+        .sheet(isPresented: $isExportingToDrive) {
+            SingleExportSheet(
+                captureId: summary.id,
+                folderId: detail?.folderId ?? summary.folderId,
+                existing: driveLocations,
+                onFinished: { Task { await loadDriveLocations() } }
+            )
+            // The sheet is the dark half of the palette; this screen forces light for `paper`.
+            .environment(\.colorScheme, .dark)
+        }
         .alert("Rename recording", isPresented: $isRenaming) {
             TextField("Name", text: $renamedTitle)
             Button("Cancel", role: .cancel) { }
@@ -135,6 +151,8 @@ struct CaptureDetailView: View {
 
     private func content(for detail: CaptureDetail) -> some View {
         VStack(spacing: 0) {
+            driveLine
+
             Picker("Section", selection: $section) {
                 ForEach(Section.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -523,6 +541,12 @@ struct CaptureDetailView: View {
                 Label("Move to folder", systemImage: "folder")
             }
 
+            Button {
+                isExportingToDrive = true
+            } label: {
+                Label(DriveExportText.exportToDriveMenuItem, systemImage: "square.and.arrow.up")
+            }
+
             Divider()
 
             Button(role: .destructive) {
@@ -557,6 +581,54 @@ struct CaptureDetailView: View {
     private func makeClient() -> MurmurAPIClient? {
         guard let key = DeviceEnrolment.deviceKey else { return nil }
         return MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
+    }
+
+    // MARK: - Google Drive
+
+    /// "In Drive: Maths · Open", under the title. One "Open" for one destination; a menu of them
+    /// when the lecture is in several folders, because each is its own Doc.
+    @ViewBuilder
+    private var driveLine: some View {
+        if let line = DriveExportText.inDriveLine(folderNames: driveLocations.map(\.folderName)) {
+            HStack(spacing: 8) {
+                Image(systemName: "externaldrive")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.inkDarkMuted)
+                    .accessibilityHidden(true)
+                Text(line)
+                    .murmurText(.captionMuted)
+                    .foregroundStyle(palette.inkDarkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if driveLocations.count == 1, let only = driveLocations.first {
+                    Link(DriveExportText.open, destination: only.docUrl)
+                        .murmurText(.caption)
+                        .frame(minWidth: 44, minHeight: 44)
+                } else {
+                    Menu {
+                        ForEach(driveLocations.indices, id: \.self) { index in
+                            let location = driveLocations[index]
+                            Link(
+                                location.folderName ?? DriveExportText.openInDrive,
+                                destination: location.docUrl
+                            )
+                        }
+                    } label: {
+                        Text(DriveExportText.open)
+                            .murmurText(.caption)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+            }
+            .padding(.horizontal)
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    /// Quiet on failure: a server without Drive export, or a lecture never exported, has no line.
+    private func loadDriveLocations() async {
+        guard let api = DriveExportCenter.shared.api else { return }
+        driveLocations = (try? await api.captureExports(captureId: summary.id)) ?? []
     }
 
     /// Folders are cheap to list and there are tens of them, so this is its own small fetch rather
