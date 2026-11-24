@@ -2,17 +2,21 @@ import SwiftUI
 import MurmurKit
 import UIKit
 
-/// The screen a lecture is recorded on.
+/// The screen a lecture is recorded on (D · Pastel Cards, p-3-0 "03 Recording in progress" and
+/// "F5 Recording, interrupted by a call").
 ///
-/// Built to the approved design (Paper file `Murmur-UI`, artboard "Recording"), and drawn entirely
-/// through `\.murmurTheme` — there is not a colour literal in this file, which is what makes the
-/// user-supplied themes promised later a small feature rather than a rewrite. See `MurmurPalette`.
+/// The recording is a large card in its folder's pastel (lilac when it is in no folder): title,
+/// folder, a 92pt clock, the live level and "Keeps recording when you lock the phone." Marks sit
+/// below as pastel tags. The bottom row is Pause, a large white **Mark**, and Stop.
 ///
-/// Every decision here is made against one fact: **this view is on screen, lit, for ninety
-/// minutes.** That is why the waveform is a single `Canvas` rather than seventy-two animated views,
-/// why the timer only writes itself when the second it displays changes, why nothing on it uses
-/// `repeatForever` unless it is the one-pixel recording dot, and why the controls are laid out by
-/// consequence rather than by symmetry.
+/// When the microphone is not capturing — paused, or taken by a call — the card stops being filled
+/// and becomes a dashed outline in the same pastel, the level freezes, and the chip at the top
+/// stops being red. Filled means "this is happening"; outlined means "not right now", which is the
+/// card language the library speaks too.
+///
+/// Every decision here is still made against one fact: **this view is on screen, lit, for ninety
+/// minutes.** That is why the level is a single `Canvas`, why the clock only writes itself when its
+/// second changes, and why nothing loops except the live level.
 struct RecordingView: View {
 
     @Bindable var recorder: AudioRecorderService
@@ -20,40 +24,26 @@ struct RecordingView: View {
     let onStop: () -> Void
     /// Put the recording screen away and go back to the library, **without stopping anything**.
     ///
-    /// The chevron in the top-left. What makes it safe is the other half, in `LibraryView`: while
-    /// `recorder.isCapturing` the record button is replaced by a way back in, so a minimised
-    /// lecture is never a lecture with no route to its own Stop button. Without that half this
-    /// button would be a trap, which is why it takes a closure rather than reaching for
+    /// What makes it safe is the other half, in `LibraryView`: while `recorder.isCapturing` the
+    /// Record pill is replaced by a way back in, so a minimised lecture is never a lecture with no
+    /// route to its own Stop button. That is why this takes a closure rather than reaching for
     /// `@Environment(\.dismiss)`: the parent has to participate.
     let onMinimise: () -> Void
 
-    /// Throw this recording away: stop capturing, delete the audio, never enqueue it.
-    ///
-    /// Already confirmed by the time this is called — the dialog is raised by this screen, because
-    /// the sentence it has to say is about the elapsed time, and the elapsed time is here. The
-    /// parent does the work and puts the screen away, the same division as `onStop`.
+    /// Throw this recording away. Already confirmed by the time this is called — see
+    /// `DiscardRecordingDialog`.
     let onDiscard: () -> Void
 
-    /// Which folder this recording is going into, decided before the microphone opened and carried
-    /// in the `CapturePlan`. Nil when it was started from the library at large.
+    /// What this lecture is called, from the `CapturePlan` decided before the microphone opened.
+    let title: String
+    /// Which folder this recording is going into. Nil when it was started from the library at
+    /// large.
     let folderName: String?
     let folderTint: FolderTint
 
     /// Whether to ask what this lecture is called — **over the top of a recording that is
-    /// already running.**
-    ///
-    /// The ordering is the whole design of this feature and it is worth being explicit about.
-    /// The microphone is opened by `LibraryView.startRecording` before anything on this screen is
-    /// drawn, so by the time the field below has focus the opening sentence is already on disk.
-    /// The alternative — ask first, record on Done — is the one that loses audio, and it loses it
-    /// in the worst possible circumstances: a lecture starts once, the user is looking at a
-    /// keyboard, and the thing they will never know they missed is the sentence that said what
-    /// the lecture is about.
-    ///
-    /// Which also decides what this is *not*: there is no Cancel and no Start. The recording is
-    /// not waiting for an answer, so the only thing the field can do is change a name, and
-    /// dismissing it keeps the suggestion. That is why it is an inline card rather than a sheet
-    /// or an alert — both of those read as a question the app is blocked on.
+    /// already running.** The microphone opened before this screen was drawn; the field can only
+    /// change a name, never delay the audio. See `LibraryView.startRecording`.
     @Binding var isNaming: Bool
     @Binding var proposedName: String
     /// Called when the user commits a name. Nothing is called if they never do.
@@ -61,18 +51,17 @@ struct RecordingView: View {
 
     @Environment(\.murmurTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    /// Whether the discard confirmation is up. Local, because nothing outside this screen needs to
-    /// know that a question was asked — only that it was answered, which is `onDiscard`.
     @State private var isConfirmingDiscard = false
 
-    /// The wall-clock moment the timer started counting, for the line under it.
-    ///
-    /// Read from the session rather than from a `Date()` taken here, because this view is created
-    /// after the microphone opens and — if the screen is minimised and reopened — more than once.
-    /// A local `Date()` would relabel a ninety-minute lecture as having started whenever the user
-    /// last looked at it, which is the bug `CapturePlan` exists to have fixed once already.
+    /// The wall-clock moment the recording started, read from the session rather than from a
+    /// `Date()` here: this view is created after the microphone opens, and more than once if the
+    /// screen is minimised and reopened.
     private var startedAt: Date? { recorder.session?.startedAt }
+
+    private var state: RecordingSession.State { recorder.session?.state ?? .recording }
+    private var isLive: Bool { state == .recording }
 
     var body: some View {
         ZStack {
@@ -80,51 +69,28 @@ struct RecordingView: View {
 
             VStack(spacing: 0) {
                 topRow
-                    .padding(.horizontal, theme.metrics.gutter)
-                    .padding(.top, 8)
+                    .padding(.horizontal, PastelMetrics.screenMargin)
+                    .padding(.top, 6)
 
-                // **Scrollable, and the Stop button is why.**
-                //
-                // At `accessibility5` the timer caps at 104pt, the pause notice is four lines of
-                // 34pt body text and the three control labels grow with everything else. Laid out
-                // as one rigid column that is taller than an iPhone, and SwiftUI resolves the
-                // overflow by squeezing from the bottom — which puts Stop off the screen on the one
-                // screen where Stop is the thing that must always be reachable.
-                //
-                // `minHeight: proxy.size.height` is what keeps the design intact at ordinary sizes:
-                // the content is told to be at least a screenful, so the `Spacer`s inside it
-                // distribute exactly as they would have in a plain `VStack` and nothing scrolls.
-                // Only once the content genuinely exceeds a screenful does it become a scroll, and
-                // `.scrollBounceBehavior(.basedOnSize)` stops it rubber-banding before then.
-                //
-                // `topRow` and `controls` stay outside it, pinned. A minimise button and a Stop
-                // button that scrolled away would be the same bug in two places.
-                GeometryReader { proxy in
-                    ScrollView {
-                        middle.frame(minHeight: proxy.size.height)
-                    }
-                    .scrollIndicators(.hidden)
-                    .scrollBounceBehavior(.basedOnSize)
+                // **Scrollable, and the Stop button is why.** At the largest Dynamic Type sizes the
+                // card and the marks are taller than an iPhone, and a rigid column resolves the
+                // overflow by squeezing from the bottom — which would put Stop off the screen on
+                // the one screen where Stop must always be reachable. The top row and the controls
+                // stay outside the scroll, pinned.
+                ScrollView {
+                    middle
                 }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize)
 
                 controls
-                    .padding(.horizontal, theme.metrics.gutter)
-                    .padding(.top, 22)
-                    .padding(.bottom, 28)
+                    .padding(.horizontal, PastelMetrics.screenMargin)
+                    .padding(.top, 12)
+                    .padding(.bottom, 10)
             }
         }
-        // Over everything, as on the library — one frosted surface rather than texture behind
-        // clean shapes. Honours Reduce Transparency itself; see `FrostedBackdrop`.
-        .frostedGrain()
-        // The screen must not sleep mid-lecture — the recording survives it, but the user
-        // watching the timer should not have to keep tapping.
-        //
-        // The idle-timer hold is released here and nowhere else, which is what makes a discard
-        // cost nothing extra to get right: discarding dismisses this cover exactly as Stop does,
-        // so the hold comes off through the same line. A `discard()` that released it itself would
-        // be a second owner of one global flag, and the minimise chevron — which leaves the
-        // recording running while this view disappears — already proves which of the two is
-        // correct: the hold belongs to the *screen*, not to the recording.
+        // The screen must not sleep mid-lecture. Released here and nowhere else: the hold belongs
+        // to the *screen*, and discard, Stop and minimise all take the screen away the same way.
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .modifier(DiscardRecordingDialog(
@@ -134,41 +100,11 @@ struct RecordingView: View {
         ))
     }
 
-    /// Everything between the top row and the controls: the timer, the name prompt if it is up,
-    /// the waveform, and whatever needs saying about the current state.
-    ///
-    /// Its own property rather than inline in `body` for the reason the library next door is split
-    /// the same way — a SwiftUI `body` with this many branches in one chain exceeds the Swift type
-    /// checker's budget and fails to compile with "unable to type-check this expression in
-    /// reasonable time".
     private var middle: some View {
-        VStack(spacing: 0) {
-            // **The balance of this column, which is the whole of the second change.**
-            //
-            // It used to be three equal `Spacer`s — above the timer, between timer and waveform,
-            // below the waveform — so the slack was shared three ways and the block floated in the
-            // middle of the screen with the waveform sitting low, just above the controls. On a
-            // real phone that reads as bottom-heavy.
-            //
-            // The two gaps above the waveform are *capped* and the one below is not, so all the
-            // slack collects underneath. The timer and the waveform settle into the upper middle
-            // and the lower part of the column belongs to `MarksPanel`.
-            //
-            // **That panel was the live transcript and is now the marks list, and the layout did
-            // not have to change for the swap.** It was worth checking rather than assuming: the
-            // empty state is what decides it. The live panel collapsed to a bare `Spacer` when
-            // there was nothing to say, so an unmarked lecture would have shown a blank lower half
-            // — the conspicuous hole. The marks panel does not collapse; it says what Mark is for,
-            // which is a line of text where there used to be nothing, and it means the column is
-            // balanced the same way whether or not anything has been marked.
-            //
-            // Capped with `frame(maxHeight:)` rather than written as fixed padding because the
-            // `minLength` has to survive: at the largest Dynamic Type sizes these collapse back to
-            // 12 pt and 20 pt so the column can shrink into the scroll rather than squeezing the
-            // pinned Stop button off the screen. See the note in `body`.
-            Spacer(minLength: 12).frame(maxHeight: 56)
-
-            timerBlock
+        VStack(alignment: .leading, spacing: 0) {
+            recordingCard
+                .padding(.horizontal, PastelMetrics.screenMargin)
+                .padding(.top, 16)
 
             if isNaming {
                 NamePrompt(name: $proposedName) { committed in
@@ -177,358 +113,308 @@ struct RecordingView: View {
                 } dismiss: {
                     isNaming = false
                 }
-                .padding(.top, 26)
+                .padding(.top, 16)
             }
 
-            Spacer(minLength: 20).frame(maxHeight: 34)
+            if let warning = diskWarningLine {
+                OfflineBar(message: warning, systemImage: "externaldrive.badge.exclamationmark")
+                    .padding(.horizontal, PastelMetrics.screenMargin)
+                    .padding(.top, 14)
+            }
 
-            RecordingWaveform(recorder: recorder)
-                .frame(height: 96)
-                .padding(.horizontal, theme.metrics.gutter)
+            marks
+                .padding(.horizontal, PastelMetrics.titleMargin)
+                .padding(.top, 24)
+                .padding(.bottom, 12)
 
-            // Directly under the waveform rather than floated off it, because it is a caption on
-            // the frozen bars above — the bars stopping and the sentence explaining why are one
-            // statement, and a spacer between them would make it two. Its own top padding lives
-            // inside the branches rather than out here: applied to the `EmptyView` this resolves to
-            // when there is nothing to say, a padding modifier is a gap with nothing in it.
-            pausedNotice
-
-            // **The lower half.** Uncapped, so it takes whatever slack is left over.
-            MarksPanel(
-                bookmarks: recorder.session?.bookmarks ?? [],
-                isRecording: recorder.session?.state == .recording,
-                gutter: theme.metrics.gutter
-            )
+            // At accessibility sizes the footer moves into the scroll, so the pinned row under
+            // the thumb is only the three controls and the card keeps the room.
+            if typeSize.isAccessibilitySize {
+                footer
+                    .padding(.horizontal, PastelMetrics.titleMargin)
+                    .padding(.bottom, 16)
+            }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - The top row
 
-    /// The pill is centred on the *screen*, not between its neighbours. The chevron and the folder
-    /// chip are different widths — a chip reading "Fluid Mechanics" is five times the chevron — and
-    /// in a plain row the pill would drift left as the folder name grew.
+    /// Back to the library on the left; the recording chip and the `⋯` that holds Discard on the
+    /// right.
     ///
-    /// **Three lanes rather than a `ZStack`, because a `ZStack` let them collide.** Stacking the
-    /// pill over the row kept it centred and gave the chip no width to be bounded by: `lineLimit(1)`
-    /// truncates only when something constrains the text, and a `Spacer` yields instead of
-    /// constraining, so the chip grew to its ideal width and slid underneath the pill. A long
-    /// folder name drew the two on top of each other for the whole lecture.
-    ///
-    /// Two flexible lanes get equal shares of whatever the fixed middle leaves, so the pill is
-    /// still centred on the screen — and the chip is now bounded by its lane, which is what makes
-    /// the truncation it already asked for actually happen.
+    /// Discard stays top-*trailing*, diagonally opposite Stop and behind a menu, a destructive row
+    /// that says it will ask, and a dialog whose default keeps recording: three deliberate taps,
+    /// none on a path to anything else. Never in the bottom row, a thumb-slip from Mark or Stop.
     private var topRow: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 0) {
-                minimiseButton
-                Spacer(minLength: 0)
+        HStack(spacing: 10) {
+            Button(action: onMinimise) {
+                Image(systemName: "chevron.down").pastelControl()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(PressedFill())
+            // Says what it does *and* what it does not do.
+            .accessibilityLabel("Back to library")
+            .accessibilityHint("The recording keeps going. Return from the library to stop it.")
 
-            // Never compressed to make room for a folder name: the recording state is the one thing
-            // on this screen that must stay readable at a glance.
-            RecordingStatePill(state: recorder.session?.state ?? .recording)
-                .fixedSize()
-                .layoutPriority(1)
+            Spacer(minLength: 8)
 
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
-                folderChip
-                overflowMenu
+            RecordingChip(text: chipText, isLive: isLive)
+                .accessibilityLabel(chipText)
+
+            Menu {
+                Button(role: .destructive) { isConfirmingDiscard = true } label: {
+                    Label(DiscardRecordingText.menuItem, systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis").pastelControl()
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityLabel("More")
+            .accessibilityHint("Holds the option to discard this recording")
         }
     }
 
-    /// Where discard lives, and the placement is the whole safety argument.
-    ///
-    /// ### What it must not be
-    ///
-    /// **Not a fourth control in the Mark / Stop / Pause row.** Those three sit under the thumb and
-    /// two of them are used constantly through a lecture; a destructive button beside them is one
-    /// thumb-slip from Mark and one from Stop, on a screen the user is glancing at rather than
-    /// looking at. Accidentally discarding a lecture in progress is the worst thing this app can
-    /// do — worse than the crash-loss it was recently taught to survive, because there is no file
-    /// left on disk to recover and the user did it to themselves.
-    ///
-    /// **Not beside the chevron.** The chevron means "keep recording, go and do something else",
-    /// which is the exact opposite intent, and two small round controls in a corner is how a person
-    /// in a hurry taps the wrong one.
-    ///
-    /// ### What it is
-    ///
-    /// The top-*trailing* corner — diagonally opposite Stop, the hardest place on the screen to
-    /// reach one-handed — behind the same `⋯` overflow the library uses in the same corner. So the
-    /// gesture is already learned, and reaching the irreversible thing takes three deliberate
-    /// taps: open the menu, choose a destructive row that says it will ask, then confirm in a
-    /// dialog whose default is to keep recording. None of the three is on a path to anything else;
-    /// there is nothing else in the menu to slip off.
-    ///
-    /// A one-item menu is not an oversight. `WaitingCard` in the library is the same shape for the
-    /// same reason — the menu *is* the guard rail, and collapsing it to a plain button would delete
-    /// the step that makes an accidental first tap harmless.
-    ///
-    /// Drawn in `inkMuted` on `controlWash`, not in `attention`. `attention` measures 4.21:1 on
-    /// `ground`: fine for a border or a glyph, under AA for a label, and a red control in the
-    /// corner of a screen that is lit for ninety minutes reads as an error state rather than as an
-    /// action. The redness belongs on the destructive row inside, where the system draws it and
-    /// where it is read once.
-    private var overflowMenu: some View {
-        Menu {
-            Button(role: .destructive) { isConfirmingDiscard = true } label: {
-                Label(DiscardRecordingText.menuItem, systemImage: "trash")
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold))
-                .roundControl()
+    private var chipText: String {
+        switch state {
+        case .paused: return "Paused"
+        case .interrupted: return "Paused by a call"
+        case .finished: return "Stopped"
+        // Never read: discarding dismisses this screen in the same turn it changes the state.
+        case .discarded: return "Discarded"
+        case .idle, .recording: return "Recording"
         }
-        .accessibilityLabel("More")
-        // Said out loud, because VoiceOver users cannot see that the menu holds one destructive
-        // row — and "More" over a running lecture is exactly the kind of label somebody explores
-        // by activating it.
-        .accessibilityHint("Holds the option to discard this recording")
     }
 
-    private var minimiseButton: some View {
-        Button(action: onMinimise) {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 17, weight: .semibold))
-                .roundControl()
-        }
-        .buttonStyle(.plain)
-        // Says what it does *and* what it does not do. "Minimise" alone, read out over a running
-        // lecture, is ambiguous in the one way that matters.
-        .accessibilityLabel("Back to library")
-        .accessibilityHint("The recording keeps going. Return from the library to stop it.")
-    }
+    // MARK: - The card
 
-    /// Where this recording is going, if it is going anywhere.
-    ///
-    /// Drawn with the same grammar as the library's chip row: a tint dot beside an actual folder,
-    /// no dot beside anything that is not one. `folderNone` measures 1.57:1 against `ground` and is
-    /// invisible at 8pt, so it is never drawn as a dot — which is the same reason All and Unfiled
-    /// never had one.
-    @ViewBuilder
-    private var folderChip: some View {
+    /// Filled pastel while capturing; a dashed outline in the same pastel while not.
+    private var recordingCard: some View {
         let palette = theme.palette
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let ink = isLive ? palette.inkOnCard : palette.ink
+        let quiet = isLive ? palette.mutedInk(on: folderTint) : palette.fill(for: folderTint)
 
-        HStack(spacing: 7) {
-            if let folderName, !folderName.isEmpty, folderTint != .none {
-                Circle()
-                    .fill(palette.dot(for: folderTint))
-                    .frame(width: 8, height: 8)
-                Text(folderName)
-                    .murmurText(.chipInactive)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            } else {
-                Text("No folder")
-                    .murmurText(.chipInactive)
-                    .lineLimit(1)
-            }
-        }
-        .foregroundStyle(palette.ink)
-        .padding(.vertical, 9)
-        .padding(.horizontal, 14)
-        .background {
-            Capsule().fill(palette.controlWash)
-            Capsule().strokeBorder(palette.hairline, lineWidth: 1)
-        }
-        // Room for the chevron on one side and the pill in the middle. Past this it truncates
-        // rather than pushing the pill off centre.
-        //
-        // **110 and not the 150 it was, because the trailing slot now holds two things.** The pill
-        // is centred on the screen rather than between its neighbours, so the room on the right is
-        // half the screen minus half the pill minus the gutter — about 113 pt on a 393 pt phone.
-        // The overflow takes 46 of it plus an 8 pt gap, and the chip gets what is left. Truncating
-        // "Fluid Mechanics" a few characters earlier is the right thing to give up here: the
-        // folder is context, and the chip has never been the only place it is said.
-        .frame(maxWidth: 110, alignment: .trailing)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(folderName.map { "Recording into \($0)" } ?? "Not in a folder")
-    }
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(title.isEmpty ? "Lecture" : title)
+                .murmurText(.cardTitleWide)
+                .foregroundStyle(ink)
+                .fixedSize(horizontal: false, vertical: true)
 
-    // MARK: - The timer
+            Text(folderName ?? "No folder")
+                .murmurText(.cardMeta)
+                .foregroundStyle(quiet)
+                .lineLimit(1)
+                .frame(minHeight: 32, alignment: .center)
+                .accessibilityLabel(folderName.map { "Recording into \($0)" } ?? "Not in a folder")
 
-    private var timerBlock: some View {
-        let palette = theme.palette
-        let paused = recorder.isPaused
-
-        return VStack(spacing: 10) {
             Text(Self.timeString(recorder.elapsed))
                 .murmurText(.timer)
-                // Muted while paused, which is the honest signal: the number is no longer moving,
-                // so it should no longer look like the brightest thing on the screen. `inkMuted`
-                // measures 5.77:1 on `ground` — clear of AA for body text, let alone at 76pt.
-                .foregroundStyle(paused ? palette.inkMuted : palette.ink)
+                .foregroundStyle(ink)
                 .lineLimit(1)
-                // The cap in `MurmurTextStyle.timer` takes this to 104pt at the top of Dynamic
-                // Type, at which "00:00:00" in tabular figures is wider than any iPhone. Scaling is
-                // what keeps it on one line — and one line is not a preference here: wrapped, the
-                // second line of a clock is meaningless.
-                .minimumScaleFactor(0.4)
-                .padding(.horizontal, theme.metrics.gutter)
-                // A clock read character by character ("zero zero colon four two…") is unusable.
+                // "1:23:14" in 92pt tabular figures is close to the card's width on a small phone,
+                // and a clock must never wrap.
+                .minimumScaleFactor(0.5)
+                .padding(.top, 14)
+                // A clock read character by character is unusable.
                 .accessibilityLabel(Self.spokenDuration(recorder.elapsed))
                 .accessibilityAddTraits(.updatesFrequently)
 
-            Text(footerLine)
-                .murmurText(.timerFooter)
-                .foregroundStyle(palette.inkMuted)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, theme.metrics.gutter)
+            RecordingWaveform(
+                recorder: recorder,
+                liveColor: palette.inkOnCard,
+                frozenColor: palette.fill(for: folderTint),
+                restColor: palette.stagePending
+            )
+            .frame(height: 52)
+            .padding(.top, 18)
 
-            if let warning = diskWarningLine {
-                HStack(spacing: 7) {
-                    Image(systemName: "externaldrive.badge.exclamationmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        // The icon carries the alarm colour and the sentence does not, and that is
-                        // a measurement rather than a preference: `attention` on `ground` is
-                        // 4.21:1, which clears the 3:1 required of a non-text glyph and falls short
-                        // of the 4.5:1 required of 13pt text. So the glyph is `attention` and the
-                        // words are `ink` at 13.21:1.
-                        .foregroundStyle(palette.attention)
-                    Text(warning)
-                        .murmurText(.caption)
-                        .foregroundStyle(palette.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 14)
-                .background(Capsule().fill(palette.controlWash))
-                .padding(.horizontal, theme.metrics.gutter)
-                .accessibilityElement(children: .combine)
+            Text(cardNote)
+                .murmurText(.captionMuted)
+                .foregroundStyle(isLive ? quiet : palette.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 16)
+        }
+        .padding(.top, 22)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if isLive {
+                shape.fill(palette.fill(for: folderTint))
+            } else {
+                shape.fill(palette.ground)
+            }
+        }
+        .overlay {
+            if !isLive {
+                shape.strokeBorder(
+                    palette.fill(for: folderTint),
+                    style: StrokeStyle(lineWidth: PastelMetrics.outlineWidth, dash: PastelMetrics.dash)
+                )
             }
         }
     }
 
-    /// "Started 14:32 · about 3 h 20 min of space".
-    ///
-    /// One line and not two labels, because the two facts are the same kind of fact — context for
-    /// the number above them — and two stacked muted lines under a 76pt timer reads as a paragraph.
-    private var footerLine: String {
-        let started = startedAt.map {
-            "Started " + $0.formatted(date: .omitted, time: .shortened)
+    /// What the state means, said on the card itself.
+    private var cardNote: String {
+        switch state {
+        case .paused:
+            // Said before it happens, not apologised for afterwards: a paused recorder can be shut
+            // down by iOS, so the pause does not survive leaving the app.
+            return "Paused. Recording restarts by itself if you leave the app or lock the phone — a paused recorder can be shut down by iOS, and that would cost the whole lecture."
+        case .interrupted:
+            return "Something else is using the microphone. Recording starts again by itself when it is free."
+        default:
+            return "Keeps recording when you lock the phone."
         }
-        let space = recorder.recordableSeconds > 0
-            ? Self.spaceString(recorder.recordableSeconds) + " of space"
-            : nil
-        return [started, space].compactMap { $0 }.joined(separator: "  ·  ")
     }
 
     /// The disk warning, when there is one worth interrupting for.
-    ///
-    /// Both cases kept from the screen this replaces. The wording is the only thing that changed:
-    /// the old one said "About 4 minutes of space left" in orange and "Storage almost full" in red,
-    /// which are two colours for one meaning — see `MurmurPalette.attention`.
     private var diskWarningLine: String? {
         switch recorder.diskWarning {
         case .none:
             return nil
         case .low(let seconds):
-            return "About \(max(1, seconds / 60)) minutes of space left"
+            return "About \(max(1, seconds / 60)) minutes of space left on this iPhone."
         case .critical(let seconds):
             return seconds < 60
-                ? "Storage is full — stop and free up space"
-                : "Storage almost full — \(seconds / 60) minutes left"
+                ? "Storage is full — stop and free up space."
+                : "Storage almost full — \(seconds / 60) minutes left."
         }
     }
 
-    // MARK: - Paused
+    // MARK: - Marks
 
-    /// Said before it happens, not apologised for afterwards.
+    /// "2 marks" and when it started, then the marks as pastel tags.
     ///
-    /// The one thing a user pausing a lecture needs to know is that the pause does not survive them
-    /// leaving the app — see `AudioRecorderService.observeInterruptions()` for why it must not. A
-    /// pause that silently resumed itself on the lock screen would be indistinguishable from a bug.
-    @ViewBuilder
-    private var pausedNotice: some View {
-        if recorder.isPaused {
-            Text("Paused. Recording restarts by itself if you leave the app or lock the phone — a paused recorder can be shut down by iOS, and that would cost the whole lecture.")
-                .murmurText(.body)
-                .foregroundStyle(theme.palette.inkMuted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, theme.metrics.gutter + 8)
-                .padding(.top, 22)
-        } else if recorder.session?.state == .interrupted {
-            // Kept from the behaviour this screen already had, which never said anything out loud:
-            // an interrupted recording resumes itself, and the user was left watching a stopped
-            // timer with no explanation. Now it says so.
-            Text("Something else is using the microphone. Recording starts again by itself.")
-                .murmurText(.body)
-                .foregroundStyle(theme.palette.inkMuted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, theme.metrics.gutter + 8)
-                .padding(.top, 22)
+    /// Replaces the haptic as the only feedback a tap on Mark used to give: on a phone flat on a
+    /// lecture desk a haptic is not feedback, and a user who cannot see the first mark land taps
+    /// three times.
+    private var marks: some View {
+        let palette = theme.palette
+        let bookmarks = recorder.session?.bookmarks ?? []
+        let shown = MarkListText.visible(bookmarks)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(bookmarks.isEmpty ? "No marks yet" : "\(bookmarks.count) \(bookmarks.count == 1 ? "mark" : "marks")")
+                    .murmurText(.cardTitleGrid)
+                    .foregroundStyle(palette.ink)
+                Spacer(minLength: 8)
+                if let startedAt {
+                    Text("Started " + startedAt.formatted(date: .omitted, time: .shortened))
+                        .murmurText(.timerFooter)
+                        .foregroundStyle(palette.inkFaint)
+                }
+            }
+
+            if shown.isEmpty {
+                Text(MarkListText.empty)
+                    .murmurText(.captionMuted)
+                    .foregroundStyle(palette.inkQuiet)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                FlowLayout(spacing: 8) {
+                    ForEach(shown, id: \.atMs) { mark in
+                        MarkTag(
+                            time: MarkListText.timestamp(atMs: mark.atMs),
+                            word: mark.label.flatMap { $0.isEmpty ? nil : $0 },
+                            tint: folderTint
+                        )
+                    }
+                }
+            }
         }
+        // One element, read as one sentence — see `MarkListText.accessibilityLabel`.
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(MarkListText.accessibilityLabel(bookmarks))
     }
 
     // MARK: - The controls
 
-    /// Mark and Pause either side, Stop large and centred.
+    /// Pause, **Mark**, Stop.
     ///
-    /// **Sized by consequence.** Stop ends a lecture and is the only irreversible thing on the
-    /// screen, so it is the biggest and the only one in the accent; Mark and Pause are both
-    /// recoverable — an unwanted bookmark is ignorable, an unwanted pause is one tap from undone —
-    /// so they are secondary circles. Equal-sized buttons would make Stop as easy to hit by
-    /// accident as the two things that do not matter.
+    /// Mark is the large one because it is the thing pressed most during a lecture and it is
+    /// harmless: an unwanted mark is ignorable. Stop is a 52pt control at the far side, labelled,
+    /// so it is deliberate rather than large.
     private var controls: some View {
-        HStack(alignment: .top, spacing: 0) {
-            SecondaryControl(
-                systemImage: "bookmark.fill",
-                label: "Mark",
-                isDisabled: recorder.session?.state != .recording
-            ) {
-                recorder.addBookmark()
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            }
-            // A bookmark is only meaningful while audio is being captured — see
-            // `RecordingSession.addBookmark`, which refuses one otherwise. Disabled rather than
-            // silently doing nothing.
-            .accessibilityHint("Marks this moment in the recording")
-            .frame(maxWidth: .infinity)
-
-            StopControl(action: onStop)
+        VStack(spacing: 14) {
+            HStack(alignment: .top, spacing: 0) {
+                LabelledControl(
+                    systemImage: recorder.isPaused ? "play.fill" : "pause.fill",
+                    label: recorder.isPaused ? "Resume" : "Pause",
+                    isEnabled: canPause
+                ) {
+                    if recorder.isPaused {
+                        recorder.resumeFromPause()
+                    } else {
+                        recorder.pause()
+                    }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                }
+                .accessibilityHint(recorder.isPaused
+                    ? "Carries on the same recording"
+                    : "Stops capturing without ending the recording. It restarts by itself if you leave the app.")
                 .frame(maxWidth: .infinity)
 
-            SecondaryControl(
-                systemImage: recorder.isPaused ? "play.fill" : "pause.fill",
-                label: recorder.isPaused ? "Resume" : "Pause",
-                isDisabled: !canPause
-            ) {
-                if recorder.isPaused {
-                    recorder.resumeFromPause()
-                } else {
-                    recorder.pause()
+                MarkButton(isEnabled: isLive) {
+                    recorder.addBookmark()
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 }
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                .frame(maxWidth: .infinity)
+
+                LabelledControl(stopSquare: true, label: "Stop", isEnabled: true, action: onStop)
+                    .accessibilityLabel("Stop recording")
+                    .frame(maxWidth: .infinity)
             }
-            .accessibilityHint(recorder.isPaused
-                ? "Carries on the same recording"
-                : "Stops capturing without ending the recording. It restarts by itself if you leave the app.")
-            .frame(maxWidth: .infinity)
+
+            if !typeSize.isAccessibilitySize { footer }
         }
     }
 
+    private var footer: some View {
+        Text(footerLine)
+            .murmurText(.footnote)
+            .foregroundStyle(theme.palette.inkFaint)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     /// Pause is offered while recording, Resume while paused, and neither while the system holds
-    /// the microphone — there is nothing for either to act on during an interruption, and the app
-    /// is already trying to get it back.
+    /// the microphone — there is nothing for either to act on during an interruption.
     private var canPause: Bool {
-        switch recorder.session?.state {
+        switch state {
         case .recording, .paused: return true
         default: return false
         }
     }
 
+    /// Under the controls: where the audio is, and how much room is left for it.
+    private var footerLine: String {
+        if state == .interrupted {
+            return "Everything up to \(Self.clockString(recorder.elapsed)) is saved on this phone. Mark returns when recording does."
+        }
+        let space = recorder.recordableSeconds > 0
+            ? " About \(Self.spaceString(recorder.recordableSeconds)) of space left."
+            : ""
+        return "Saved to this phone as it records." + space
+    }
+
     // MARK: - Wording
 
+    /// "23:14" under an hour, "1:23:14" past it — the board's clock, not a stopwatch's.
     private static func timeString(_ interval: TimeInterval) -> String {
+        clockString(interval)
+    }
+
+    private static func clockString(_ interval: TimeInterval) -> String {
         let total = Int(max(0, interval))
-        return String(format: "%02d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
+            : String(format: "%02d:%02d", minutes, seconds)
     }
 
     /// The same duration, said rather than shown.
@@ -541,210 +427,108 @@ struct RecordingView: View {
         var parts: [String] = []
         if hours > 0 { parts.append("\(hours) hour\(hours == 1 ? "" : "s")") }
         if minutes > 0 { parts.append("\(minutes) minute\(minutes == 1 ? "" : "s")") }
-        // Said even when zero, so a recording that has just started reads as "0 seconds recorded"
-        // rather than as an empty label VoiceOver skips over.
         if seconds > 0 || parts.isEmpty {
             parts.append("\(seconds) second\(seconds == 1 ? "" : "s")")
         }
         return parts.joined(separator: " ") + " recorded"
     }
 
-    /// "about 3 h 20 min", or "about 45 min" when there is less than an hour.
-    ///
-    /// Hedged with "about" on purpose. It is a division of free bytes by a constant bitrate, and
-    /// presenting that as "3 h 22 min" would be a precision the number does not have.
+    /// "3 h 20 min", or "45 min" under an hour. Approximate on purpose: it is free bytes divided
+    /// by a constant bitrate.
     private static func spaceString(_ seconds: Int) -> String {
         let minutes = seconds / 60
-        guard minutes >= 60 else { return "about \(max(1, minutes)) min" }
+        guard minutes >= 60 else { return "\(max(1, minutes)) min" }
         let hours = minutes / 60
         let remainder = minutes % 60
-        return remainder == 0 ? "about \(hours) h" : "about \(hours) h \(remainder) min"
+        return remainder == 0 ? "\(hours) h" : "\(hours) h \(remainder) min"
     }
 }
 
-// MARK: - "RECORDING"
+// MARK: - The controls
 
-/// The pill at the top of the screen that says what is happening.
+/// Pause and Stop: a 52pt control with a word underneath.
 ///
-/// The dot is the app's one use of `palette.recording`, which is the token's whole purpose:
-/// `accent` means "press this" and `recording` means "this is running", and a screen that used the
-/// accent for both would be saying the timer is a button. Measured at 4.21:1 against `ground`,
-/// which clears the 3:1 that a non-text indicator needs; the word beside it is `ink` at 13.21:1,
-/// because 13pt type in `recording` would be under the 4.5:1 it needs.
-private struct RecordingStatePill: View {
+/// Labelled rather than glyph-only: these sit alone on a dark screen, and an unlabelled pause icon
+/// beside an unlabelled square is two guesses while a lecture is running.
+private struct LabelledControl: View {
 
-    let state: RecordingSession.State
-
-    @Environment(\.murmurTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isDim = false
-
-    var body: some View {
-        let palette = theme.palette
-
-        HStack(spacing: 8) {
-            Circle()
-                .fill(state == .recording ? palette.recording : palette.inkMuted)
-                .frame(width: 9, height: 9)
-                // The one looping animation on the screen, and it stops dead under Reduce Motion —
-                // not slowed, stopped. A setting that exists for people who are made ill by
-                // repeating movement is not satisfied by repeating movement at half speed. The dot
-                // is still there, still `recording`-coloured, and the word beside it still says
-                // RECORDING, so nothing is lost but the pulse.
-                //
-                // Gated on the state as well as on the flag. `isDim` stays true once the pulse has
-                // started, so a dot that only consulted the flag would freeze at 35% the moment the
-                // animation was removed on pause — a permanently half-faded dot under the word
-                // PAUSED, which reads as a rendering fault rather than as a state.
-                .opacity(state == .recording && isDim ? 0.35 : 1)
-                .animation(
-                    reduceMotion || state != .recording
-                        ? nil
-                        : .easeInOut(duration: 0.9).repeatForever(autoreverses: true),
-                    value: isDim
-                )
-                .onAppear { if !reduceMotion { isDim = true } }
-
-            Text(label)
-                .murmurText(.caption)
-                .foregroundStyle(palette.ink)
-                .lineLimit(1)
-        }
-        .padding(.vertical, 8)
-        .padding(.horizontal, 14)
-        .background {
-            Capsule().fill(palette.controlWash)
-            Capsule().strokeBorder(palette.hairline, lineWidth: 1)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(label.capitalized)
-    }
-
-    private var label: String {
-        switch state {
-        case .paused: return "PAUSED"
-        case .interrupted: return "WAITING"
-        case .finished: return "STOPPED"
-        // Should never be read: discarding dismisses this screen in the same turn it changes the
-        // state. Spelled out rather than folded into the line below because the compiler will ask
-        // again the next time a state is added, and "RECORDING" over a recording that has just been
-        // deleted is the one wrong answer that cannot be allowed to happen by default.
-        case .discarded: return "DISCARDED"
-        case .idle, .recording: return "RECORDING"
-        }
-    }
-}
-
-// MARK: - The marks
-
-/// The moments the user has marked, in the lower part of the screen.
-///
-/// ### What this replaced, and why the replacement is not a like-for-like
-///
-/// This space held a live transcript preview: a second speech model, resident through the whole
-/// lecture, transcribing the recording as it was made. It was removed because a backgrounded app
-/// holding ~461 MB is the first thing iOS reclaims, and the recording is downstream of that. The
-/// transcript is now made after Stop by two engines rather than one — see `DualEngineTranscriber`
-/// — which is memory spent while the app is foregrounded and the user is watching it work.
-///
-/// So the question was what this third of the screen is *for*, not what could be moved into it.
-/// The answer was already on the screen: the Mark button, which has always produced a bookmark and
-/// a haptic and nothing else. On a phone in a bag or flat on a lecture desk, a haptic is not
-/// feedback — and the consequence is the small, real failure of tapping Mark three times because
-/// there was no way to tell whether the first tap took. Every one of those marks is in the payload
-/// and none of them were visible until the lecture had been transcribed and uploaded.
-///
-/// ### Cost
-///
-/// Four `Text` views that change only when a button is tapped. No timer, no animation, no
-/// `ScrollView` — a scroll view here would be a gesture target across the lower half of a screen
-/// the user is not looking at, competing with nothing they want. That matters because this view is
-/// lit for ninety minutes, which is the constraint every decision on this screen is made against.
-private struct MarksPanel: View {
-
-    let bookmarks: [CaptureBookmark]
-    /// Marks can only be made while actually capturing, so the dot follows the same rule the Mark
-    /// button does — `RecordingSession.addBookmark` refuses one while paused or interrupted, and a
-    /// live-looking indicator over a list nothing can be added to would be a lie.
-    let isRecording: Bool
-    let gutter: CGFloat
+    var systemImage: String?
+    /// Stop draws a 16pt white square rather than a symbol, as on the board.
+    var stopSquare = false
+    let label: String
+    let isEnabled: Bool
+    let action: () -> Void
 
     @Environment(\.murmurTheme) private var theme
 
     var body: some View {
-        content
-            .padding(.horizontal, gutter)
-            .padding(.top, 28)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-
-    private var content: some View {
-        let palette = theme.palette
-        let shown = MarkListText.visible(bookmarks)
-
-        return VStack(alignment: .leading, spacing: 10) {
-            header
-
-            if shown.isEmpty {
-                // **The empty state is why this panel does not collapse to a `Spacer`.** The live
-                // preview did collapse, which was right for a preview — a lecture with no model
-                // laid out exactly like the screen that shipped before it existed. It is wrong
-                // here: an unmarked lecture is the *ordinary* case, not a degraded one, and
-                // collapsing would leave the lower half of the screen blank for most recordings,
-                // which is the conspicuous hole this panel exists to close.
-                Text(MarkListText.empty)
-                    .murmurText(.body)
-                    .foregroundStyle(palette.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                // Oldest first, so array order is visual order and the newest lands at the bottom
-                // without a `reversed()` anywhere.
-                ForEach(shown, id: \.atMs) { mark in
-                    HStack(spacing: 10) {
-                        Image(systemName: "bookmark.fill")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.inkMuted)
-
-                        // `bodyTabular`, not `.body` with `.monospacedDigit()`: that modifier does
-                        // nothing to a custom `UIFont`, so it left this column ragged while
-                        // claiming to align it. The style asks the face itself for tabular
-                        // figures, so the timestamps line up on the colon.
-                        Text(MarkListText.timestamp(atMs: mark.atMs))
-                            .murmurText(.bodyTabular)
-                            .foregroundStyle(palette.ink)
-
-                        if let label = mark.label, !label.isEmpty {
-                            Text(label)
-                                .murmurText(.body)
-                                .foregroundStyle(palette.inkMuted)
-                                .lineLimit(1)
-                        }
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Group {
+                    if stopSquare {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(isEnabled ? theme.palette.ink : theme.palette.inkQuiet)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Image(systemName: systemImage ?? "circle")
                     }
                 }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // One element, read as one sentence — see `MarkListText.accessibilityLabel`.
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(MarkListText.accessibilityLabel(bookmarks))
-    }
+                .pastelControl(isEnabled: isEnabled)
 
-    private var header: some View {
+                Text(label)
+                    .murmurText(.controlLabel)
+                    .foregroundStyle(isEnabled ? theme.palette.ink : theme.palette.inkQuiet)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.top, 18)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressedFill())
+        .disabled(!isEnabled)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Mark: an 88pt white rounded square with an ink bookmark, and the word under it.
+///
+/// While the microphone is not capturing it turns `control` grey with a grey glyph: a mark can only
+/// be made while audio is being captured (`RecordingSession.addBookmark` refuses one otherwise),
+/// and a white button that did nothing would be a lie.
+private struct MarkButton: View {
+
+    let isEnabled: Bool
+    let action: () -> Void
+
+    @Environment(\.murmurTheme) private var theme
+
+    var body: some View {
         let palette = theme.palette
 
-        return HStack(spacing: 8) {
-            Circle()
-                // The same grammar as the status pill at the top: `recording` means "this is
-                // running", `inkMuted` means it is not. Deliberately not `accent` — nothing here
-                // is pressable.
-                .fill(isRecording ? palette.recording : palette.inkMuted)
-                .frame(width: 7, height: 7)
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(isEnabled ? palette.inkOnCard : palette.inkQuiet)
+                    .frame(width: PastelMetrics.markButtonSize, height: PastelMetrics.markButtonSize)
+                    .background(
+                        isEnabled ? palette.accent : palette.control,
+                        in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    )
+                    .shadow(color: isEnabled ? palette.shadow.opacity(0.75) : .clear, radius: 12, x: 0, y: 8)
 
-            Text(MarkListText.heading(count: bookmarks.count))
-                .murmurText(.caption)
-                .foregroundStyle(palette.inkMuted)
-                .lineLimit(1)
+                Text("Mark")
+                    .murmurText(.fabLabel)
+                    .foregroundStyle(isEnabled ? palette.ink : palette.inkQuiet)
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(PressedFill(dims: true))
+        .disabled(!isEnabled)
+        .accessibilityLabel("Mark")
+        .accessibilityHint(isEnabled
+            ? "Marks this moment in the recording"
+            : "Available when recording starts again")
     }
 }
 
@@ -789,8 +573,13 @@ private struct RecordingWaveform: View {
     /// disk warning, the three controls — twenty times a second to redraw one `Canvas`. Read here,
     /// the invalidation stops at this view.
     let recorder: AudioRecorderService
+    /// The bars while capturing: ink on the pastel card.
+    let liveColor: Color
+    /// The bars once the microphone is not capturing: the pastel, on the outlined card.
+    let frozenColor: Color
+    /// The reduced meter's empty track.
+    let restColor: Color
 
-    @Environment(\.murmurTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// When the newest bar landed, so the travel can be placed within the current window.
@@ -815,7 +604,9 @@ private struct RecordingWaveform: View {
         // stays and the travel goes. Note this branch builds no `TimelineView` at all: under Reduce
         // Motion there is no per-frame work on this screen whatsoever.
         if reduceMotion {
-            ReducedLevelMeter(level: trace.newest, isCapturing: isCapturing)
+            ReducedLevelMeter(
+                level: trace.newest, color: isCapturing ? liveColor : frozenColor, track: restColor
+            )
         } else {
             GeometryReader { proxy in
                 // Built here, in `body`, so it is rebuilt when the trace changes and *not* when the
@@ -862,27 +653,12 @@ private struct RecordingWaveform: View {
     }
 
     private func draw(_ comb: Comb, in context: inout GraphicsContext, phase: CGFloat, hot: Bool) {
-        let palette = theme.palette
-        // The whole comb, one path, one fill. `inkMuted` measures 5.77:1 against `ground`, well
-        // clear of the 3:1 a non-text element needs.
+        // The whole comb, one path, one fill. Ink on the pastel card while capturing (≥ 6.98:1 on
+        // every pastel); the pastel itself on the charcoal outline card once frozen (≥ 6.28:1).
+        // No red band: in D the red means only the dot beside "Recording".
         let travel = -phase * comb.slot
         context.translateBy(x: travel, y: 0)
-        context.fill(comb.bars, with: .color(palette.inkMuted))
-
-        guard hot else { return }
-        // The centre third in `recording` (4.21:1 on `ground`), which is the approved design's
-        // live band. Drawn as a clip in *screen* space rather than by colouring a range of bar
-        // indices, and that is not a refactor — it is the fix for a bug the translation would
-        // otherwise have introduced. Coloured by index, the band would travel left with the comb
-        // and snap back one slot on every append: a 5 pt flicker at each edge of the band, twenty
-        // times a second, which is the same stutter in a smaller place.
-        //
-        // A bar straddling an edge is now half-coloured, which is if anything better: it gains its
-        // colour as it enters the live band instead of taking it all at once.
-        context.translateBy(x: -travel, y: 0)
-        context.clip(to: comb.liveBand)
-        context.translateBy(x: travel, y: 0)
-        context.fill(comb.bars, with: .color(palette.recording))
+        context.fill(comb.bars, with: .color(hot ? liveColor : frozenColor))
     }
 }
 
@@ -944,132 +720,21 @@ private struct Comb {
 private struct ReducedLevelMeter: View {
 
     let level: Float
-    let isCapturing: Bool
-
-    @Environment(\.murmurTheme) private var theme
+    let color: Color
+    let track: Color
 
     var body: some View {
-        let palette = theme.palette
-
         GeometryReader { proxy in
             ZStack(alignment: .leading) {
-                Capsule().fill(palette.controlWash)
+                Capsule().fill(track)
                 Capsule()
-                    .fill(isCapturing ? palette.recording : palette.inkMuted)
+                    .fill(color)
                     .frame(width: max(10, proxy.size.width * CGFloat(min(1, max(0, level)))))
             }
         }
         .frame(height: 14)
         .frame(maxHeight: .infinity)
         .accessibilityHidden(true)
-    }
-}
-
-// MARK: - The three controls
-
-/// Mark and Pause: a circle with a glyph, and a word underneath.
-///
-/// Labelled rather than glyph-only, unlike the library's record button. That button sits under the
-/// user's thumb on a screen full of context; these three sit alone on a dark screen with nothing
-/// else to read, and an unlabelled pause icon next to an unlabelled bookmark icon is two guesses at
-/// the moment a lecture is running.
-private struct SecondaryControl: View {
-
-    let systemImage: String
-    let label: String
-    let isDisabled: Bool
-    let action: () -> Void
-
-    @Environment(\.murmurTheme) private var theme
-
-    var body: some View {
-        let palette = theme.palette
-
-        Button(action: action) {
-            VStack(spacing: 9) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 21, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 58, height: 58)
-                    .background {
-                        Circle().fill(palette.controlWash)
-                        Circle().strokeBorder(palette.hairline, lineWidth: 1)
-                    }
-                    .contentShape(Circle())
-
-                Text(label)
-                    .murmurText(.controlLabel)
-                    .foregroundStyle(palette.inkMuted)
-                    .lineLimit(1)
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(isDisabled)
-        .opacity(isDisabled ? 0.4 : 1)
-        .accessibilityLabel(label)
-    }
-}
-
-/// Stop: the one thing on this screen that ends the lecture.
-///
-/// Large, centred, and the only element in `accent` — which is the palette's "press this" colour
-/// and is used exactly once per screen. The glyph is `onAccent` at 4.32:1 on `accent`, comfortably
-/// past the 3:1 a graphical control needs.
-private struct StopControl: View {
-
-    let action: () -> Void
-
-    @Environment(\.murmurTheme) private var theme
-
-    var body: some View {
-        let palette = theme.palette
-
-        Button(action: action) {
-            VStack(spacing: 9) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(palette.onAccent)
-                    .frame(width: 30, height: 30)
-                    .frame(width: 84, height: 84)
-                    .background(Circle().fill(palette.accent))
-                    // The same shadow the record button carries, doing the same job: without it an
-                    // accent circle on a dark ground reads as a flat shape rather than a control
-                    // sitting above the screen.
-                    .shadow(color: palette.shadow, radius: 14, x: 0, y: 10)
-                    .contentShape(Circle())
-
-                Text("Stop")
-                    .murmurText(.controlLabel)
-                    .foregroundStyle(palette.ink)
-            }
-        }
-        .buttonStyle(StopButtonStyle())
-        .accessibilityLabel("Stop recording")
-    }
-}
-
-/// Pressed as a colour rather than as a transparency — the same reason `RecordButtonStyle` exists.
-private struct StopButtonStyle: ButtonStyle {
-
-    @Environment(\.murmurTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .overlay(alignment: .top) {
-                if configuration.isPressed {
-                    Circle()
-                        .fill(theme.palette.accentPressed)
-                        .frame(width: 84, height: 84)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(theme.palette.onAccent)
-                                .frame(width: 30, height: 30)
-                        }
-                        .allowsHitTesting(false)
-                }
-            }
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.95 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -1098,12 +763,8 @@ private struct NamePrompt: View {
             // field appearing where none used to reads as "we are waiting for you", which is the
             // impression the whole design is arranged to avoid.
             HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    // The dot's colour, because it means the same thing it means up in the pill:
-                    // this is running. It used to be `.green`, a colour no theme could reach and
-                    // one the palette does not have.
-                    .foregroundStyle(palette.recording)
+                // The recording dot, because it means what it means in the chip: this is running.
+                RecordingDot()
                 Text("Already recording")
                     .murmurText(.caption)
                     .foregroundStyle(palette.ink)
@@ -1114,28 +775,25 @@ private struct NamePrompt: View {
                 commit(name)
             }
             .frame(height: 24)
-            .padding(12)
-            .background(palette.groundSunken, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(palette.hairline, lineWidth: 1)
-            )
+            .padding(14)
+            .background(palette.control, in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous))
 
             HStack {
                 // "Keep" rather than "Cancel": nothing is cancelled, the suggestion simply
                 // stands. A Cancel here would imply it stops the recording.
                 Button("Keep suggestion", action: dismiss)
-                    .murmurText(.chipInactive)
-                    .foregroundStyle(palette.inkMuted)
+                    .murmurText(.button)
+                    .foregroundStyle(palette.inkSecondary)
+                    .frame(minHeight: 44)
 
                 Spacer(minLength: 12)
 
                 Button("Done") { commit(name) }
-                    .murmurText(.chip)
+                    .murmurText(.button)
                     .foregroundStyle(palette.onAccent)
-                    .padding(.vertical, 9)
                     .padding(.horizontal, 20)
-                    .background(Capsule().fill(palette.accent))
+                    .frame(minHeight: 44)
+                    .background(palette.accent, in: RoundedRectangle(cornerRadius: PastelMetrics.smallButtonRadius, style: .continuous))
                     // A courtesy, not the check. `CapturePlan.named(_:)` refuses a blank name
                     // through `CaptureUpdate.rename(to:)`, which is the same refusal a rename
                     // from the library goes through — and the one that matters, because a
@@ -1147,14 +805,10 @@ private struct NamePrompt: View {
         }
         .padding(16)
         .background(
-            RoundedRectangle(cornerRadius: theme.metrics.sheetRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
                 .fill(palette.groundRaised)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.metrics.sheetRadius, style: .continuous)
-                .strokeBorder(palette.hairline, lineWidth: 1)
-        )
-        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.horizontal, PastelMetrics.screenMargin)
     }
 }
 
