@@ -25,7 +25,9 @@ struct DriveSettingsGroup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            GroupLabel(DriveExportText.groupLabel)
+            // Sentence case, like every D group label ("Privacy", "Recording"). The shared
+            // `DriveExportText.groupLabel` is the Mac's small-caps form.
+            GroupLabel("Google Drive")
 
             content
 

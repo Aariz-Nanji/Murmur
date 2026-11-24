@@ -105,7 +105,7 @@ struct FolderEditSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetGrabHandle()
+            topBar
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -113,13 +113,12 @@ struct FolderEditSheet: View {
                     nameField
                     colourPicker
                     subjectPicker
+                    shapePreview
                     GroupFootnote(isNew ? Self.duplicateNamesNote : Self.editNote)
                 }
                 .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
-
-            saveBar
         }
         .murmurSheet(detents: [.large])
         .onAppear { if isNew { isNaming = true } }
@@ -127,23 +126,68 @@ struct FolderEditSheet: View {
 
     // MARK: - Pieces
 
+    /// Cancel and Save at the top (board F2), where the keyboard cannot cover them.
+    private var topBar: some View {
+        HStack {
+            Button {
+                dismiss()
+            } label: {
+                Text("Cancel")
+                    .murmurText(.button)
+                    .foregroundStyle(theme.palette.ink)
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: PastelMetrics.controlSize)
+                    .background(
+                        theme.palette.control,
+                        in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressedFill())
+
+            Spacer(minLength: 8)
+
+            Button(action: save) {
+                Text("Save")
+                    .murmurText(.button)
+                    // Disabled is a `control` button with a `tertiary` label: readable, plainly
+                    // not ready.
+                    .foregroundStyle(canSave ? theme.palette.onAccent : theme.palette.inkMuted)
+                    .padding(.horizontal, 22)
+                    .frame(minHeight: PastelMetrics.controlSize)
+                    .background(
+                        canSave ? theme.palette.accent : theme.palette.control,
+                        in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressedFill(dims: canSave))
+            .disabled(!canSave)
+            .accessibilityLabel(isNew ? "Save new folder" : "Save folder")
+        }
+        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.top, 16)
+        .padding(.bottom, 4)
+    }
+
     private var heading: some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(isNew ? "New folder" : "Edit folder")
-                .murmurText(.sheetTitle)
+                .murmurText(.onboardingTitle)
                 .foregroundStyle(theme.palette.ink)
                 .accessibilityAddTraits(.isHeader)
 
-            // Says what this folder holds, so a rename cannot be about one folder while the user
-            // reads another's count — the same reason the move sheet names the recording.
+            // Says what this folder holds, so an edit cannot be about one folder while the user
+            // reads another's count.
             if let folder {
                 Text(Self.countText(folder.captureCount))
                     .murmurText(.captionMuted)
-                    .foregroundStyle(theme.palette.inkMuted)
+                    .foregroundStyle(theme.palette.inkFaint)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.horizontal, theme.metrics.gutter + 4)
+        .padding(.top, 10)
     }
 
     private var nameField: some View {
@@ -154,38 +198,35 @@ struct FolderEditSheet: View {
                 .focused($isNaming)
                 .murmurText(.row)
                 .foregroundStyle(theme.palette.ink)
-                // The caret and the selection highlight, which are drawn by UIKit and are the one
-                // pair of colours a `foregroundStyle` does not reach.
+                // The caret and the selection highlight, drawn by UIKit.
                 .tint(theme.palette.accent)
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
                 .submitLabel(.done)
                 .onSubmit { if canSave { save() } }
-                .padding(.vertical, 15)
-                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+                .padding(.horizontal, 18)
                 .background {
-                    RoundedRectangle(cornerRadius: theme.metrics.rowRadius, style: .continuous)
-                        .fill(theme.palette.controlWash)
-                    RoundedRectangle(cornerRadius: theme.metrics.rowRadius, style: .continuous)
-                        .strokeBorder(theme.palette.hairline, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                        .fill(theme.palette.control)
+                    // White 2pt while typing, as on the board; nothing otherwise.
+                    if isNaming {
+                        RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                            .strokeBorder(theme.palette.ink, lineWidth: 2)
+                    }
                 }
                 .padding(.horizontal, theme.metrics.gutter)
+                .accessibilityLabel("Folder name")
         }
     }
 
-    /// The placeholder, themed. SwiftUI draws a bare `TextField("New folder", …)` title in a fixed
-    /// system grey; a `Text` prompt takes the style it is given.
+    /// The placeholder, in `tertiary` — readable on `control` (5.46:1).
     private var namePrompt: Text {
         Text("Folder name")
             .foregroundColor(theme.palette.inkMuted)
     }
 
-    /// Six colours above a rule, and "Automatic" below it.
-    ///
-    /// The rule is the point rather than the spacing: everything above it answers "which colour?",
-    /// and the row below answers "don't pick one", which is a different kind of answer. Laid out
-    /// the way `MoveToFolderSheet` separates "Remove from folder" from the folders, for the same
-    /// reason.
+    /// Six colours, then "Automatic". Lilac is not offered: it means No folder.
     private var colourPicker: some View {
         VStack(alignment: .leading, spacing: 14) {
             GroupLabel("Colour")
@@ -195,39 +236,97 @@ struct FolderEditSheet: View {
                     swatchButton(tint)
                 }
             }
-            .padding(.horizontal, theme.metrics.gutter)
-
-            Rectangle()
-                .fill(theme.palette.hairline)
-                .frame(height: 1)
-                .padding(.horizontal, theme.metrics.gutter)
-                .padding(.vertical, 2)
+            .padding(.horizontal, theme.metrics.gutter - 4)
 
             automaticRow
         }
     }
 
-    /// Below the colour, because it changes what the notes *say* rather than how the folder looks,
-    /// and that is the heavier of the two decisions.
+    /// Subject chips: None and the six subjects. Below the colour, because it changes what the
+    /// notes *say* rather than how the folder looks.
     private var subjectPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
             GroupLabel("Subject")
 
-            Picker("Subject", selection: $subject) {
-                // First, and a real choice rather than an empty state: this is how a subject
-                // picked by mistake gets undone.
-                Text("No subject").tag(FolderSubject?.none)
+            FlowLayout(spacing: 8) {
+                subjectChip(nil)
                 ForEach(FolderSubject.allCases, id: \.self) { subject in
-                    Text(subject.displayName).tag(FolderSubject?.some(subject))
+                    subjectChip(subject)
                 }
             }
-            .pickerStyle(.menu)
-            .tint(theme.palette.accent)
             .padding(.horizontal, theme.metrics.gutter)
+        }
+    }
 
-            // Said because the effect is invisible until the next lecture, and without it the
-            // picker looks like it does nothing.
-            GroupFootnote("Notes written from now on for lectures in this folder use this subject. Notes already written don't change.")
+    private func subjectChip(_ value: FolderSubject?) -> some View {
+        let isSelected = subject == value
+        return Button {
+            subject = value
+        } label: {
+            Text(value?.displayName ?? "None")
+                .murmurText(isSelected ? .segmentSelected : .segment)
+                .foregroundStyle(isSelected ? theme.palette.onAccent : theme.palette.ink)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(
+                    isSelected ? theme.palette.accent : theme.palette.control,
+                    in: RoundedRectangle(cornerRadius: PastelMetrics.filterChipRadius, style: .continuous)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressedFill(dims: isSelected))
+        .accessibilityLabel(value.map { "Subject, \($0.displayName)" } ?? "No subject")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /// A card in the chosen colour naming the sections this subject produces (board F2), from
+    /// `LectureNoteShape`, which mirrors the server's `noteSchemaFor`.
+    private var shapePreview: some View {
+        let tint = previewTint
+        let palette = theme.palette
+        let onPastel = tint != nil
+        let ink = onPastel ? palette.inkOnCard : palette.ink
+        let quiet = tint.map { palette.mutedInk(on: $0) } ?? palette.inkMuted
+        let headings = { (keys: [String]) in
+            keys.map(SectionCatalogue.heading(for:)).joined(separator: " · ")
+        }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(subject.map { "Every lecture here gets \($0.displayName.lowercased()) notes" } ?? "Every lecture here gets general notes")
+                .murmurText(.micro)
+                .foregroundStyle(quiet)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(headings(LectureNoteShape.spineKeys))
+                .murmurText(.row)
+                .foregroundStyle(ink)
+            Text(headings(LectureNoteShape.subjectKeys(for: subject)))
+                .murmurText(.noteRecordTitle)
+                .foregroundStyle(ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(SectionCatalogue.heading(for: LectureNoteShape.setWorkKey))
+                .murmurText(.row)
+                .foregroundStyle(ink)
+            Text("Each section is filled only from what was said. An empty one is left out.")
+                .murmurText(.footnote)
+                .foregroundStyle(quiet)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            tint.map { palette.fill(for: $0) } ?? palette.groundRaised,
+            in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        )
+        .padding(.horizontal, theme.metrics.gutter)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The colour the preview card wears: the one picked, or what automatic gives an existing
+    /// folder. A new folder on automatic has no colour yet, so its card is drawn on `raised`.
+    private var previewTint: FolderTint? {
+        switch choice {
+        case .tint(let tint): return tint
+        case .automatic: return automaticPreview
         }
     }
 
@@ -237,10 +336,8 @@ struct FolderEditSheet: View {
         return Button {
             choice = .tint(tint)
         } label: {
-            TintSwatch(tint: tint, isSelected: isSelected)
-                // The swatch is 38pt and a 38pt target is under the 44pt minimum, so the frame is
-                // the tap area and `contentShape` is what makes its empty part count.
-                .frame(maxWidth: .infinity, minHeight: 46)
+            TintSwatch(tint: tint, isSelected: isSelected, size: 46)
+                .frame(maxWidth: .infinity, minHeight: 56)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -255,17 +352,16 @@ struct FolderEditSheet: View {
             choice = .automatic
         } label: {
             HStack(spacing: 14) {
-                // The row carries the selection; a ring on the swatch too would say it twice.
-                AutomaticSwatch(preview: automaticPreview, isSelected: false)
-                    .frame(width: theme.metrics.swatch)
+                AutomaticSwatch(preview: automaticPreview, isSelected: false, size: 28)
+                    .frame(width: 28)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Automatic")
                         .murmurText(isSelected ? .rowSelected : .row)
                         .foregroundStyle(theme.palette.ink)
                     Text(automaticNote)
-                        .murmurText(.microMuted)
-                        .foregroundStyle(theme.palette.inkMuted)
+                        .murmurText(.footnote)
+                        .foregroundStyle(theme.palette.inkQuiet)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -274,25 +370,23 @@ struct FolderEditSheet: View {
                 if isSelected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(theme.palette.accent)
+                        .foregroundStyle(theme.palette.ink)
                         .frame(width: 22)
                 }
             }
             .padding(.vertical, 12)
-            .padding(.horizontal, 14)
-            .frame(maxWidth: .infinity)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: theme.metrics.rowRadius, style: .continuous)
-                        .fill(theme.palette.controlWash)
-                }
-            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(
+                theme.palette.groundRaised,
+                in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, theme.metrics.gutter - 14)
+        .padding(.horizontal, theme.metrics.gutter)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Automatic")
+        .accessibilityLabel("Automatic colour")
         .accessibilityValue(automaticNote)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
@@ -305,45 +399,7 @@ struct FolderEditSheet: View {
     private var automaticNote: String {
         isNew
             ? "Murmur picks a colour once the folder exists."
-            : "Murmur picks the colour. It never changes on its own."
-    }
-
-    /// Save and Cancel, on a bar that does not scroll away.
-    ///
-    /// Pinned rather than at the foot of the scroll because the keyboard is up for most of this
-    /// sheet's life, and a Save button under a keyboard is a button that is not there.
-    private var saveBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                dismiss()
-            } label: {
-                Text("Cancel")
-                    .murmurText(.chip)
-                    .foregroundStyle(theme.palette.inkMuted)
-                    .padding(.vertical, 17)
-                    .padding(.horizontal, 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            WideAccentButton(
-                title: isNew ? "Create folder" : "Save",
-                systemImage: isNew ? "folder.badge.plus" : "checkmark",
-                isDisabled: !canSave,
-                action: save
-            )
-        }
-        .padding(.horizontal, theme.metrics.gutter)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(alignment: .top) {
-            // A hairline rather than a fade: the bar is over a scroll that may have nothing left
-            // in it, and a 132pt fade over a short sheet is most of the sheet.
-            Rectangle()
-                .fill(theme.palette.hairline)
-                .frame(height: 1)
-                .frame(maxHeight: .infinity, alignment: .top)
-        }
+            : "Murmur picks the colour. It doesn't change by itself."
     }
 
     // MARK: - Saving

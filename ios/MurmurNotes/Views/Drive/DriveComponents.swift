@@ -107,16 +107,8 @@ struct DriveStateChip: View {
     @Environment(\.murmurTheme) private var theme
 
     var body: some View {
-        Text(text)
-            .murmurText(.micro)
-            .foregroundStyle(theme.palette.ink)
-            .lineLimit(1)
-            .padding(.vertical, 5)
-            .padding(.horizontal, 10)
-            .background {
-                Capsule().fill(theme.palette.groundSunken)
-                Capsule().strokeBorder(theme.palette.hairline, lineWidth: 1)
-            }
+        // The D dark chip (`DarkChip`): #1C1C1C, radius 8, white 13pt semibold.
+        DarkChip(text: text)
     }
 }
 
@@ -144,13 +136,14 @@ struct WideQuietButton: View {
             .foregroundStyle(theme.palette.ink)
             .frame(maxWidth: .infinity, minHeight: 44)
             .padding(.vertical, 12)
-            .background {
-                Capsule().fill(theme.palette.controlWash)
-                Capsule().strokeBorder(theme.palette.hairline, lineWidth: 1)
-            }
-            .contentShape(Capsule())
+            // The D secondary button: `control`, radius 14, white label.
+            .background(
+                theme.palette.control,
+                in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+            )
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressedFill())
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.5 : 1)
     }
