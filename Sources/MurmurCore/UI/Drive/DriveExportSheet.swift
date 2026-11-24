@@ -41,11 +41,22 @@ struct DriveExportSheet: View {
     let onStarted: () -> Void
     let onCancel: () -> Void
 
-    @State private var mode: ExportRequest.BulkMode = .mirror
+    @State private var mode: ExportRequest.BulkMode
     /// Nil means the default folder.
     @State private var destination: DriveFolderRef?
     @State private var unmapped: ExportRequest.Unmapped = .default
     @State private var includeTranscript = false
+
+    init(
+        model: DriveSettingsModel, lectureCount: Int?, mode: ExportRequest.BulkMode = .mirror,
+        onStarted: @escaping () -> Void, onCancel: @escaping () -> Void
+    ) {
+        self.model = model
+        self.lectureCount = lectureCount
+        self._mode = State(initialValue: mode)
+        self.onStarted = onStarted
+        self.onCancel = onCancel
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -76,7 +87,7 @@ struct DriveExportSheet: View {
             }
             .padding(16)
         }
-        .frame(width: 520, height: mode == .map ? 600 : 420)
+        .frame(width: 520, height: mode == .map ? 620 : 320)
     }
 
     private var destinationName: String {

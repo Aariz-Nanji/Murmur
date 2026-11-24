@@ -117,16 +117,20 @@ struct ExportProgressSheet: View {
         }
     }
 
+    /// A short list as it is; a long one scrolls, so the buttons below stay on screen.
+    @ViewBuilder
     private func itemRows(_ items: [ExportItemSummary]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(items) { item in
-                    ExportItemRow(item: item)
-                }
+        let rows = VStack(alignment: .leading, spacing: 10) {
+            ForEach(items) { item in
+                ExportItemRow(item: item)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 180)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        if items.count <= 4 {
+            rows
+        } else {
+            ScrollView { rows }.frame(height: 180)
+        }
     }
 }
 
