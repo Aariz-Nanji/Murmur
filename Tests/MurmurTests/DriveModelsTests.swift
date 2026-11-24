@@ -289,3 +289,55 @@ final class DriveModelsTests: XCTestCase {
         XCTAssertEqual(counts.processed, 37)
     }
 }
+
+/// The request bodies: a Swift mirror of what `POST /api/exports` and the picker start accept.
+final class ExportRequestTests: XCTestCase {
+
+    private func json(_ value: some Encodable) throws -> [String: Any] {
+        let data = try JSONEncoder().encode(value)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testBulkMirrorBody() throws {
+        let body = try json(ExportRequest.bulk(mode: .mirror, destination: "ref-1", timeZone: "Europe/London"))
+        XCTAssertEqual(body["kind"] as? String, "bulk")
+        XCTAssertEqual(body["mode"] as? String, "mirror")
+        XCTAssertEqual(body["destination"] as? String, "ref-1")
+        XCTAssertEqual(body["includeTranscript"] as? Bool, false)
+        XCTAssertEqual(body["timeZone"] as? String, "Europe/London")
+        // `unmapped` means nothing in mirror mode, so it is not sent.
+        XCTAssertNil(body["unmapped"])
+        XCTAssertNil(body["captureId"])
+    }
+
+    func testBulkMapBodyCarriesUnmappedAndOmitsAnAbsentDestination() throws {
+        let body = try json(ExportRequest.bulk(mode: .map, unmapped: .skip, includeTranscript: true, timeZone: "UTC"))
+        XCTAssertEqual(body["mode"] as? String, "map")
+        XCTAssertEqual(body["unmapped"] as? String, "skip")
+        XCTAssertEqual(body["includeTranscript"] as? Bool, true)
+        // Absent, not null: the server reads absent as "the default folder".
+        XCTAssertFalse(body.keys.contains("destination"))
+    }
+
+    func testSingleBody() throws {
+        let body = try json(ExportRequest.single(captureId: "cap-1", destination: "ref-rev", timeZone: "Asia/Tokyo"))
+        XCTAssertEqual(body["kind"] as? String, "single")
+        XCTAssertEqual(body["captureId"] as? String, "cap-1")
+        XCTAssertEqual(body["destination"] as? String, "ref-rev")
+        XCTAssertNil(body["mode"])
+        XCTAssertNil(body["unmapped"])
+    }
+
+    func testTimeZoneDefaultsToTheDevicesAndTranscriptsDefaultOff() {
+        let request = ExportRequest.single(captureId: "cap-1")
+        XCTAssertEqual(request.timeZone, TimeZone.current.identifier)
+        XCTAssertFalse(request.includeTranscript)
+        XCTAssertFalse(ExportRequest.bulk(mode: .mirror).includeTranscript)
+    }
+
+    func testPickTargets() throws {
+        XCTAssertEqual(try json(PickTarget.defaultFolder) as NSDictionary, ["kind": "default"])
+        XCTAssertEqual(try json(PickTarget.mapping(folderId: "f-1")) as NSDictionary, ["kind": "mapping", "folderId": "f-1"])
+        XCTAssertEqual(try json(PickTarget.destination) as NSDictionary, ["kind": "destination"])
+    }
+}
