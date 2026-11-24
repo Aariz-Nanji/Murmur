@@ -23,6 +23,16 @@ enum GalleryPage: String, CaseIterable, Identifiable {
     case moveSheet
     case folderEdit
     case enrolment
+    case detailNotes
+    case detailTranscript
+    case detailMarks
+    case detailProcessing
+    case detailFailed
+    case settings
+    case settingsLockScreen
+    case settingsMarks
+    case settingsPrivacy
+    case folders
 
     var id: String { rawValue }
 
@@ -40,6 +50,16 @@ enum GalleryPage: String, CaseIterable, Identifiable {
         case .moveSheet: return "Move to folder"
         case .folderEdit: return "New folder"
         case .enrolment: return "Connect this iPhone"
+        case .detailNotes: return "Lecture · notes"
+        case .detailTranscript: return "Lecture · transcript, new version coming"
+        case .detailMarks: return "Lecture · marks"
+        case .detailProcessing: return "Lecture · writing notes"
+        case .detailFailed: return "Lecture · notes did not generate, offline"
+        case .settings: return "Settings"
+        case .settingsLockScreen: return "Settings · Lock Screen & widgets"
+        case .settingsMarks: return "Settings · Marks"
+        case .settingsPrivacy: return "Settings · Your recordings"
+        case .folders: return "Settings · Folders"
         }
     }
 
@@ -109,7 +129,129 @@ private struct GalleryPageView: View {
             FolderEditSheet(folder: nil, onCommit: { _ in })
         case .enrolment:
             EnrolmentView(onEnrolled: {}, showsGalleryShortcut: false)
+        case .detailNotes: Samples.detail(.notes)
+        case .detailTranscript: Samples.detail(.transcript)
+        case .detailMarks: Samples.detail(.marks)
+        case .detailProcessing: Samples.detail(.processing)
+        case .detailFailed: Samples.detail(.failed)
+        case .settings: NavigationStack { SettingsView(folders: Samples.folders) }
+        case .settingsLockScreen: NavigationStack { SettingsView(folders: Samples.folders, initialPage: .lockScreen) }
+        case .settingsMarks: NavigationStack { SettingsView(folders: Samples.folders, initialPage: .marks) }
+        case .settingsPrivacy: NavigationStack { SettingsView(folders: Samples.folders, initialPage: .privacy) }
+        case .folders:
+            NavigationStack { FoldersView(folders: Samples.subjectFolders, presentation: .pushed, settle: { _ in }) }
         }
+    }
+}
+
+// MARK: - Sample lectures for the note screen
+
+@MainActor
+private enum DetailSample {
+    case notes, transcript, marks, processing, failed
+}
+
+@MainActor
+private extension Samples {
+
+    static var subjectFolders: [Folder] {
+        let subjects: [FolderSubject?] = [.maths, .science, .history, .economics, nil]
+        return zip(folders, subjects).map { folder, subject in
+            Folder(id: folder.id, name: folder.name, tint: folder.tint, subject: subject,
+                   captureCount: folder.captureCount, createdAt: now, updatedAt: now)
+        }
+    }
+
+    static func detail(_ sample: DetailSample) -> some View {
+        let (json, summary, section, offline): (String, CaptureSummary, CaptureDetailView.Section, Bool)
+        switch sample {
+        case .notes, .transcript, .marks:
+            json = eigenJSON(status: sample == .transcript ? "generating" : "ready")
+            summary = captures[1]
+            section = sample == .notes ? .notes : sample == .transcript ? .transcript : .marks
+            offline = false
+        case .processing:
+            json = thermoJSON
+            summary = captures[0]
+            section = .notes
+            offline = false
+        case .failed:
+            json = externalitiesJSON
+            summary = captures[3]
+            section = .notes
+            offline = true
+        }
+        // The real decoder, so the samples are the wire shape the server sends.
+        let detail = try! CapturePayload.decoder.decode(CaptureDetail.self, from: Data(json.utf8))
+        let drive = sample == .notes
+            ? [CaptureExportLocation(
+                folder: nil, driveFolderId: "d1",
+                docUrl: URL(string: "https://docs.google.com/document/d/sample")!, exportedAt: now)]
+            : []
+        return NavigationStack {
+            CaptureDetailView(
+                summary: summary,
+                preview: DetailPreview(
+                    detail: detail, folders: subjectFolders, driveLocations: drive,
+                    isOffline: offline, section: section
+                )
+            )
+        }
+    }
+
+    static var iso: String { now.formatted(.iso8601) }
+
+    static let segmentsJSON = """
+    [
+      {"text": "Right, last time we left the second law as a statement about heat.", "startMs": 0, "endMs": 9000},
+      {"text": "If you only learn one method from today, learn the characteristic polynomial.", "startMs": 723000, "endMs": 740000},
+      {"text": "So the characteristic polynomial here is lambda squared minus four lambda plus three.", "startMs": 1618000, "endMs": 1650000},
+      {"text": "This exact question, a two by two with a repeated root, has been on the paper three years running. Write that down.", "startMs": 1661000, "endMs": 1690000},
+      {"text": "Right. If lambda is one, then A minus I is the matrix of all ones, and its null space…", "startMs": 1700000, "endMs": 1730000}
+    ]
+    """
+
+    static func eigenJSON(status: String) -> String {
+        """
+        {"id": "c2", "type": "lecture", "title": "Eigenvalues and eigenvectors",
+         "startedAt": "\(iso)", "durationSeconds": 2880, "status": "\(status)", "hasNotes": true,
+         "noteFailure": null, "folderId": "f_linalg",
+         "transcript": {"fullText": "…", "engine": "parakeet", "segments": \(segmentsJSON)},
+         "bookmarks": [{"atMs": 723000, "label": "exam"}, {"atMs": 1661000, "label": null}],
+         "notes": [{"id": "n1", "model": "claude-sonnet", "generatedAt": "\(iso)", "sections": {
+            "summary": "An eigenvector of A is a non-zero vector that A only stretches; its eigenvalue λ is the stretch factor. You find the eigenvalues as the roots of det(A − λI) = 0.",
+            "outline": [{"heading": "The characteristic equation", "points": ["Set up det(A − λI) = 0", "Solve the polynomial"], "startMs": 1618000}],
+            "actionItems": [{"text": "Problem sheet 6, questions 1–4", "owner": null, "dueDate": null}],
+            "results": [
+              {"name": "Characteristic equation", "statement": "λ is an eigenvalue of A exactly when det(A − λI) = 0.", "conditions": "A must be square."},
+              {"name": "Trace and determinant", "statement": "The eigenvalues add up to tr(A) and multiply to det(A).", "conditions": ""}
+            ],
+            "workedExamples": [{"problem": "Find the eigenvalues of A = [2 1; 1 2].", "steps": "det(A − λI) = (2 − λ)² − 1 = λ² − 4λ + 3", "answer": "λ = 1 and λ = 3"}],
+            "watchOut": ["An eigenvector is never the zero vector."],
+            "examQuestions": [{"question": "Show that a 2×2 matrix with trace 4 and determinant 4 has a repeated eigenvalue.", "answer": "λ² − 4λ + 4 = (λ − 2)², so λ = 2 twice."}]
+         }}]}
+        """
+    }
+
+    static var thermoJSON: String {
+        """
+        {"id": "c1", "type": "lecture", "title": "Thermodynamics 4 — Entropy",
+         "startedAt": "\(iso)", "durationSeconds": 3120, "status": "generating", "hasNotes": false,
+         "noteFailure": null, "folderId": "f_thermo",
+         "transcript": {"fullText": "…", "engine": "parakeet", "segments": \(segmentsJSON)},
+         "bookmarks": [], "notes": []}
+        """
+    }
+
+    static var externalitiesJSON: String {
+        """
+        {"id": "c4", "type": "lecture", "title": "Externalities and market failure",
+         "startedAt": "\(iso)", "durationSeconds": 3000, "status": "transcript_only", "hasNotes": false,
+         "noteFailure": "The server tried three times and did not get notes back. Your transcript is complete.",
+         "folderId": "f_micro",
+         "transcript": {"fullText": "…", "engine": "parakeet", "segments": \(segmentsJSON)},
+         "bookmarks": [], "notes": []}
+        """
     }
 }
 
