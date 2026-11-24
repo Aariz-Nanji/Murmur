@@ -28,6 +28,11 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Murmur records lectures and meetings so it can transcribe them on this iPhone. Audio stays on the device.</string>
+	<!-- The recording Live Activity (Lock Screen and Dynamic Island), drawn by MurmurWidgets. iOS 18's
+	     AudioRecordingIntent, which lets the Action Button start a recording on a locked phone,
+	     requires one. -->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<key>UIAppFonts</key>
 	<array>
 		<string>Figtree-Black.ttf</string>

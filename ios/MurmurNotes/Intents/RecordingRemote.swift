@@ -1,0 +1,290 @@
+import AVFoundation
+import AppIntents
+import Foundation
+import MurmurKit
+import UIKit
+
+/// The single recording controller that the Action Button, Shortcuts, Siri and the Control Center
+/// control all talk to — and that owns **the app's one `AudioRecorderService`**.
+///
+/// `LibraryView` used to create the recorder as its own `@State`. It now takes this one
+/// (`@State private var recorder = RecordingRemote.shared.recorder`), so there is exactly one
+/// recorder in the process whichever way a recording was started.
+///
+/// ## Two ways a command is carried out
+///
+/// **Routed to the library (the normal case).** When `LibraryView` is alive it registers its own
+/// `startRecording()` / `finishRecording()` through a `Link`. A command then runs *exactly* the
+/// code the Record and Stop buttons run — same `CapturePlan`, same folder, same name prompt, same
+/// `CaptureCoordinator.finish` — synchronously, inside the intent. Nothing about saving or
+/// transcribing is reimplemented here.
+///
+/// **Headless.** On iOS 18 an Action Button press on a locked phone can launch the app in the
+/// background, and a background launch does not necessarily create a SwiftUI scene — so there may
+/// be no `LibraryView` to route to. Then this starts the shared recorder itself with the plan the
+/// library would have made for "record now" (suggested title, no folder change), and stops it into
+/// the same `CaptureCoordinator.finish`. When the library does appear it adopts the plan, so a
+/// headless start followed by a Stop tapped in the app is still one recording with one name.
+@MainActor
+final class RecordingRemote: RecordingControlling {
+
+    static let shared = RecordingRemote()
+
+    /// The app's only recorder.
+    let recorder = AudioRecorderService()
+
+    private let liveActivity = RecordingLiveActivity()
+    private lazy var runner = RecordingCommandRunner(controller: self)
+
+    /// What the library registered, held weakly through `Link` so a library that has gone (sign
+    /// out) stops being routed to without needing an `onDisappear` — which a full-screen cover
+    /// would fire while the recording screen is up.
+    private weak var link: Link?
+
+    /// The plan for a recording this class started headless, keyed by the session it belongs to.
+    private var headlessPlan: (clientId: UUID, plan: CapturePlan)?
+
+    /// Wall-clock time of the last successful start, for the toggle grace window.
+    private var lastStart: Date?
+
+    private init() {}
+
+    // MARK: - Commands
+
+    /// Run a command and return what to tell the person. Throws only for a start that failed.
+    ///
+    /// `continueInForeground` is the intent's own `requestToContinueInForeground`, passed in
+    /// because only an intent can call it. Used on iOS 17, where the microphone cannot be opened
+    /// from the background: the app is brought to the front first (unlocking if needed), then the
+    /// recording starts there.
+    func run(
+        _ command: RecordingCommand,
+        continueInForeground: @escaping @MainActor () async throws -> Void
+    ) async throws -> IntentDialog {
+        liveActivity.follow(recorder)
+        pendingForegroundHop = continueInForeground
+        defer { pendingForegroundHop = nil }
+
+        switch try await runner.run(command) {
+        case .start:
+            return "Recording."
+        case .stop:
+            return "Stopped. Murmur is saving and transcribing it."
+        case .alreadyStarting:
+            return "Murmur is already starting a recording."
+        case .alreadyRecording:
+            return "Murmur is already recording."
+        case .nothingToStop:
+            return "Murmur isn't recording."
+        }
+    }
+
+    private var pendingForegroundHop: (@MainActor () async throws -> Void)?
+
+    // MARK: - RecordingControlling
+
+    var activity: RecorderActivity {
+        let live: RecorderActivity
+        switch recorder.session?.state {
+        case .recording: live = .recording
+        case .paused: live = .paused
+        case .interrupted: live = .interrupted
+        default: live = .idle
+        }
+        return RecordingToggle.activity(
+            live: live, secondsSinceStart: lastStart.map { Date().timeIntervalSince($0) }
+        )
+    }
+
+    func beginRecording() async throws {
+        guard DeviceEnrolment.isEnrolled else { throw RemoteError.notSetUp }
+
+        switch AVAudioApplication.shared.recordPermission {
+        case .denied:
+            throw RemoteError.microphoneDenied
+        case .undetermined where UIApplication.shared.applicationState != .active:
+            // The permission prompt can only be shown over the app. Opening the app for it is
+            // what the iOS 17 path does anyway; on 18+ this is a first-run-only case.
+            if #available(iOS 18.0, *) { throw RemoteError.microphoneNotAskedYet }
+        default:
+            break
+        }
+
+        if #unavailable(iOS 18.0), UIApplication.shared.applicationState != .active {
+            // iOS 17: no `AudioRecordingIntent`, so bring the app forward before touching the
+            // microphone. This suspends until the app is in front (after Face ID if locked).
+            try await pendingForegroundHop?()
+            // A cold launch: the scene is connecting now and the library registers in its first
+            // `.task`. Give it a moment, so the start is routed to the library and the recording
+            // screen opens, rather than starting headless behind the library.
+            await waitForLibrary()
+        }
+
+        if let link {
+            switch link.start() {
+            case .started: break
+            case .busyTranscribing: throw RemoteError.busyTranscribing
+            case .failed: throw RemoteError.couldNotStart(nil)
+            }
+        } else {
+            try startHeadless()
+        }
+
+        lastStart = Date()
+        liveActivity.sync()
+        Self.feedback(.success)
+    }
+
+    func endRecording() {
+        if let link {
+            link.stop()
+            headlessPlan = nil
+        } else {
+            finishHeadless()
+        }
+        lastStart = nil
+        liveActivity.sync()
+        Self.feedback(.success)
+    }
+
+    // MARK: - Headless
+
+    private func startHeadless() throws {
+        let plan = CapturePlan(
+            title: CaptureNaming.suggestedTitle(folderName: nil, at: Date()),
+            filing: .unchanged
+        )
+        do {
+            try recorder.start(type: .lecture)
+        } catch {
+            throw RemoteError.couldNotStart(error.localizedDescription)
+        }
+        if let clientId = recorder.session?.clientId {
+            headlessPlan = (clientId, plan)
+        }
+    }
+
+    /// The same steps as `LibraryView.finishRecording`, in the same order: stop first (which is
+    /// what finalises the session's duration), then hand file, session and plan to
+    /// `CaptureCoordinator.finish`, whose first act is the durable queue write.
+    private func finishHeadless() {
+        let url = recorder.stop()
+        guard let url, let session = recorder.session else { return }
+
+        // A recording the library started and then lost (its scene was torn down mid-lecture)
+        // has no plan here; it gets the name the library would have suggested at its start, so
+        // the audio is saved and named rather than left as an orphan.
+        let plan = headlessPlan.flatMap { $0.clientId == session.clientId ? $0.plan : nil }
+            ?? CapturePlan(
+                title: CaptureNaming.suggestedTitle(folderName: nil, at: session.startedAt),
+                filing: .unchanged
+            )
+        headlessPlan = nil
+
+        // Transcription takes minutes and the app is probably in the background with the
+        // microphone just released. Ask for the extra time iOS gives; if it runs out, the queue
+        // entry is already written and "Finish transcribing" picks the rest up.
+        let extraTime = BackgroundTime(named: "Murmur.finishRecording")
+        Task {
+            try? await CaptureCoordinator.shared.finish(
+                recording: url, session: session, plan: plan
+            ) { _ in }
+            extraTime.end()
+        }
+    }
+
+    private func waitForLibrary() async {
+        for _ in 0..<30 where link == nil {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    // MARK: - Library registration
+
+    /// How `LibraryView` hands its own start and stop to the remote. The view holds this as
+    /// `@State`; when the view's state goes, so does the link, and commands fall back to headless.
+    @MainActor
+    final class Link {
+        enum StartResult { case started, busyTranscribing, failed }
+
+        fileprivate var start: () -> StartResult = { .failed }
+        fileprivate var stop: () -> Void = {}
+
+        /// Register the library's handlers. `adopt` receives the plan of a recording that was
+        /// started headless before the library existed, so the library's Stop saves it under the
+        /// name it was given.
+        func attach(
+            start: @escaping () -> StartResult,
+            stop: @escaping () -> Void,
+            adopt: (CapturePlan) -> Void
+        ) {
+            self.start = start
+            self.stop = stop
+            RecordingRemote.shared.link = self
+            RecordingRemote.shared.liveActivity.follow(RecordingRemote.shared.recorder)
+            if let pending = RecordingRemote.shared.adoptablePlan() { adopt(pending) }
+        }
+    }
+
+    private func adoptablePlan() -> CapturePlan? {
+        guard let headlessPlan, recorder.session?.clientId == headlessPlan.clientId,
+              recorder.isCapturing else { return nil }
+        // Kept as well as handed over: if the library goes away again mid-lecture, a headless
+        // stop still knows the name.
+        return headlessPlan.plan
+    }
+
+    // MARK: -
+
+    /// `beginBackgroundTask`, ended exactly once whether the work finishes or iOS calls time.
+    @MainActor
+    private final class BackgroundTime {
+        private var id = UIBackgroundTaskIdentifier.invalid
+
+        init(named name: String) {
+            id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+                MainActor.assumeIsolated { self?.end() }
+            }
+        }
+
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
+    }
+
+    private static func feedback(_ type: UINotificationFeedbackGenerator.FeedbackType) {
+        // Only heard with the app in front; in the background the Action Button's own press haptic
+        // and the Live Activity appearing or going are the feedback.
+        guard UIApplication.shared.applicationState == .active else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(type)
+    }
+
+    enum RemoteError: LocalizedError, CustomLocalizedStringResourceConvertible {
+        case notSetUp
+        case microphoneDenied
+        case microphoneNotAskedYet
+        case busyTranscribing
+        case couldNotStart(String?)
+
+        var localizedStringResource: LocalizedStringResource {
+            switch self {
+            case .notSetUp:
+                return "Open Murmur and finish setting up first."
+            case .microphoneDenied:
+                return "Murmur can't record without the microphone. You can turn it on in Settings."
+            case .microphoneNotAskedYet:
+                return "Open Murmur once and allow the microphone, then try again."
+            case .busyTranscribing:
+                return "Murmur is still transcribing your last recording. Try again in a moment."
+            case .couldNotStart(let detail?):
+                return "Murmur couldn't start recording: \(detail)"
+            case .couldNotStart(nil):
+                return "Murmur couldn't start recording. Open Murmur to see why."
+            }
+        }
+
+        var errorDescription: String? { String(localized: localizedStringResource) }
+    }
+}

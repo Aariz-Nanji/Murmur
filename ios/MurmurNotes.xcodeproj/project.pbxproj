@@ -40,7 +40,45 @@
 		A10FF601 /* SubjectSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10FF600 /* SubjectSectionView.swift */; };
 		A1001035 /* FolderEditSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001034 /* FolderEditSheet.swift */; };
 		A1001061 /* SpeechEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001060 /* SpeechEngine.swift */; };
+		AB000101 /* RecordingToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000001 /* RecordingToggle.swift */; };
+		AB000102 /* RecordingRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000002 /* RecordingRemote.swift */; };
+		AB000103 /* RecordingIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000003 /* RecordingIntents.swift */; };
+		AB000104 /* ToggleRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000004 /* ToggleRecordingIntent.swift */; };
+		AB000105 /* RecordingActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000005 /* RecordingActivityAttributes.swift */; };
+		AB000106 /* RecordingLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000006 /* RecordingLiveActivity.swift */; };
+		AB000110 /* MurmurWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000010 /* MurmurWidgetsBundle.swift */; };
+		AB000111 /* RecordingControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000011 /* RecordingControl.swift */; };
+		AB000112 /* RecordingLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000012 /* RecordingLiveActivityWidget.swift */; };
+		AB000113 /* ToggleRecordingIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000004 /* ToggleRecordingIntent.swift */; };
+		AB000114 /* RecordingActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000005 /* RecordingActivityAttributes.swift */; };
+		AB000115 /* MurmurWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AB000014 /* MurmurWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AB000120 /* RecordingToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000001 /* RecordingToggle.swift */; };
+		AB000121 /* RecordingToggleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000020 /* RecordingToggleTests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		AB000306 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AB000300;
+			remoteInfo = MurmurWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AB000304 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AB000115 /* MurmurWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
@@ -77,6 +115,19 @@
 		A10FF600 /* SubjectSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubjectSectionView.swift; sourceTree = "<group>"; };
 		A1001034 /* FolderEditSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderEditSheet.swift; sourceTree = "<group>"; };
 		A1001060 /* SpeechEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechEngine.swift; sourceTree = "<group>"; };
+		AB000001 /* RecordingToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingToggle.swift; sourceTree = "<group>"; };
+		AB000002 /* RecordingRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingRemote.swift; sourceTree = "<group>"; };
+		AB000003 /* RecordingIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingIntents.swift; sourceTree = "<group>"; };
+		AB000004 /* ToggleRecordingIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToggleRecordingIntent.swift; sourceTree = "<group>"; };
+		AB000005 /* RecordingActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingActivityAttributes.swift; sourceTree = "<group>"; };
+		AB000006 /* RecordingLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingLiveActivity.swift; sourceTree = "<group>"; };
+		AB000010 /* MurmurWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurWidgetsBundle.swift; sourceTree = "<group>"; };
+		AB000011 /* RecordingControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingControl.swift; sourceTree = "<group>"; };
+		AB000012 /* RecordingLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingLiveActivityWidget.swift; sourceTree = "<group>"; };
+		AB000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AB000014 /* MurmurWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MurmurWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AB000020 /* RecordingToggleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingToggleTests.swift; sourceTree = "<group>"; };
+		AB000021 /* MurmurNotesTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MurmurNotesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -88,6 +139,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AB000302 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB000402 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -95,6 +160,8 @@
 			isa = PBXGroup;
 			children = (
 				A1000031 /* MurmurNotes */,
+				AB000201 /* MurmurWidgets */,
+				AB000202 /* MurmurNotesTests */,
 				A1000032 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -107,6 +174,7 @@
 				A1000900 /* Assets.xcassets */,
 				A1001019 /* Design */,
 				A1000033 /* Recording */,
+				AB000200 /* Intents */,
 				A100101A /* Resources */,
 				A1000200 /* Shortcuts */,
 				A1000034 /* Sync */,
@@ -119,6 +187,8 @@
 			isa = PBXGroup;
 			children = (
 				A1000010 /* MurmurNotes.app */,
+				AB000014 /* MurmurWidgets.appex */,
+				AB000021 /* MurmurNotesTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -203,6 +273,38 @@
 			path = Fonts;
 			sourceTree = "<group>";
 		};
+		AB000200 /* Intents */ = {
+			isa = PBXGroup;
+			children = (
+				AB000001 /* RecordingToggle.swift */,
+				AB000002 /* RecordingRemote.swift */,
+				AB000003 /* RecordingIntents.swift */,
+				AB000004 /* ToggleRecordingIntent.swift */,
+				AB000005 /* RecordingActivityAttributes.swift */,
+				AB000006 /* RecordingLiveActivity.swift */,
+			);
+			path = Intents;
+			sourceTree = "<group>";
+		};
+		AB000201 /* MurmurWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				AB000010 /* MurmurWidgetsBundle.swift */,
+				AB000011 /* RecordingControl.swift */,
+				AB000012 /* RecordingLiveActivityWidget.swift */,
+				AB000013 /* Info.plist */,
+			);
+			path = MurmurWidgets;
+			sourceTree = "<group>";
+		};
+		AB000202 /* MurmurNotesTests */ = {
+			isa = PBXGroup;
+			children = (
+				AB000020 /* RecordingToggleTests.swift */,
+			);
+			path = MurmurNotesTests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -213,10 +315,12 @@
 				A1000041 /* Sources */,
 				A1000020 /* Frameworks */,
 				A1000042 /* Resources */,
+				AB000304 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				AB000305 /* PBXTargetDependency */,
 			);
 			name = MurmurNotes;
 			packageProductDependencies = (
@@ -225,6 +329,40 @@
 			productName = MurmurNotes;
 			productReference = A1000010 /* MurmurNotes.app */;
 			productType = "com.apple.product-type.application";
+		};
+		AB000300 /* MurmurWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AB000310 /* Build configuration list for PBXNativeTarget "MurmurWidgets" */;
+			buildPhases = (
+				AB000301 /* Sources */,
+				AB000302 /* Frameworks */,
+				AB000303 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MurmurWidgets;
+			productName = MurmurWidgets;
+			productReference = AB000014 /* MurmurWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		AB000400 /* MurmurNotesTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AB000410 /* Build configuration list for PBXNativeTarget "MurmurNotesTests" */;
+			buildPhases = (
+				AB000401 /* Sources */,
+				AB000402 /* Frameworks */,
+				AB000403 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MurmurNotesTests;
+			productName = MurmurNotesTests;
+			productReference = AB000021 /* MurmurNotesTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
 
@@ -238,6 +376,12 @@
 				TargetAttributes = {
 					A1000040 = {
 						CreatedOnToolsVersion = 26.0;
+					};
+					AB000300 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					AB000400 = {
+						CreatedOnToolsVersion = 27.2;
 					};
 				};
 			};
@@ -258,6 +402,8 @@
 			projectRoot = "";
 			targets = (
 				A1000040 /* MurmurNotes */,
+				AB000300 /* MurmurWidgets */,
+				AB000400 /* MurmurNotesTests */,
 			);
 		};
 /* End PBXProject section */
@@ -275,6 +421,20 @@
 				A1001012 /* Inter-SemiBold.ttf in Resources */,
 				A1001014 /* OFL-Figtree.txt in Resources */,
 				A1001016 /* OFL-Inter.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB000303 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB000403 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -309,10 +469,45 @@
 				A10FF601 /* SubjectSectionView.swift in Sources */,
 				A1001035 /* FolderEditSheet.swift in Sources */,
 				A1000202 /* QuickActions.swift in Sources */,
+				AB000101 /* RecordingToggle.swift in Sources */,
+				AB000102 /* RecordingRemote.swift in Sources */,
+				AB000103 /* RecordingIntents.swift in Sources */,
+				AB000104 /* ToggleRecordingIntent.swift in Sources */,
+				AB000105 /* RecordingActivityAttributes.swift in Sources */,
+				AB000106 /* RecordingLiveActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB000301 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AB000110 /* MurmurWidgetsBundle.swift in Sources */,
+				AB000111 /* RecordingControl.swift in Sources */,
+				AB000112 /* RecordingLiveActivityWidget.swift in Sources */,
+				AB000113 /* ToggleRecordingIntent.swift in Sources */,
+				AB000114 /* RecordingActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AB000401 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AB000120 /* RecordingToggle.swift in Sources */,
+				AB000121 /* RecordingToggleTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AB000305 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AB000300 /* MurmurWidgets */;
+			targetProxy = AB000306 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A1000052 /* Debug */ = {
@@ -409,6 +604,84 @@
 			};
 			name = Release;
 		};
+		AB000311 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MurmurWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aariznanji.murmurnotes.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MURMUR_WIDGET_EXTENSION";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		AB000312 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 2;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = MurmurWidgets/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aariznanji.murmurnotes.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) MURMUR_WIDGET_EXTENSION";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		AB000411 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aariznanji.murmurnotes.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		AB000412 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8G3H3PA9XJ;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.aariznanji.murmurnotes.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -426,6 +699,24 @@
 			buildConfigurations = (
 				A1000061 /* Debug */,
 				A1000062 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AB000310 /* Build configuration list for PBXNativeTarget "MurmurWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AB000311 /* Debug */,
+				AB000312 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AB000410 /* Build configuration list for PBXNativeTarget "MurmurNotesTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AB000411 /* Debug */,
+				AB000412 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
