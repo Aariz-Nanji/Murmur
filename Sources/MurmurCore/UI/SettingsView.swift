@@ -2,7 +2,8 @@ import AppKit
 import MurmurKit
 import SwiftUI
 
-/// The Settings window (FR-7). Four tabs, everything persisted through `Settings`.
+/// The Settings window (FR-7). Everything persisted through `Settings`, except the Drive tab, whose
+/// state is the server's and lives in `DriveSettingsModel`.
 struct SettingsView: View {
     @Bindable var state: AppState
 
@@ -16,6 +17,8 @@ struct SettingsView: View {
                 .tabItem { Label("Model", systemImage: "brain") }
             AccountSettingsTab(state: state)
                 .tabItem { Label("Account", systemImage: "person.crop.circle") }
+            DriveSettingsTab(model: .shared)
+                .tabItem { Label(DriveExportText.settingsTab, systemImage: "externaldrive") }
             AdvancedSettingsTab(state: state)
                 .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
         }
