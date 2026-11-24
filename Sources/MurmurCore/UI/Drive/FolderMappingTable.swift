@@ -16,7 +16,7 @@ struct FolderMappingTable: View {
 
     var body: some View {
         if model.murmurFolders.isEmpty {
-            Text(MacDriveText.noFolders)
+            Text(DriveExportText.noMurmurFolders)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
@@ -95,7 +95,7 @@ struct FolderPairingMenu: View {
                 Task { await model.pickMapping(folderId: folder.id) }
             }
             if !model.driveFolders.isEmpty {
-                Section(MacDriveText.knownFolders) {
+                Section(DriveExportText.knownFoldersHeading) {
                     ForEach(model.driveFolders) { drive in
                         Button { Task { await model.setMapping(folderId: folder.id, to: drive) } } label: {
                             Text(verbatim: drive.name)
@@ -148,7 +148,7 @@ struct FolderPairingSheet: View {
             }
             HStack {
                 Spacer()
-                Button(MacDriveText.close, action: onClose)
+                Button(DriveExportText.close, action: onClose)
                     .keyboardShortcut(.cancelAction)
             }
         }
@@ -176,7 +176,7 @@ struct DriveNotReadyNotice: View {
         case .notConfigured: return DriveExportText.message(for: .notConfigured)
         case .needsReconnect: return DriveExportText.message(for: .needsReconnect)
         case .failed(let message): return message
-        case .unknown, .loading: return MacDriveText.loading
+        case .unknown, .loading: return DriveExportText.checkingDriveVisible
         case .notConnected: return DriveExportText.message(for: .notConnected)
         case .connected: return DriveExportText.message(for: .noDefaultFolder)
         }

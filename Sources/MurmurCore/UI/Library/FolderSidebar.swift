@@ -145,7 +145,7 @@ struct FolderSidebar: View {
     private func folderMenu(_ row: SidebarRow) -> some View {
         if case .folder(let id) = row.selection {
             Button(DriveExportText.driveFolderMenuItem) { onDriveFolder(id) }
-            Button(MacDriveText.exportFolderMenuItem) { onExportFolder(id) }
+            Button(DriveExportText.exportFolderMenuItem) { onExportFolder(id) }
         }
     }
 

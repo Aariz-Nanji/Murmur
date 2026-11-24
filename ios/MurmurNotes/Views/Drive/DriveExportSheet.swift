@@ -125,7 +125,7 @@ struct DriveExportSheet: View {
                 DriveErrorNote(text: error)
             }
 
-            GroupFootnote(DriveCopy.bulkUpdatesInPlace)
+            GroupFootnote(DriveExportText.bulkUpdatesInPlace)
             GroupFootnote(DriveExportText.progressFootnote)
         }
     }
@@ -134,7 +134,7 @@ struct DriveExportSheet: View {
 
     @ViewBuilder
     private var mapList: some View {
-        let into = destinationFolder?.name ?? DriveCopy.myDrive
+        let into = destinationFolder?.name ?? DriveExportText.myDrive
 
         VStack(alignment: .leading, spacing: 10) {
             if !library.folders.isEmpty {
@@ -154,11 +154,11 @@ struct DriveExportSheet: View {
                 }
             }
 
-            GroupLabel(DriveCopy.unpairedHeading.uppercased())
+            GroupLabel(DriveExportText.unpairedFoldersHeading.uppercased())
             GroupSurface {
                 unmappedChoice(.default, title: DriveExportText.putInChoice(defaultFolderName: into))
                 DriveRowDivider()
-                unmappedChoice(.create, title: DriveCopy.createForEach)
+                unmappedChoice(.create, title: DriveExportText.createFolderForEach)
                 DriveRowDivider()
                 unmappedChoice(.skip, title: DriveExportText.dontExportChoice)
             }
@@ -255,7 +255,7 @@ struct DriveConnectionGate<Content: View>: View {
                 ProgressView()
                     .tint(theme.palette.inkMuted)
                     .frame(maxWidth: .infinity, minHeight: 44)
-                    .accessibilityLabel(DriveCopy.checking)
+                    .accessibilityLabel(DriveExportText.checkingDrive)
             case .notConfigured:
                 DriveNotConfiguredNote()
             case .unreachable(let sentence):
@@ -305,7 +305,7 @@ struct DriveConnectionGate<Content: View>: View {
                 }
             }
         }
-        .accessibilityHint(DriveCopy.opensGoogleHint)
+        .accessibilityHint(DriveExportText.opensGoogleHint)
         .padding(.horizontal, theme.metrics.gutter)
     }
 }
@@ -339,7 +339,7 @@ struct DriveDestinationSheet: View {
                     }
                 }
             }
-            .accessibilityHint(DriveCopy.opensPickerHint)
+            .accessibilityHint(DriveExportText.opensPickerHint)
             .padding(.horizontal, theme.metrics.gutter)
 
             if let error {
@@ -348,7 +348,7 @@ struct DriveDestinationSheet: View {
 
             if !center.knownFolders.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    GroupLabel(DriveCopy.knownFoldersHeading.uppercased())
+                    GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
                     GroupSurface {
                         ForEach(Array(center.knownFolders.enumerated()), id: \.element.id) { index, folder in
                             if index > 0 { DriveRowDivider() }

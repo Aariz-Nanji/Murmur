@@ -78,7 +78,7 @@ struct DriveExportSheet: View {
 
             HStack {
                 Spacer()
-                Button(MacDriveText.cancel, action: onCancel)
+                Button(DriveExportText.cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 Button(primaryTitle) { start() }
                     .keyboardShortcut(.defaultAction)
@@ -101,7 +101,7 @@ struct DriveExportSheet: View {
     @ViewBuilder
     private var options: some View {
         Section {
-            Picker(MacDriveText.modeLabel, selection: $mode) {
+            Picker(DriveExportText.modeLabel, selection: $mode) {
                 Text(verbatim: DriveExportText.modeMirror).tag(ExportRequest.BulkMode.mirror)
                 Text(verbatim: DriveExportText.modeMap).tag(ExportRequest.BulkMode.map)
             }
@@ -118,10 +118,10 @@ struct DriveExportSheet: View {
                 )
                 Text(verbatim: DriveExportText.unfiledLine(defaultFolderName: destinationName))
                     .foregroundStyle(.secondary)
-                Picker(MacDriveText.unpairedFoldersLabel, selection: $unmapped) {
+                Picker(DriveExportText.unpairedFoldersHeading, selection: $unmapped) {
                     Text(verbatim: DriveExportText.putInChoice(defaultFolderName: destinationName))
                         .tag(ExportRequest.Unmapped.default)
-                    Text(MacDriveText.createForEachChoice).tag(ExportRequest.Unmapped.create)
+                    Text(DriveExportText.createFolderForEach).tag(ExportRequest.Unmapped.create)
                     Text(verbatim: DriveExportText.dontExportChoice).tag(ExportRequest.Unmapped.skip)
                 }
             }
@@ -129,7 +129,7 @@ struct DriveExportSheet: View {
 
         Section {
             Toggle(DriveExportText.includeTranscripts, isOn: $includeTranscript)
-            Text(MacDriveText.reExportNote)
+            Text(DriveExportText.reExportReplacesEdits)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -171,7 +171,7 @@ struct DestinationRow: View {
                     }
                 }
                 if !model.driveFolders.isEmpty {
-                    Section(MacDriveText.knownFolders) {
+                    Section(DriveExportText.knownFoldersHeading) {
                         ForEach(model.driveFolders) { folder in
                             Button { destination = folder } label: { Text(verbatim: folder.name) }
                         }
@@ -218,7 +218,7 @@ struct FolderExportSheet: View {
                         model.defaultDestination(forFolderId: folder.id)?.name ?? ""
                     ))
                     Toggle(DriveExportText.includeTranscripts, isOn: $includeTranscript)
-                    Text(MacDriveText.reExportNote)
+                    Text(DriveExportText.reExportReplacesEdits)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -232,7 +232,7 @@ struct FolderExportSheet: View {
                 }
                 HStack {
                     Spacer()
-                    Button(MacDriveText.cancel, action: onClose)
+                    Button(DriveExportText.cancel, action: onClose)
                         .keyboardShortcut(.cancelAction)
                     Button(DriveExportText.exportButton(count: folder.captureCount)) {
                         Task {
