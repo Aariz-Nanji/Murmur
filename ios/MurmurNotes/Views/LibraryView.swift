@@ -104,7 +104,7 @@ struct LibraryView: View {
         // **The one place the app's look is chosen.** A second theme ships by handing a different
         // `MurmurPalette` to this line; no view below it is edited, because no view below it names
         // a colour. See `MurmurTheme`.
-        .environment(\.murmurTheme, .warmDark)
+        .environment(\.murmurTheme, .pastelCards)
         .fullScreenCover(isPresented: $isRecording) {
             RecordingView(
                 recorder: recorder,

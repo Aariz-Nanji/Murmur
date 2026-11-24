@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DD000002 /* PastelTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD000001 /* PastelTokens.swift */; };
 		DD000014 /* OFL-GoogleSansFlex.txt in Resources */ = {isa = PBXBuildFile; fileRef = DD000013 /* OFL-GoogleSansFlex.txt */; };
 		DD000012 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf in Resources */ = {isa = PBXBuildFile; fileRef = DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */; };
 		A1000002 /* MurmurNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* MurmurNotesApp.swift */; };
@@ -45,6 +46,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		DD000001 /* PastelTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PastelTokens.swift; sourceTree = "<group>"; };
 		DD000013 /* OFL-GoogleSansFlex.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-GoogleSansFlex.txt"; sourceTree = "<group>"; };
 		DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf"; sourceTree = "<group>"; };
 		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
@@ -175,6 +177,7 @@
 		A1001019 /* Design */ = {
 			isa = PBXGroup;
 			children = (
+				DD000001 /* PastelTokens.swift */,
 				A1001001 /* MurmurPalette.swift */,
 				A1001003 /* MurmurTheme.swift */,
 				A1001005 /* MurmurTypography.swift */,
@@ -293,6 +296,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD000002 /* PastelTokens.swift in Sources */,
 				A1000002 /* MurmurNotesApp.swift in Sources */,
 				A1000008 /* AudioRecorderService.swift in Sources */,
 				A1001061 /* SpeechEngine.swift in Sources */,
