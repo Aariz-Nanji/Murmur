@@ -304,18 +304,19 @@ struct WideAccentButton: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            .foregroundStyle(theme.palette.onAccent)
+            // Disabled is a `control` button with a `tertiary` label (5.46:1) rather than a faded
+            // white one: still readable, plainly not the thing to press yet.
+            .foregroundStyle(isDisabled ? theme.palette.inkMuted : theme.palette.onAccent)
             .frame(maxWidth: .infinity)
             .frame(minHeight: PastelMetrics.primaryButtonHeight)
             .background(
                 RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
-                    .fill(theme.palette.accent)
+                    .fill(isDisabled ? theme.palette.control : theme.palette.accent)
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressedFill(dims: true))
+        .buttonStyle(PressedFill(dims: !isDisabled))
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.45 : 1)
     }
 }
 

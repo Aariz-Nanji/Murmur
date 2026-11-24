@@ -235,6 +235,12 @@ extension MurmurTextStyle {
         metrics: .subheadline, maxSize: 30
     )
 
+    /// A mark's time on its tag. 15 / 18 medium, tabular.
+    static let markTag = MurmurTextStyle(
+        face: .medium, size: 15, lineHeight: 18, tracking: 0,
+        metrics: .subheadline, monospacedDigits: true, maxSize: 28
+    )
+
     /// A footnote under a group or a screen. 13 / 18, footnote.
     static let footnote = MurmurTextStyle(
         face: .regular, size: 13, lineHeight: 18, tracking: 0,

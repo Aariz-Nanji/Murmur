@@ -7,6 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DD00000A /* DesignGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD000009 /* DesignGallery.swift */; };
+		DD00000C /* NetworkStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD00000B /* NetworkStatus.swift */; };
+		DD00000E /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD00000D /* SearchView.swift */; };
+		DD000008 /* MasonryLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD000007 /* MasonryLayout.swift */; };
+		DD000006 /* PastelCardState.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD000005 /* PastelCardState.swift */; };
+		DD000004 /* PastelComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD000003 /* PastelComponents.swift */; };
 		DD000002 /* PastelTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD000001 /* PastelTokens.swift */; };
 		DD000014 /* OFL-GoogleSansFlex.txt in Resources */ = {isa = PBXBuildFile; fileRef = DD000013 /* OFL-GoogleSansFlex.txt */; };
 		DD000012 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf in Resources */ = {isa = PBXBuildFile; fileRef = DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */; };
@@ -46,6 +52,12 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		DD000009 /* DesignGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignGallery.swift; sourceTree = "<group>"; };
+		DD00000B /* NetworkStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkStatus.swift; sourceTree = "<group>"; };
+		DD00000D /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
+		DD000007 /* MasonryLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MasonryLayout.swift; sourceTree = "<group>"; };
+		DD000005 /* PastelCardState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PastelCardState.swift; sourceTree = "<group>"; };
+		DD000003 /* PastelComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PastelComponents.swift; sourceTree = "<group>"; };
 		DD000001 /* PastelTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PastelTokens.swift; sourceTree = "<group>"; };
 		DD000013 /* OFL-GoogleSansFlex.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-GoogleSansFlex.txt"; sourceTree = "<group>"; };
 		DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf"; sourceTree = "<group>"; };
@@ -141,6 +153,7 @@
 		A1000034 /* Sync */ = {
 			isa = PBXGroup;
 			children = (
+				DD00000B /* NetworkStatus.swift */,
 				A1000011 /* KeychainStore.swift */,
 				A1000013 /* DeviceEnrolment.swift */,
 				A1000015 /* CaptureCoordinator.swift */,
@@ -152,6 +165,7 @@
 		A1000100 /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				DD00000D /* SearchView.swift */,
 				A1000101 /* LibraryView.swift */,
 				A1000103 /* RecordingView.swift */,
 				A1000105 /* CaptureDetailView.swift */,
@@ -177,6 +191,10 @@
 		A1001019 /* Design */ = {
 			isa = PBXGroup;
 			children = (
+				DD000009 /* DesignGallery.swift */,
+				DD000007 /* MasonryLayout.swift */,
+				DD000005 /* PastelCardState.swift */,
+				DD000003 /* PastelComponents.swift */,
 				DD000001 /* PastelTokens.swift */,
 				A1001001 /* MurmurPalette.swift */,
 				A1001003 /* MurmurTheme.swift */,
@@ -296,6 +314,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD00000A /* DesignGallery.swift in Sources */,
+				DD00000C /* NetworkStatus.swift in Sources */,
+				DD00000E /* SearchView.swift in Sources */,
+				DD000008 /* MasonryLayout.swift in Sources */,
+				DD000006 /* PastelCardState.swift in Sources */,
+				DD000004 /* PastelComponents.swift in Sources */,
 				DD000002 /* PastelTokens.swift in Sources */,
 				A1000002 /* MurmurNotesApp.swift in Sources */,
 				A1000008 /* AudioRecorderService.swift in Sources */,

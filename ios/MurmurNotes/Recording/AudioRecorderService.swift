@@ -123,6 +123,37 @@ public final class AudioRecorderService {
         guardian = DiskSpaceGuard(directory: Self.recordingsDirectory)
     }
 
+    #if DEBUG
+    /// A recorder showing a recording that is not happening, for the debug component gallery and
+    /// the design screenshots. Opens no audio session and no file; nothing it holds can be stopped
+    /// into the outbox, because `stop()` finds no `AVAudioRecorder` to stop.
+    static func preview(
+        elapsed: TimeInterval, marksAt: [TimeInterval], state: RecordingSession.State = .recording
+    ) -> AudioRecorderService {
+        let service = AudioRecorderService()
+        let start = Date().addingTimeInterval(-elapsed)
+        var session = RecordingSession(type: .lecture, startedAt: start)
+        session.start(at: 0)
+        for mark in marksAt { session.addBookmark(at: mark) }
+        switch state {
+        case .paused: session.pause(at: elapsed)
+        case .interrupted: session.interrupt(at: elapsed)
+        default: break
+        }
+        service.session = session
+        service.elapsed = elapsed
+        service.recordableSeconds = 3 * 3600 + 20 * 60
+        var trace = WaveformTrace()
+        for index in 0..<trace.barCount {
+            // A speaking voice: uneven, never silent, the odd loud syllable.
+            let wobble = sin(Double(index) * 1.7) * 0.18 + sin(Double(index) * 0.53) * 0.22
+            trace.append(Float(min(0.95, max(0.12, 0.5 + wobble))))
+        }
+        service.waveform = trace
+        return service
+    }
+    #endif
+
     public static var recordingsDirectory: URL {
         let base = URL.documentsDirectory.appendingPathComponent("Recordings", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)

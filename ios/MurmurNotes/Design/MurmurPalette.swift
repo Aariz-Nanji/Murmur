@@ -161,7 +161,7 @@ extension MurmurPalette {
         paper: PastelNeutral.white.color,
         paperRaised: PastelText.body.color,
         inkDark: PastelText.onCard.color,
-        // On white: 5.74:1. Grey, not a warm brown, so it reads as the same system.
+        // On white: 6.48:1. Grey, not a warm brown, so it reads as the same system.
         inkDarkMuted: Color(.sRGB, red: 0x5E / 255, green: 0x5E / 255, blue: 0x5E / 255, opacity: 1),
         hairlineLight: PastelText.secondary.color,
 
