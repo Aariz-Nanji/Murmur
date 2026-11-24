@@ -1,136 +1,124 @@
 import SwiftUI
 import UIKit
 
-/// The two typefaces the app draws in, and what happens when they are not there.
+/// The one typeface the app draws in, and what happens when it is not there.
 ///
-/// Figtree for display, Inter for everything else — both SIL OFL, both bundled as static
-/// instances under `Resources/Fonts` with their licences beside them. Static instances rather than
-/// the variable fonts: `UIFont(name:size:)` selects a face by PostScript name, and a variable
-/// font's named instances are not reachable that way without going through `CTFontDescriptor` and
-/// a variation-axis dictionary. Five files is the cheaper correctness.
+/// **Google Sans Flex** (D · Pastel Cards), shipped as the single variable file
+/// `Resources/Fonts/GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf` with its licence,
+/// `OFL-GoogleSansFlex.txt`, beside it in the bundle. SIL Open Font License 1.1 with no Reserved Font
+/// Name: bundling it in the app is allowed provided the licence travels with it and the font is
+/// not sold on its own. "Google Sans" and "Google Sans Flex" are Google trademarks and may only
+/// name the font (credits, licence files), never anything of Murmur's.
 ///
-/// The PostScript names below are the ones the shipped files actually declare, read out of the
-/// files with CoreText rather than guessed from the filenames — the two differ often enough
-/// (`Inter-Regular` vs `Inter_18pt-Regular`, and Figtree's 800 is `ExtraBold`, not `Extrabold`)
-/// that guessing is how a font silently fails to load.
-enum MurmurFontFace: String {
+/// Weight comes from the file's named instances (`GoogleSansFlex-Regular`, `-Medium`, `-SemiBold`,
+/// `-Bold` — read out of the file with CoreText, not guessed), and the `wght` axis is set
+/// explicitly as well, so a system that resolves the name to the default instance still draws the
+/// asked-for weight. Optical size is left to Core Text, which picks the display cut for large
+/// titles by itself.
+///
+/// Hierarchy comes from size and the 400 / 700 contrast, never from a second family
+/// (DESIGN.md › Typography). The four faces below are the whole ramp.
+enum MurmurFontFace: CaseIterable {
 
-    // MARK: - Figtree — display only
+    case regular
+    case medium
+    case semibold
+    case bold
 
-    /// The screen title, and nothing else. 900.
-    case displayBlack = "Figtree-Black"
-    /// Card titles. 800.
-    case displayExtraBold = "Figtree-ExtraBold"
+    /// The family the file declares. Used for the audit and for the fallback check.
+    static let familyName = "Google Sans Flex"
 
-    // MARK: - Inter — body and UI
-
-    case textRegular = "Inter-Regular"
-    case textMedium = "Inter-Medium"
-    case textSemiBold = "Inter-SemiBold"
-
-    /// What to draw in when the bundled file is missing.
-    ///
-    /// Never expected to fire — the files are in `UIAppFonts` and `MurmurFonts.audit()` says so at
-    /// launch in debug — but a `!` here would mean a missing resource crashed the app on the
-    /// library screen rather than rendering it in San Francisco. The weights are matched so the
-    /// fallback is a different typeface at the same visual weight, not a different hierarchy.
-    private var systemFallback: Font.Weight {
+    var postScriptName: String {
         switch self {
-        case .displayBlack: return .black
-        case .displayExtraBold: return .heavy
-        case .textRegular: return .regular
-        case .textMedium: return .medium
-        case .textSemiBold: return .semibold
+        case .regular: return "GoogleSansFlex-Regular"
+        case .medium: return "GoogleSansFlex-Medium"
+        case .semibold: return "GoogleSansFlex-SemiBold"
+        case .bold: return "GoogleSansFlex-Bold"
         }
     }
+
+    /// The `wght` axis value — design-tokens.json writes weights as 400 / 500 / 600 / 700.
+    var axisWeight: CGFloat {
+        switch self {
+        case .regular: return 400
+        case .medium: return 500
+        case .semibold: return 600
+        case .bold: return 700
+        }
+    }
+
+    /// The system face at the same weight, which is what the design specifies as the fallback.
+    ///
+    /// Never expected to fire — the file is in `UIAppFonts` and `MurmurFonts.audit()` says so at
+    /// launch in debug — but a missing resource must render the library in SF Pro rather than
+    /// crash it, and at the same visual weight so the hierarchy survives.
+    private var systemWeight: UIFont.Weight {
+        switch self {
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        }
+    }
+
+    /// 'wght' as the four-character code Core Text keys variation axes by.
+    private static let weightAxis = NSNumber(value: 0x7767_6874)
 
     /// The face at a literal point size, with no Dynamic Type scaling applied.
     ///
     /// Scaling is the caller's job — see `MurmurTextStyle`, which does it against the environment's
-    /// `dynamicTypeSize` rather than against the process trait collection, because inside a
-    /// SwiftUI body those two are not reliably the same thing.
+    /// `dynamicTypeSize` rather than against the process trait collection.
     ///
-    /// `monospacedDigits` asks the font for tabular figures, and it is not a nicety. Measured on
-    /// the shipped files with CoreText, Figtree-Black's digits at 76pt advance between 32.68 and
-    /// 49.78 points — a "1" is two thirds the width of a "0" — so a timer set in the default
-    /// figures reflows every time a digit changes and the whole string shifts sideways once a
-    /// second. With `kMonospacedNumbersSelector` every digit advances 48.64. Inter behaves the same
-    /// way (31.54–49.88 becoming a uniform 49.24), which is why this is on the face rather than on
-    /// one style.
-    ///
-    /// Asked for through a `UIFontDescriptor` feature rather than SwiftUI's
-    /// `Font.monospacedDigit()`, which is defined against the system font and does nothing to a
-    /// `Font` built from a custom `UIFont`. A face without the feature is unharmed — the descriptor
-    /// resolves to the same font — so there is no fallback to write.
+    /// `monospacedDigits` asks the face for tabular figures (`tnum`). Every time, duration, count
+    /// and timer uses it (DESIGN.md › The Tabular Clock Rule): proportional figures make a ticking
+    /// clock shuffle sideways once a second.
     func uiFont(fixedSize size: CGFloat, monospacedDigits: Bool = false) -> UIFont {
-        let base = UIFont(name: rawValue, size: size)
-            ?? .systemFont(ofSize: size, weight: UIFont.Weight(systemFallback))
-        guard monospacedDigits else { return base }
-
-        let descriptor = base.fontDescriptor.addingAttributes([
-            .featureSettings: [[
+        var attributes: [UIFontDescriptor.AttributeName: Any] = [
+            .name: postScriptName,
+            UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String):
+                [Self.weightAxis: axisWeight],
+        ]
+        if monospacedDigits {
+            attributes[.featureSettings] = [[
                 UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
                 UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
-            ]],
-        ])
-        return UIFont(descriptor: descriptor, size: size)
-    }
-}
-
-private extension UIFont.Weight {
-    init(_ weight: Font.Weight) {
-        switch weight {
-        case .black: self = .black
-        case .heavy: self = .heavy
-        case .semibold: self = .semibold
-        case .medium: self = .medium
-        default: self = .regular
+            ]]
         }
+
+        guard Self.isAvailable else {
+            let fallback = UIFont.systemFont(ofSize: size, weight: systemWeight)
+            guard monospacedDigits else { return fallback }
+            return .monospacedDigitSystemFont(ofSize: size, weight: systemWeight)
+        }
+        return UIFont(descriptor: UIFontDescriptor(fontAttributes: attributes), size: size)
     }
+
+    /// Whether the bundled file registered. Checked once: it cannot change while the app runs.
+    static let isAvailable: Bool = {
+        UIFont(name: MurmurFontFace.regular.postScriptName, size: 12)?.familyName == familyName
+    }()
 }
 
-/// One line of type: a face, a size, how tall its line is and how tight its tracking.
+/// One role in the type ramp: a face, a size, a line height, tracking, and the text style it scales
+/// with.
 ///
-/// A value rather than a `Font` because a `Font` cannot carry tracking or line height, and those
-/// two are most of what makes this design look like itself — 64pt at default tracking is a
-/// different typeface as far as the eye is concerned.
+/// `metrics` and `maxSize` are what make the app honour Dynamic Type without breaking layouts the
+/// design depends on. A custom font does not scale on its own; `UIFontMetrics` scales it against
+/// the text style named in `design-tokens.json › type.ios.*.textStyle`, and `maxSize` caps it
+/// where uncapped growth would push a title off the phone (the library title caps at 48).
 struct MurmurTextStyle: Equatable {
 
     let face: MurmurFontFace
-    /// Point size at the default Dynamic Type setting (Large).
+    /// At the default (Large) text size.
     let size: CGFloat
-    /// The distance between baselines at that size. Taken from the design file, which sets it
-    /// tighter than the font's own line height for display type and looser for body.
+    /// The design's line height at `size`. Scaled with the text.
     let lineHeight: CGFloat
-    /// Letter spacing in **em**, as the design file states it. Converted to points against the
-    /// *scaled* size, so tracking stays proportional when the type grows — a fixed point tracking
-    /// would leave a 120pt title spaced as if it were 64.
+    /// In ems, as design-tokens.json writes it.
     let tracking: CGFloat
-    /// Which of the system's text styles this scales alongside.
     let metrics: UIFont.TextStyle
-    /// Whether the figures are tabular. Only ever true for something whose digits change while the
-    /// user is looking at it — see `uiFont(fixedSize:monospacedDigits:)` for the measurements.
     var monospacedDigits: Bool = false
-    /// The largest this is allowed to become, however far Dynamic Type is pushed.
-    ///
-    /// **Not a refusal to scale.** Every style below grows, and the ratio is the system's own; the
-    /// cap only stops growth that has stopped helping. The screen title is the case that forces
-    /// it: 64pt through `UIFontMetrics` at `accessibility5` is about 160pt, at which "Lectures"
-    /// alone is wider than an iPhone and the library below it is off the bottom of the screen —
-    /// so the title has grown to the point of hiding the content it titles. Capped at 96 it is
-    /// still half again the default and everything under it is still reachable.
-    ///
-    /// The small styles carry generous caps because nothing breaks when a 13pt caption reaches
-    /// 40pt; it wraps, and the card grows with it.
     let maxSize: CGFloat
 
-    /// The size at a given Dynamic Type setting.
-    ///
-    /// Scaled from `dynamicTypeSize` rather than from `UIFontMetrics`' default trait collection.
-    /// The two agree most of the time and disagree exactly where it matters: inside a
-    /// `.dynamicTypeSize(...)` modifier, in a preview, and in an accessibility audit, the
-    /// environment has been overridden and the process traits have not — so a view checked at
-    /// `accessibility5` in a preview would render at Large and look fine.
     func scaledSize(for typeSize: DynamicTypeSize) -> CGFloat {
         let traits = UITraitCollection(preferredContentSizeCategory: typeSize.contentSizeCategory)
         return UIFontMetrics(forTextStyle: metrics)
@@ -140,9 +128,6 @@ struct MurmurTextStyle: Equatable {
 }
 
 private extension CGFloat {
-    /// Clamped upward only. A style never renders *below* its design size — the small end of
-    /// Dynamic Type shrinks system text, and a 12pt card footer taken down to 10 is unreadable
-    /// for a saving nobody asked for.
     func clamped(to range: ClosedRange<CGFloat>) -> CGFloat {
         Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
@@ -170,165 +155,190 @@ private extension DynamicTypeSize {
     }
 }
 
-// MARK: - The styles the library draws in
+// MARK: - The D · Pastel Cards ramp (design-tokens.json › type.ios)
 
 extension MurmurTextStyle {
 
-    /// "Your Lectures". The one piece of display type on the screen.
-    ///
-    /// 64/60 is a negative leading — the lines overlap slightly — which is what makes a two-word
-    /// title read as one block rather than as two lines that happen to be adjacent.
-    static let display = MurmurTextStyle(
-        face: .displayBlack, size: 64, lineHeight: 60, tracking: -0.045,
-        metrics: .largeTitle, maxSize: 96
+    /// "Lectures". 38 / 44, −0.01em, largeTitle, capped at 48.
+    static let libraryTitle = MurmurTextStyle(
+        face: .regular, size: 38, lineHeight: 44, tracking: -0.01,
+        metrics: .largeTitle, maxSize: 48
     )
 
-    /// "Folders", "Settings" — a screen that is presented over another one.
-    ///
-    /// 46 rather than the library's 64, from the design file, and the difference is doing a job: a
-    /// sheet sits over the library, so a title at the library's size would read as the same screen
-    /// rather than as something laid on top of it. Same face and the same tight tracking, so it is
-    /// recognisably the same family of screen.
-    ///
-    /// `maxSize: 72` against the display style's 96 for the same reason the display style is capped
-    /// at all — see there. These screens have less below the fold to lose: Settings' first group
-    /// would be off the bottom of an iPhone at `accessibility5` if this scaled unbounded, and the
-    /// views that use it pair the cap with `minimumScaleFactor`.
-    static let screenTitle = MurmurTextStyle(
-        face: .displayBlack, size: 46, lineHeight: 46, tracking: -0.035,
-        metrics: .largeTitle, maxSize: 72
+    /// Onboarding questions and full-screen headings. 34 / 40, largeTitle.
+    static let onboardingTitle = MurmurTextStyle(
+        face: .regular, size: 34, lineHeight: 40, tracking: -0.01,
+        metrics: .largeTitle, maxSize: 52
     )
 
-    /// The empty state's heading, and anything else that has to carry a screen on its own.
-    static let title = MurmurTextStyle(
-        face: .displayExtraBold, size: 28, lineHeight: 33, tracking: -0.025,
+    /// A lecture's title on its own screen. 30 / 36 bold; wraps, never truncates.
+    static let detailTitle = MurmurTextStyle(
+        face: .bold, size: 30, lineHeight: 36, tracking: -0.01,
         metrics: .title1, maxSize: 52
     )
 
-    /// The full-width card's title.
-    static let cardTitle = MurmurTextStyle(
-        face: .displayExtraBold, size: 27, lineHeight: 31, tracking: -0.025,
-        metrics: .title2, maxSize: 48
+    /// Grid card title. 20 / 26, title3.
+    static let cardTitleGrid = MurmurTextStyle(
+        face: .regular, size: 20, lineHeight: 26, tracking: 0,
+        metrics: .title3, maxSize: 36
     )
 
-    /// A grid card's title.
-    static let gridTitle = MurmurTextStyle(
-        face: .displayExtraBold, size: 19, lineHeight: 23, tracking: -0.02,
-        metrics: .headline, maxSize: 38
+    /// Wide card and in-progress card title. 24 / 30, title2.
+    static let cardTitleWide = MurmurTextStyle(
+        face: .regular, size: 24, lineHeight: 30, tracking: 0,
+        metrics: .title2, maxSize: 40
     )
 
-    /// Running text: the empty state's explanation, the failure sentence on a card.
-    static let body = MurmurTextStyle(
-        face: .textRegular, size: 15, lineHeight: 22, tracking: 0,
-        metrics: .body, maxSize: 34
+    /// "Summary", "In notes", "2 marks". 20 / 26 bold, title3.
+    static let sectionHeading = MurmurTextStyle(
+        face: .bold, size: 20, lineHeight: 26, tracking: 0,
+        metrics: .title3, maxSize: 36
     )
 
-    /// `body` with tabular figures, for a timestamp set at body size — the bookmark list on the
-    /// recording screen. A separate style for the same reason as `captionMutedTabular`:
-    /// `.monospacedDigit()` is defined against the system font and does nothing to the custom
-    /// `UIFont` `murmurText` installs, so asking for it there leaves the column ragged and says
-    /// nothing about it.
-    static let bodyTabular = MurmurTextStyle(
-        face: .textRegular, size: 15, lineHeight: 22, tracking: 0,
-        metrics: .body, monospacedDigits: true, maxSize: 34
+    /// The library's subtitle. 16 / 22, callout, drawn in `faint`.
+    static let subtitle = MurmurTextStyle(
+        face: .regular, size: 16, lineHeight: 22, tracking: 0,
+        metrics: .callout, maxSize: 30
     )
 
-    /// A folder chip's label. Semibold when the chip is filled; see `chipInactive`.
-    static let chip = MurmurTextStyle(
-        face: .textSemiBold, size: 15, lineHeight: 18, tracking: 0,
-        metrics: .subheadline, maxSize: 30
-    )
-
-    static let chipInactive = MurmurTextStyle(
-        face: .textMedium, size: 15, lineHeight: 18, tracking: 0,
-        metrics: .subheadline, maxSize: 30
-    )
-
-    /// The date above a full-width card's title, and its status pill. Tracked *open* rather than
-    /// tight: it is set in capitals, and capitals at default tracking read as a single long word.
-    static let caption = MurmurTextStyle(
-        face: .textSemiBold, size: 13, lineHeight: 16, tracking: 0.02,
-        metrics: .caption1, maxSize: 30
-    )
-
-    /// The footer under a full-width card's title — "52 min · Physics".
-    static let captionMuted = MurmurTextStyle(
-        face: .textMedium, size: 13, lineHeight: 16, tracking: 0,
-        metrics: .caption1, maxSize: 30
-    )
-
-    /// `captionMuted` with tabular figures, for a column of timestamps. A separate style rather
-    /// than `.monospacedDigit()` on the text: that modifier is defined against the system font and
-    /// does nothing to the custom `UIFont` `murmurText` installs, so it would silently not align.
-    static let captionMutedTabular = MurmurTextStyle(
-        face: .textMedium, size: 13, lineHeight: 16, tracking: 0,
-        metrics: .caption1, monospacedDigits: true, maxSize: 30
-    )
-
-    /// The same two lines on a grid card, where there is less room.
-    static let micro = MurmurTextStyle(
-        face: .textSemiBold, size: 12, lineHeight: 16, tracking: 0.02,
-        metrics: .caption2, maxSize: 28
-    )
-
-    static let microMuted = MurmurTextStyle(
-        face: .textMedium, size: 12, lineHeight: 16, tracking: 0,
-        metrics: .caption2, maxSize: 28
-    )
-
-    // MARK: - The recording screen
-
-    /// The running timer. The largest thing in the app, and the only tabular one.
-    ///
-    /// 76/76 rather than the display style's negative leading: this is one line, always, so there
-    /// is no second line for a tight leading to pull up against — and the line height is what
-    /// reserves the vertical room, so making it shorter than the type would clip the descender on
-    /// nothing and crop the digits at large sizes.
-    ///
-    /// Tracked to -0.03, tighter than the 64pt title's -0.045 looks on letters, because a
-    /// monospaced digit already carries its own side bearings: the same tracking that pulls
-    /// "Lectures" into a block pulls "00:00:00" into a smear.
-    ///
-    /// `maxSize: 104` and not the display style's 96. This is the one number on the screen that a
-    /// person across a lecture theatre might want to read, so it earns more growth than a title —
-    /// but "00:00:00" is eight tabular figures wide, which at 104pt is about 400 points of text
-    /// before tracking. That is wider than any iPhone, so the view pairs this cap with
-    /// `minimumScaleFactor`; see `RecordingView.timer`.
-    static let timer = MurmurTextStyle(
-        face: .displayBlack, size: 76, lineHeight: 76, tracking: -0.03,
-        metrics: .largeTitle, monospacedDigits: true, maxSize: 104
-    )
-
-    /// The line under the timer — when this started, and how much room is left.
-    ///
-    /// Tabular, for the same reason as the timer and a smaller one: it carries a clock time and a
-    /// duration, both of which tick.
-    static let timerFooter = MurmurTextStyle(
-        face: .textMedium, size: 14, lineHeight: 18, tracking: 0.01,
+    /// Dates and durations on a card. 15 / 20, subheadline, tabular.
+    static let cardMeta = MurmurTextStyle(
+        face: .regular, size: 15, lineHeight: 20, tracking: 0,
         metrics: .subheadline, monospacedDigits: true, maxSize: 30
     )
 
-    /// The label under each of the three recording controls.
-    static let controlLabel = MurmurTextStyle(
-        face: .textSemiBold, size: 12, lineHeight: 15, tracking: 0.03,
-        metrics: .caption2, maxSize: 26
+    /// The step's words beside the stage bars. 15 / 20 medium, subheadline.
+    static let statusLine = MurmurTextStyle(
+        face: .medium, size: 15, lineHeight: 20, tracking: 0,
+        metrics: .subheadline, maxSize: 30
     )
 
-    /// A bottom sheet's heading — "Move to folder".
-    static let sheetTitle = MurmurTextStyle(
-        face: .displayExtraBold, size: 22, lineHeight: 27, tracking: -0.02,
-        metrics: .title3, maxSize: 44
+    /// "Notes did not generate". 13 / 16 semibold, footnote.
+    static let stateChip = MurmurTextStyle(
+        face: .semibold, size: 13, lineHeight: 16, tracking: 0,
+        metrics: .footnote, maxSize: 26
     )
 
-    /// A row in a bottom sheet: a folder's name, "Remove from folder".
-    static let row = MurmurTextStyle(
-        face: .textMedium, size: 16, lineHeight: 20, tracking: 0,
+    /// "Record". 17 / 22 semibold, headline.
+    static let fabLabel = MurmurTextStyle(
+        face: .semibold, size: 17, lineHeight: 22, tracking: 0,
+        metrics: .headline, maxSize: 30
+    )
+
+    /// A filter chip's label. 15 / 18, subheadline; 500 when selected.
+    static let filterChip = MurmurTextStyle(
+        face: .regular, size: 15, lineHeight: 18, tracking: 0,
+        metrics: .subheadline, maxSize: 30
+    )
+    static let filterChipSelected = MurmurTextStyle(
+        face: .medium, size: 15, lineHeight: 18, tracking: 0,
+        metrics: .subheadline, maxSize: 30
+    )
+
+    /// A footnote under a group or a screen. 13 / 18, footnote.
+    static let footnote = MurmurTextStyle(
+        face: .regular, size: 13, lineHeight: 18, tracking: 0,
+        metrics: .footnote, maxSize: 26
+    )
+
+    /// Primary and secondary buttons. 17 / 22 medium, headline-scaled.
+    static let button = MurmurTextStyle(
+        face: .medium, size: 17, lineHeight: 22, tracking: 0,
+        metrics: .headline, maxSize: 30
+    )
+}
+
+// MARK: - The roles the existing screens ask for, mapped onto the D ramp
+
+/// Every name below predates the redesign and is still used by screens across the app — some of
+/// them screens this change may not edit (Settings, Folders, the note screen). Remapping the values
+/// here moves all of them to Google Sans Flex and the D sizes at once, which is the point of a
+/// type ramp living in one file.
+extension MurmurTextStyle {
+
+    /// Was "Your Lectures" at 64pt Figtree Black. Now the D library title.
+    static let display = libraryTitle
+
+    /// Full-screen sheet headings (Settings, Folders). The onboarding title size.
+    static let screenTitle = onboardingTitle
+
+    /// Large headings inside a screen (empty states, the note title).
+    static let title = detailTitle
+
+    /// The featured card's title.
+    static let cardTitle = cardTitleWide
+
+    /// A grid card's title.
+    static let gridTitle = cardTitleGrid
+
+    /// Body text. 17 / 27, body.
+    static let body = MurmurTextStyle(
+        face: .regular, size: 17, lineHeight: 27, tracking: 0,
         metrics: .body, maxSize: 34
     )
 
-    /// The same row when it is the one already chosen.
+    static let bodyTabular = MurmurTextStyle(
+        face: .regular, size: 17, lineHeight: 27, tracking: 0,
+        metrics: .body, monospacedDigits: true, maxSize: 34
+    )
+
+    /// Selected chip / emphasised short label.
+    static let chip = filterChipSelected
+
+    static let chipInactive = filterChip
+
+    /// Small emphasised label (pills, group labels). The state-chip size.
+    static let caption = stateChip
+
+    /// Secondary line under a title. The card-meta size.
+    static let captionMuted = MurmurTextStyle(
+        face: .regular, size: 15, lineHeight: 20, tracking: 0,
+        metrics: .subheadline, maxSize: 30
+    )
+
+    static let captionMutedTabular = cardMeta
+
+    /// Smallest emphasised label.
+    static let micro = MurmurTextStyle(
+        face: .medium, size: 13, lineHeight: 16, tracking: 0,
+        metrics: .footnote, maxSize: 26
+    )
+
+    /// Smallest plain text: footnotes.
+    static let microMuted = footnote
+
+    // MARK: - The recording screen
+
+    /// The recording clock. 92 / 96, tabular, fixed: it is a clock, not reading text, and the
+    /// design caps it at its own size (`maxSize: 92`).
+    static let timer = MurmurTextStyle(
+        face: .regular, size: 92, lineHeight: 96, tracking: -0.03,
+        metrics: .largeTitle, monospacedDigits: true, maxSize: 92
+    )
+
+    /// "Started 10:59". 15 / 20 tabular.
+    static let timerFooter = MurmurTextStyle(
+        face: .regular, size: 15, lineHeight: 20, tracking: 0,
+        metrics: .subheadline, monospacedDigits: true, maxSize: 30
+    )
+
+    /// "Pause", "Stop" under the 52pt controls. 15 / 20.
+    static let controlLabel = MurmurTextStyle(
+        face: .regular, size: 15, lineHeight: 20, tracking: 0,
+        metrics: .subheadline, maxSize: 28
+    )
+
+    /// A sheet's heading ("Record into", "Move to folder"). 20 / 26 bold.
+    static let sheetTitle = sectionHeading
+
+    /// A settings or list row's title. 17 / 22, body.
+    static let row = MurmurTextStyle(
+        face: .regular, size: 17, lineHeight: 22, tracking: 0,
+        metrics: .body, maxSize: 34
+    )
+
     static let rowSelected = MurmurTextStyle(
-        face: .textSemiBold, size: 16, lineHeight: 20, tracking: 0,
+        face: .medium, size: 17, lineHeight: 22, tracking: 0,
         metrics: .body, maxSize: 34
     )
 }
@@ -336,11 +346,7 @@ extension MurmurTextStyle {
 // MARK: - Applying one
 
 extension View {
-    /// Draw this text in one of the design's styles — face, size, tracking and line height
-    /// together.
-    ///
-    /// A modifier rather than `.font(...)` at the call site, because `.font` carries only one of
-    /// those four and the other three would then be three more lines to forget beside it.
+    /// Set this text in a Murmur style, scaled for the current Dynamic Type size.
     func murmurText(_ style: MurmurTextStyle) -> some View {
         modifier(MurmurTextModifier(style: style))
     }
@@ -361,52 +367,35 @@ private struct MurmurTextModifier: ViewModifier {
             .font(Font(font))
             .tracking(style.tracking * size)
             // SwiftUI has no line-height control: `.lineSpacing` sets the *gap between* lines, so
-            // the design's line height has to be turned into one by subtracting what the font
-            // already occupies. Read off the resolved `UIFont` rather than estimated as
-            // `size * 1.2`, because Figtree and Inter have different default leading and the
-            // estimate would be wrong for at least one of them.
-            //
-            // Scaled with the type: a 60pt line height under 64pt text is a deliberate overlap,
-            // and holding it fixed while the text grows would turn it into a collision.
-            .lineSpacing(style.lineHeight * (size / style.size) - font.lineHeight)
+            // the design's line height becomes one by subtracting what the font already occupies,
+            // read off the resolved `UIFont` rather than estimated. Scaled with the type.
+            .lineSpacing(max(0, style.lineHeight * (size / style.size) - font.lineHeight))
     }
 }
 
-// MARK: - Did the fonts actually load?
+// MARK: - Did the font actually load?
 
+/// A launch-time check that the bundled face registered.
+///
+/// A font that fails to load does not fail loudly: `UIFont(name:)` answers nil, the fallback above
+/// draws SF Pro, and the app looks almost right. Checking once at launch turns that into a line in
+/// the debug console.
 enum MurmurFonts {
 
-    /// Every face the app draws in, checked against what the bundle actually registered.
-    ///
-    /// Bundling a font is four separate things that must agree — the file is in the repo, it is in
-    /// the target's Resources build phase, it is named in `UIAppFonts`, and the PostScript name in
-    /// the code matches the one inside the file. Three out of four gives no error, no warning and
-    /// no crash: `UIFont(name:size:)` returns nil and everything silently renders in San
-    /// Francisco, which is close enough to notice only by comparing against the design.
-    ///
-    /// So the check is explicit and it runs at launch in debug builds. It cannot run as a unit
-    /// test: the iOS target is not in `Package.swift`, so neither test runner compiles this file.
     static var missingFaces: [String] {
-        let faces: [MurmurFontFace] = [
-            .displayBlack, .displayExtraBold, .textRegular, .textMedium, .textSemiBold,
-        ]
-        return faces.filter { UIFont(name: $0.rawValue, size: 12) == nil }.map(\.rawValue)
+        MurmurFontFace.allCases
+            .filter { UIFont(name: $0.postScriptName, size: 12) == nil }
+            .map(\.postScriptName)
     }
 
-    /// Complains loudly, in debug, once, if any face failed to register.
-    ///
-    /// A `print` and not an `assertionFailure`: the app is perfectly usable in the fallback and
-    /// halting the debugger on the library screen would be a worse trade than a line in the log
-    /// that says exactly which of the four steps to go and check.
     static func audit() {
         #if DEBUG
         let missing = missingFaces
         guard !missing.isEmpty else { return }
         print("""
-        [Murmur] These bundled faces did not register and are rendering as the system font: \
-        \(missing.joined(separator: ", ")). Check that the .ttf is in the target's Resources \
-        build phase and listed under UIAppFonts in Info.plist, and that the PostScript name in \
-        MurmurFontFace matches the one inside the file.
+        [Murmur] These Google Sans Flex instances did not register and are rendering as the \
+        system font: \(missing.joined(separator: ", ")). Check that the .ttf is in the target's \
+        Resources build phase and listed under UIAppFonts in Info.plist.
         """)
         #endif
     }

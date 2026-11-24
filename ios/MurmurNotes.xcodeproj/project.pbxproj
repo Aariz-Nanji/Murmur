@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DD000014 /* OFL-GoogleSansFlex.txt in Resources */ = {isa = PBXBuildFile; fileRef = DD000013 /* OFL-GoogleSansFlex.txt */; };
+		DD000012 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf in Resources */ = {isa = PBXBuildFile; fileRef = DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */; };
 		A1000002 /* MurmurNotesApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001 /* MurmurNotesApp.swift */; };
 		A1000006 /* MurmurKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000005 /* MurmurKit */; };
 		A1000008 /* AudioRecorderService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000007 /* AudioRecorderService.swift */; };
@@ -43,6 +45,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		DD000013 /* OFL-GoogleSansFlex.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "OFL-GoogleSansFlex.txt"; sourceTree = "<group>"; };
+		DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf"; sourceTree = "<group>"; };
 		A1000001 /* MurmurNotesApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurNotesApp.swift; sourceTree = "<group>"; };
 		A1000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A1000007 /* AudioRecorderService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRecorderService.swift; sourceTree = "<group>"; };
@@ -192,6 +196,8 @@
 		A100101B /* Fonts */ = {
 			isa = PBXGroup;
 			children = (
+				DD000013 /* OFL-GoogleSansFlex.txt */,
+				DD000011 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf */,
 				A1001009 /* Figtree-Black.ttf */,
 				A100100B /* Figtree-ExtraBold.ttf */,
 				A100100D /* Inter-Medium.ttf */,
@@ -267,6 +273,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DD000014 /* OFL-GoogleSansFlex.txt in Resources */,
+				DD000012 /* GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf in Resources */,
 				A1000901 /* Assets.xcassets in Resources */,
 				A100100A /* Figtree-Black.ttf in Resources */,
 				A100100C /* Figtree-ExtraBold.ttf in Resources */,
