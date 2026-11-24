@@ -30,7 +30,9 @@
 - **A. Google Cloud setup:** the spec's "Google OAuth configuration checklist", items 1–7. W1 to W5 can all be written and tested without it.
 - **B. Run the W1-0 verification script** once, with your own Google account, and paste its output into W1-0's "Answers" block. W1-4 (Drive client) and W1-6 (picker start) must read those answers before they are finalised.
 - **C. Apply the migration** after W1-1 hands over: `cd backend && pnpm db:migrate`.
-- **D. Answer the spec's "Decisions the user must make".** The plan is written to the recommendations. A different answer to 1, 3, 4, 6 or 7 changes W2. A different answer to 14 changes W1-6 only.
+- **D. Answer the spec's "Decisions the user must make".** The plan is written to the recommendations. A different answer to 1, 3, 4, 6 or 7 changes W2. A different answer to 14 changes W1-6 only. **Done 2026-11-24: the user approved every recommendation**, so nothing in W1–W5 changes. Decision 14 still hangs on W1-0 Q1.
+
+**Status, 2026-11-24 (W6):** W1–W6 are merged into `feature/drive-export`. What is left is the owner's: A (Google Cloud setup), B (run W1-0 and paste the answers below), C (apply the migration), then the "Manual verification" list at the end. The step-by-step version of A–C is in `backend/README.md`, "Google Drive export → Owner setup, in order".
 
 ## Workstreams, ownership and dependencies
 
@@ -72,14 +74,14 @@ It answers the six facts the design rests on but could not verify. It uses real 
 added to the OAuth client for the run), and writes only inside a new folder named
 `Murmur export check <timestamp>`.
 
-- [ ] Step 1: Write the script. It must:
+- [x] Step 1: Write the script. It must:
   1. Build a **one-pick** authorize URL (`trigger_onepick=true`, `allow_folder_selection=true`, `mimetypes=application/vnd.google-apps.folder`, `prompt=consent`, `access_type=offline`, scope `drive.file` only, PKCE) for the **Web** client, print it, and wait for the redirect. Report whether `picked_file_ids` arrived. (Q1: does one-pick work with a Web client?)
   2. Exchange the code. Call `GET /drive/v3/about?fields=user(emailAddress,permissionId)`. (Q2: does `about.get` accept `drive.file` alone?)
   3. `POST /upload/drive/v3/files?uploadType=multipart` creating a Doc **inside the picked folder** from a small HTML body with `h1`, `h2`, `ul` and `b`, with `appProperties`. (Q3: can the app create a child in a picked folder? Q4: does HTML convert, and with which heading styles?)
   4. `PATCH /upload/drive/v3/files/<id>?uploadType=multipart` with new HTML. Check that the id is unchanged and the content replaced. (Q5: does an update rewrite a native Doc in place? This is the same question the 2026-10-02 spec raised.)
   5. `GET /drive/v3/files?q=appProperties has { key='murmurCaptureId' and value='check' } and trashed=false`, immediately after the create and again after 5 seconds. (Q6: is the `appProperties` search immediately consistent?)
   6. Print a JSON report. Never print a token.
-- [ ] Step 2: `pnpm typecheck`. Commit the script. **Stop and hand over.** Do not run it.
+- [x] Step 2: `pnpm typecheck`. Commit the script. **Stop and hand over.** Do not run it.
 
 **Answers (owner pastes the output here):**
 ```
@@ -99,11 +101,11 @@ because it changes decision 4.
 
 **Files:** Modify `backend/src/db/schema.ts`. Generate `backend/drizzle/0007_*.sql` and `meta/`. Test `backend/tests/users.test.ts`; extend `backend/tests/schema.test.ts` only if its existing assertions enumerate tables (W1 owns it for this task).
 
-- [ ] Step 1: Write the failing tests. A fresh DB has a `users` table. After replaying 0000–0006, inserting a device, then replaying 0007, the device has the `is_default` user's id. Exactly one default user exists, and a second `is_default = true` insert violates the partial unique index. Every new table rejects a row without `user_id`. `capture_exports` rejects a duplicate `(user_id, google_account_id, capture_id, parent_drive_folder_id)`. A second active bulk `export_runs` row for one user is rejected, and a `finished` one is allowed.
+- [x] Step 1: Write the failing tests. A fresh DB has a `users` table. After replaying 0000–0006, inserting a device, then replaying 0007, the device has the `is_default` user's id. Exactly one default user exists, and a second `is_default = true` insert violates the partial unique index. Every new table rejects a row without `user_id`. `capture_exports` rejects a duplicate `(user_id, google_account_id, capture_id, parent_drive_folder_id)`. A second active bulk `export_runs` row for one user is rejected, and a `finished` one is allowed.
   - Replaying in two halves needs a helper. Add `createTestDbUpTo(migrationPrefix)` and `applyRemainingMigrations(client, fromPrefix)` to `backend/tests/helpers/google.ts` (W1-owned). Do not edit `tests/helpers/db.ts`; it is shared by every test.
-- [ ] Step 2: Add every table, enum and index exactly as in the spec's "Data model": `users`, `devices.userId`, `google_connections`, `drive_folders`, `folder_mappings`, `oauth_sessions`, `export_runs`, `export_items`, `capture_exports`, and the enums. Each gets a doc comment in the house style explaining *why* (for example, why the default folder lives on the connection, and why `capture_exports` keys on `google_account_id` and not `connection_id`).
-- [ ] Step 3: `pnpm db:generate`. Hand-edit the generated SQL so that `devices.user_id` is added nullable, backfilled from the inserted default user, then `SET NOT NULL` (the spec's SQL block). Add a comment at the top of the file saying it was hand-edited and why.
-- [ ] Step 4: `pnpm test && pnpm typecheck`. Commit `src/db/schema.ts`, `drizzle/0007_*.sql`, `drizzle/meta/_journal.json`, `drizzle/meta/0007_snapshot.json`, `tests/users.test.ts`, `tests/helpers/google.ts`. **Hand over for prerequisite C.**
+- [x] Step 2: Add every table, enum and index exactly as in the spec's "Data model": `users`, `devices.userId`, `google_connections`, `drive_folders`, `folder_mappings`, `oauth_sessions`, `export_runs`, `export_items`, `capture_exports`, and the enums. Each gets a doc comment in the house style explaining *why* (for example, why the default folder lives on the connection, and why `capture_exports` keys on `google_account_id` and not `connection_id`).
+- [x] Step 3: `pnpm db:generate`. Hand-edit the generated SQL so that `devices.user_id` is added nullable, backfilled from the inserted default user, then `SET NOT NULL` (the spec's SQL block). Add a comment at the top of the file saying it was hand-edited and why.
+- [x] Step 4: `pnpm test && pnpm typecheck`. Commit `src/db/schema.ts`, `drizzle/0007_*.sql`, `drizzle/meta/_journal.json`, `drizzle/meta/0007_snapshot.json`, `tests/users.test.ts`, `tests/helpers/google.ts`. **Hand over for prerequisite C.**
 
 **Interfaces (frozen):** the Drizzle table objects and inferred row types: `type GoogleConnectionRow = typeof googleConnections.$inferSelect`, and likewise for `DriveFolderRow`, `FolderMappingRow`, `OAuthSessionRow`, `ExportRunRow`, `ExportItemRow` and `CaptureExportRow`.
 
@@ -111,9 +113,9 @@ because it changes decision 4.
 
 **Files:** Modify `backend/src/auth/deviceKey.ts` and `backend/src/app/api/devices/route.ts`. Test `backend/tests/auth.test.ts`.
 
-- [ ] Step 1: Failing tests. `authenticateRequest` resolves to `{ ok: true, deviceId, userId }` (update the existing `toEqual` at line 59). `POST /api/devices` with no user fields joins the default user. With `{ userId }` naming an existing user it joins that user. An unknown `userId` gets `400 invalid_payload`. `{ newUser: { name } }` creates a user. Supplying both is a `400`. All of this stays behind the bootstrap secret (a `403` with it missing, as today).
-- [ ] Step 2: Implement. `AuthResult`'s ok branch gains `userId: string`; it comes from the same row select, so there is no extra query. Existing routes ignore it, so nothing else changes.
-- [ ] Step 3: `pnpm test && pnpm typecheck`. Commit.
+- [x] Step 1: Failing tests. `authenticateRequest` resolves to `{ ok: true, deviceId, userId }` (update the existing `toEqual` at line 59). `POST /api/devices` with no user fields joins the default user. With `{ userId }` naming an existing user it joins that user. An unknown `userId` gets `400 invalid_payload`. `{ newUser: { name } }` creates a user. Supplying both is a `400`. All of this stays behind the bootstrap secret (a `403` with it missing, as today).
+- [x] Step 2: Implement. `AuthResult`'s ok branch gains `userId: string`; it comes from the same row select, so there is no extra query. Existing routes ignore it, so nothing else changes.
+- [x] Step 3: `pnpm test && pnpm typecheck`. Commit.
 
 ### Task W1-3: Token encryption
 
@@ -138,9 +140,9 @@ export type ExportErrorCode = (typeof EXPORT_ERROR_CODES)[number]
 export const EXPORT_ERROR_MESSAGES: Record<ExportErrorCode, string>   // the spec's copy verbatim, {name}/{email} placeholders
 export function exportErrorJson(code: ExportErrorCode, fill?: { name?: string; email?: string }): { code: ExportErrorCode; message: string }
 ```
-- [ ] Step 1: Failing tests, matching spec tests 22 (every message is in the table; placeholders filled only from the arguments) and 28: round-trip; a wrong `userId` fails; a tampered iv, tag or ciphertext fails; the previous key decrypts; the key length must be exactly 32 bytes; `missingGoogleConfig` names `GOOGLE_TOKEN_KEY` when it is unset and never echoes a value; `redactSecrets` removes each token shape.
-- [ ] Step 2: Implement with `node:crypto` `aes-256-gcm`, a 12-byte random iv, and `setAAD(Buffer.from(userId))`.
-- [ ] Step 3: Test, typecheck, commit.
+- [x] Step 1: Failing tests, matching spec tests 22 (every message is in the table; placeholders filled only from the arguments) and 28: round-trip; a wrong `userId` fails; a tampered iv, tag or ciphertext fails; the previous key decrypts; the key length must be exactly 32 bytes; `missingGoogleConfig` names `GOOGLE_TOKEN_KEY` when it is unset and never echoes a value; `redactSecrets` removes each token shape.
+- [x] Step 2: Implement with `node:crypto` `aes-256-gcm`, a 12-byte random iv, and `setAAD(Buffer.from(userId))`.
+- [x] Step 3: Test, typecheck, commit.
 
 ### Task W1-4: The Drive client and its fake
 
@@ -177,9 +179,9 @@ export class FakeDriveClient implements DriveClient {
   searchLag: boolean   // when true, findByAppProperties omits files created in the last call (Q6)
 }
 ```
-- [ ] Step 1: Failing tests against `GoogleDriveClient` with an **injected stub `fetch`** (no network). These assert the request method, URL, query (`fields`, `supportsAllDrives=true`, `includeItemsFromAllDrives=true` on list, `uploadType=multipart`), the multipart body (a metadata part with `mimeType: application/vnd.google-apps.document`, `parents`, `appProperties`; a media part with `text/html`), the `appProperties has {…}` query escaping (single quotes in values are escaped), and the mapping of status and reason to a `DriveErrorKind`: 404 → `not_found`; 401 → `unauthorized`; 429, and 403 with `userRateLimitExceeded` or `rateLimitExceeded` → `rate_limited`; 403 `storageQuotaExceeded` → `storage_full`; 403 `insufficientFilePermissions` or `forbidden` → `no_access`; 5xx or a network throw → `unavailable`. A `DriveError` message never contains the access token. Separate tests cover `FakeDriveClient` behaving the same for the cases W2 relies on.
-- [ ] Step 2: Implement over `fetch`. Mark each URL with `// UNVERIFIED until W1-0` until the answers are in, then remove the markers in a follow-up commit that quotes the answers.
-- [ ] Step 3: Test, typecheck, commit.
+- [x] Step 1: Failing tests against `GoogleDriveClient` with an **injected stub `fetch`** (no network). These assert the request method, URL, query (`fields`, `supportsAllDrives=true`, `includeItemsFromAllDrives=true` on list, `uploadType=multipart`), the multipart body (a metadata part with `mimeType: application/vnd.google-apps.document`, `parents`, `appProperties`; a media part with `text/html`), the `appProperties has {…}` query escaping (single quotes in values are escaped), and the mapping of status and reason to a `DriveErrorKind`: 404 → `not_found`; 401 → `unauthorized`; 429, and 403 with `userRateLimitExceeded` or `rateLimitExceeded` → `rate_limited`; 403 `storageQuotaExceeded` → `storage_full`; 403 `insufficientFilePermissions` or `forbidden` → `no_access`; 5xx or a network throw → `unavailable`. A `DriveError` message never contains the access token. Separate tests cover `FakeDriveClient` behaving the same for the cases W2 relies on.
+- [ ] Step 2: Implement over `fetch`. Mark each URL with `// UNVERIFIED until W1-0` until the answers are in, then remove the markers in a follow-up commit that quotes the answers. *(Implemented. The `UNVERIFIED until W1-0` markers stay until the owner has run the script and pasted the answers; removing them is the follow-up commit.)*
+- [x] Step 3: Test, typecheck, commit.
 
 ### Task W1-5: OAuth, the connection and the access token
 
@@ -218,18 +220,18 @@ export async function startSession(deps: GoogleDeps, a: { userId: string; device
 export async function completeCallback(deps: GoogleDeps, query: URLSearchParams): Promise<
   { sessionId: string | null; result: 'ok' | 'cancelled' | 'error'; code?: ExportErrorCode }>
 ```
-- [ ] Step 1: Failing tests (spec tests 4, 5, 17 for the token part, 25, 26). The authorize URL has only the `drive.file` scope, `S256`, `access_type=offline`, `prompt=consent`, and the picker parameters only when `pick` is set. `startSession` stores `sha256(state)`, never `state`. The callback claims the session once (a replay gives `session_expired`), an expired session gives `session_expired`, `error=access_denied` gives `cancelled`, and a B-session callback writes only B's rows. Connect upserts the connection and replaces it for a different account. Reconnecting the same account resumes `paused_reconnect` runs (insert an `export_runs` row directly). Picking from a different account gives `account_mismatch` and nothing is stored. `accessTokenFor` caches, refreshes after expiry, and on `invalid_grant` marks `needs_reconnect` and pauses runs. `disconnect` cancels runs, calls `revoke`, deletes the connection (cascading to folders and mappings), keeps `capture_exports`, and reports `revoked: false` without failing when revoke throws.
-- [ ] Step 2: Implement. `GoogleOAuthClient` posts `application/x-www-form-urlencoded` to `https://oauth2.googleapis.com/token` and `https://oauth2.googleapis.com/revoke` (UNVERIFIED until W1-0). Errors are redacted.
-- [ ] Step 3: Test, typecheck, commit.
+- [x] Step 1: Failing tests (spec tests 4, 5, 17 for the token part, 25, 26). The authorize URL has only the `drive.file` scope, `S256`, `access_type=offline`, `prompt=consent`, and the picker parameters only when `pick` is set. `startSession` stores `sha256(state)`, never `state`. The callback claims the session once (a replay gives `session_expired`), an expired session gives `session_expired`, `error=access_denied` gives `cancelled`, and a B-session callback writes only B's rows. Connect upserts the connection and replaces it for a different account. Reconnecting the same account resumes `paused_reconnect` runs (insert an `export_runs` row directly). Picking from a different account gives `account_mismatch` and nothing is stored. `accessTokenFor` caches, refreshes after expiry, and on `invalid_grant` marks `needs_reconnect` and pauses runs. `disconnect` cancels runs, calls `revoke`, deletes the connection (cascading to folders and mappings), keeps `capture_exports`, and reports `revoked: false` without failing when revoke throws.
+- [x] Step 2: Implement. `GoogleOAuthClient` posts `application/x-www-form-urlencoded` to `https://oauth2.googleapis.com/token` and `https://oauth2.googleapis.com/revoke` (UNVERIFIED until W1-0). Errors are redacted.
+- [x] Step 3: Test, typecheck, commit.
 
 ### Task W1-6: Picker start, callback and session routes
 
 **Files:** Create `backend/src/app/api/google/connection/route.ts` (GET, DELETE), `connection/start/route.ts`, `connection/default-folder/route.ts`, `oauth/callback/route.ts`, `sessions/[id]/route.ts` and `picker/start/route.ts`, plus `backend/src/google/deps.ts` (the production `GoogleDeps` factory). Create `backend/src/app/google/picker/route.ts` **only if W1-0 Q1 is "no"**. Test `backend/tests/googleRoutes.test.ts`.
 
-- [ ] Step 1: Failing route tests (handlers imported and called with `Request` objects, as `captureRoutes.test.ts` does). Check the shapes, statuses and `503 not_configured` exactly as the spec says. The callback always answers `302` to `murmur://google/done?session=…&result=…` and never reflects Google's query values. `/sessions/:id` for another user's session gives `404`. `picker/start` with no connection gives `409 not_connected`.
-- [ ] Step 2: Implement. Routes get their deps through `googleDeps()` in `deps.ts`. Tests inject fakes by calling the exported `handle…(request, deps)` functions that each `route.ts` wraps. That is the seam, and it keeps `route.ts` files thin.
-- [ ] Step 3 (fallback only): `GET /google/picker?session=<id>&t=<pageToken>` returns HTML that loads `https://apis.google.com/js/api.js`, builds a `DocsView` with `setIncludeFolders(true)`, `setSelectFolderEnabled(true)` and `setMimeTypes('application/vnd.google-apps.folder')`, plus `setDeveloperKey`, `setAppId(projectNumber)` and `setOAuthToken(<short-lived access token>)`. On pick it POSTs the ids to `/api/google/sessions/:id/picks` (page-token authenticated, single use), then navigates to `murmur://google/done`. `picker/start` returns this page's URL as `authorizeUrl`. The client contract is unchanged.
-- [ ] Step 4: Test, typecheck, commit.
+- [x] Step 1: Failing route tests (handlers imported and called with `Request` objects, as `captureRoutes.test.ts` does). Check the shapes, statuses and `503 not_configured` exactly as the spec says. The callback always answers `302` to `murmur://google/done?session=…&result=…` and never reflects Google's query values. `/sessions/:id` for another user's session gives `404`. `picker/start` with no connection gives `409 not_connected`.
+- [x] Step 2: Implement. Routes get their deps through `googleDeps()` in `deps.ts`. Tests inject fakes by calling the exported `handle…(request, deps)` functions that each `route.ts` wraps. That is the seam, and it keeps `route.ts` files thin.
+- [ ] Step 3 (fallback only): `GET /google/picker?session=<id>&t=<pageToken>` returns HTML that loads `https://apis.google.com/js/api.js`, builds a `DocsView` with `setIncludeFolders(true)`, `setSelectFolderEnabled(true)` and `setMimeTypes('application/vnd.google-apps.folder')`, plus `setDeveloperKey`, `setAppId(projectNumber)` and `setOAuthToken(<short-lived access token>)`. On pick it POSTs the ids to `/api/google/sessions/:id/picks` (page-token authenticated, single use), then navigates to `murmur://google/done`. `picker/start` returns this page's URL as `authorizeUrl`. The client contract is unchanged. *(Not built: needed only if W1-0 Q1 is "no".)*
+- [x] Step 4: Test, typecheck, commit.
 
 ### Task W1-7: Drive folders and pairings
 
@@ -251,8 +253,8 @@ export async function removeMapping(db: DbClient, userId: string, folderId: stri
 export async function listMappings(db: DbClient, userId: string): Promise<{ folderId: string; folderName: string; driveFolder: DriveFolderRow }[]>
 export function driveFolderJson(row: DriveFolderRow): DriveFolderRefJson
 ```
-- [ ] Step 1: Failing tests (spec tests 3 for folders and mappings, 9 for folder rename, 11, 27). Include a repeated `requestId` giving one create; a crash after create recovered through `appProperties`; `mapFolderId` saving the pairing; B's ref giving `404` for A; and `parent: "root"` creating in My Drive.
-- [ ] Step 2: Implement. Step 3: test, typecheck, commit. **W1 is done:** merge `feature/drive-export-w1` into `feature/drive-export`.
+- [x] Step 1: Failing tests (spec tests 3 for folders and mappings, 9 for folder rename, 11, 27). Include a repeated `requestId` giving one create; a crash after create recovered through `appProperties`; `mapFolderId` saving the pairing; B's ref giving `404` for A; and `parent: "root"` creating in My Drive.
+- [x] Step 2: Implement. Step 3: test, typecheck, commit. **W1 is done:** merge `feature/drive-export-w1` into `feature/drive-export`.
 
 ---
 
@@ -273,8 +275,8 @@ export function docName(i: RenderInput): string            // '2026-09-18 — Ra
 export function renderCaptureHtml(i: RenderInput): string  // deterministic; HTML-escapes every value
 export function contentHash(name: string, html: string): string
 ```
-- [ ] Step 1: Failing tests (spec test 29). Check byte-identity with the clock moved; that every section key in `prompts.ts` has a heading (iterate the schema's section keys so a new subject section fails the test); labelled fields; absent optional fields omitted; the latest note only (the caller chooses it, and the test pins the function's contract); transcript gating; the "Exporting again from Murmur replaces the contents of this document." line; escaping of `<script>` in a title; and the date in `timeZone` (a 23:30 UTC lecture in `America/New_York` versus `Asia/Tokyo`).
-- [ ] Step 2: Implement. Take the headings from the same label table the apps use (`Sources/MurmurKit/Capture/SectionCatalogue.swift` is the client's). Copy the strings into `sections.ts` with a comment naming the Swift file, and add a test that fails if the two lists differ in count (read the Swift file as text). Step 3: test, typecheck, commit.
+- [x] Step 1: Failing tests (spec test 29). Check byte-identity with the clock moved; that every section key in `prompts.ts` has a heading (iterate the schema's section keys so a new subject section fails the test); labelled fields; absent optional fields omitted; the latest note only (the caller chooses it, and the test pins the function's contract); transcript gating; the "Exporting again from Murmur replaces the contents of this document." line; escaping of `<script>` in a title; and the date in `timeZone` (a 23:30 UTC lecture in `America/New_York` versus `Asia/Tokyo`).
+- [x] Step 2: Implement. Take the headings from the same label table the apps use (`Sources/MurmurKit/Capture/SectionCatalogue.swift` is the client's). Copy the strings into `sections.ts` with a comment naming the Swift file, and add a test that fails if the two lists differ in count (read the Swift file as text). Step 3: test, typecheck, commit.
 
 ### Task W2-2: Classifying Drive errors, and backoff
 
@@ -285,7 +287,7 @@ export { EXPORT_ERROR_CODES, EXPORT_ERROR_MESSAGES, exportErrorJson, type Export
 export function classifyDriveError(e: unknown): { code: ExportErrorCode; transient: boolean; stopRun: boolean }
 export function driveBackoffMs(attempts: number, random?: () => number): number
 ```
-- [ ] Steps: test-first (the classification table in the spec's "Rate limits" section, and the backoff curve with an injected `random`), implement, commit. The closed message table itself is W1's (W1-3, `src/google/errors.ts`), so that W1's callback can return codes without depending on W2.
+- [x] Steps: test-first (the classification table in the spec's "Rate limits" section, and the backoff curve with an injected `random`), implement, commit. The closed message table itself is W1's (W1-3, `src/google/errors.ts`), so that W1's callback can return codes without depending on W2.
 
 ### Task W2-3: Creating a run and preparing it
 
@@ -301,7 +303,7 @@ export async function createRun(deps: GoogleDeps, userId: string, deviceId: stri
 export async function prepareRun(deps: GoogleDeps, run: ExportRunRow): Promise<'running' | 'failed' | 'paused_reconnect'>
 export async function userCaptureIds(db: DbClient, userId: string): Promise<string[]>  // via devices.user_id; lecture+meeting; started_at, id
 ```
-- [ ] Steps: test-first (spec tests 6, 9, 10, 19, plus the second-bulk `409`), implement (prepare follows the spec's "Prepare" list exactly; folder work goes through W1's `ensureChildFolder` and `resolveFolder`), commit.
+- [x] Steps: test-first (spec tests 6, 9, 10, 19, plus the second-bulk `409`), implement (prepare follows the spec's "Prepare" list exactly; folder work goes through W1's `ensureChildFolder` and `resolveFolder`), commit.
 
 ### Task W2-4: The runner
 
@@ -316,7 +318,7 @@ export async function runSummary(db: DbClient, userId: string, runId: string): P
 export async function retryRun(db: DbClient, userId: string, runId: string, itemIds?: string[]): Promise<...>
 export async function cancelRun(db: DbClient, userId: string, runId: string): Promise<...>
 ```
-- [ ] Steps: test-first (spec tests 15–18, 20, 21, 24), implement (the item algorithm in the spec's "Advance one item", with W2-5 supplying the idempotent upload), commit.
+- [x] Steps: test-first (spec tests 15–18, 20, 21, 24), implement (the item algorithm in the spec's "Advance one item", with W2-5 supplying the idempotent upload), commit.
 
 ### Task W2-5: Idempotent upload
 
@@ -328,22 +330,22 @@ export async function exportOne(deps: GoogleDeps, a: { userId: string; googleAcc
   Promise<{ fileId: string; outcome: 'created' | 'updated' | 'unchanged' | 'recreated' | 'adopted' }>
 export async function exportsForCapture(db: DbClient, userId: string, captureId: string): Promise<CaptureExportRow[]>
 ```
-- [ ] Steps: test-first (spec tests 12–14, with `FakeDriveClient.failNext` and a db wrapper that throws once on the upsert, and `searchLag` for the documented residual window, asserting the duplicate is logged and the oldest kept), implement, commit.
+- [x] Steps: test-first (spec tests 12–14, with `FakeDriveClient.failNext` and a db wrapper that throws once on the upsert, and `searchLag` for the documented residual window, asserting the duplicate is logged and the oldest kept), implement, commit.
 
 ### Task W2-6: Export routes
 
 **Files:** Create `backend/src/app/api/exports/route.ts` (POST, GET), `exports/[id]/route.ts`, `exports/[id]/retry/route.ts`, `exports/[id]/cancel/route.ts`, `exports/run/route.ts` (`maxDuration = 60`) and `backend/src/app/api/captures/[id]/exports/route.ts`. Test `backend/tests/exportRoutes.test.ts`.
 
-- [ ] Step 1: Failing tests for every row of the spec's Exports table: statuses, shapes, `nextPollMs`, `?items=` filtering, `404` for others' ids, and `503 not_configured`. `POST /api/exports` calls `after()` with a drain. Mock `next/server`'s `after` as the existing capture route tests do.
-- [ ] Step 2: Implement with the same `handle…(request, deps)` seam as W1-6. Step 3: commit.
+- [x] Step 1: Failing tests for every row of the spec's Exports table: statuses, shapes, `nextPollMs`, `?items=` filtering, `404` for others' ids, and `503 not_configured`. `POST /api/exports` calls `after()` with a drain. Mock `next/server`'s `after` as the existing capture route tests do.
+- [x] Step 2: Implement with the same `handle…(request, deps)` seam as W1-6. Step 3: commit.
 
 ### Task W2-7: Scenario and isolation suites
 
 **Files:** Create `backend/tests/exportScenarios.test.ts` and `backend/tests/exportIsolation.test.ts`.
 
-- [ ] Step 1: `exportScenarios.test.ts`: spec test 7 (**the Math pairing**, written exactly as the spec says, including "no folder created" and the second run with zero creates) and test 8 (**the per-lecture override**), end to end through the route handlers with fakes.
-- [ ] Step 2: `exportIsolation.test.ts`: spec test 3 in full (**user A cannot see or use user B's connection and pairings**). It uses two users, two devices, two fake access tokens, and asserts on rows as well as responses.
-- [ ] Step 3: Both pass. `pnpm test && pnpm typecheck`. Commit. **W2 is done.**
+- [x] Step 1: `exportScenarios.test.ts`: spec test 7 (**the Math pairing**, written exactly as the spec says, including "no folder created" and the second run with zero creates) and test 8 (**the per-lecture override**), end to end through the route handlers with fakes.
+- [x] Step 2: `exportIsolation.test.ts`: spec test 3 in full (**user A cannot see or use user B's connection and pairings**). It uses two users, two devices, two fake access tokens, and asserts on rows as well as responses.
+- [x] Step 3: Both pass. `pnpm test && pnpm typecheck`. Commit. **W2 is done.**
 
 ---
 
@@ -357,7 +359,7 @@ Runs from the repo root. `swift test`. It needs only the spec's JSON, never a ru
 
 `public struct GoogleConnection`, `DriveFolderRef`, `FolderMapping`, `ExportRunSummary` (with `Counts`), `ExportItemSummary`, `ExportError`, `CaptureExportLocation`, and `public enum ExportErrorCode: String` with `case unknownValue` as a decoding fallback (decoding an unrecognised raw value maps there), plus `ExportRunStatus`, `ExportItemStatus` and `ExportOutcome` with the same fallback. All are `Codable, Equatable, Sendable`, with dates decoded the way `Folder` decodes them.
 
-- [ ] Steps: test-first from JSON literals copied from the spec (spec test 30), implement, commit.
+- [x] Steps: test-first from JSON literals copied from the spec (spec test 30), implement, commit.
 
 ### Task W3-2: Copy, callback parsing and the request types
 
@@ -366,7 +368,7 @@ Runs from the repo root. `swift test`. It needs only the spec's JSON, never a ru
 - `DriveExportText`: every user-visible string in the spec's "Client UX" and error table, as static functions. Examples: `countsLine(_ counts:) -> "Done 30 · Unchanged 5 · Skipped 2 · Failed 0"`, `progressTitle(done:total:) -> "37 of 214"`, `intoLine(_:)`, `privacyFootnote`, `disconnectConfirmation`, `shortLabel(for code:)` (the chip text), and `exportButton(count:)` ("Export 214 lectures", or "Export 1 lecture"). Messages from the server are displayed as sent. `DriveExportText.fallbackMessage(for:)` covers `unknownValue`.
 - `GoogleCallback.parse(_ url: URL) -> (sessionId: String, result: Result)?`. It accepts only the scheme `murmur`, host `google`, path `/done`.
 - `ExportRequest`: a Swift mirror of the POST body. `timeZone` defaults to `TimeZone.current.identifier`.
-- [ ] Steps: test-first (spec tests 32 and 34), implement, commit.
+- [x] Steps: test-first (spec tests 32 and 34), implement, commit.
 
 ### Task W3-3: API client methods
 
@@ -374,7 +376,7 @@ Runs from the repo root. `swift test`. It needs only the spec's JSON, never a ru
 
 `public protocol DriveExporting: Sendable` with one method per route, and `MurmurAPIClient: DriveExporting` implementing them in an `extension` at the end of `MurmurAPIClient.swift`: `googleConnection()`, `startGoogleConnect()`, `googleSession(id:)`, `disconnectGoogle()`, `setDefaultFolder(ref:)`, `startPicker(target:multiple:)`, `driveFolders()`, `createDriveFolder(name:parent:requestId:mapFolderId:)`, `mappings()`, `setMapping(folderId:ref:)`, `removeMapping(folderId:)`, `startExport(_:)`, `activeExports()`, `export(id:items:)`, `runExports()`, `retryExport(id:itemIds:)`, `cancelExport(id:)` and `captureExports(captureId:)`. `throwIfFailure` gains `409` handling: add `APIError.conflict(code: String, runId: String?)`. That is a new case, so update `isRetryable` (false) and `errorDescription` (using `DriveExportText`).
 
-- [ ] Steps: test-first with the existing `StubProtocol` pattern (spec test 31), implement, commit. **Merge W3-1..3 now** so W4 and W5 can start.
+- [x] Steps: test-first with the existing `StubProtocol` pattern (spec test 31), implement, commit. **Merge W3-1..3 now** so W4 and W5 can start.
 
 ### Task W3-4: The progress driver
 
@@ -382,7 +384,7 @@ Runs from the repo root. `swift test`. It needs only the spec's JSON, never a ru
 
 `public actor ExportProgressDriver` with `init(api: DriveExporting, sleep: @Sendable (Duration) async throws -> Void = Task.sleep)`, `func follow(runId:) -> AsyncStream<ExportRunSummary>`, `func resumeActive() async` and `func stop(runId:)`. It is modelled on `NoteJobDriver`: one loop per run; it calls `runExports()` until `active == 0` and polls `export(id:)` every `nextPollMs`; it stops at `nil`; and it backs off with `BackoffPolicy` on retryable `APIError`s.
 
-- [ ] Steps: test-first (spec test 33), implement, commit. **W3 is done.**
+- [x] Steps: test-first (spec test 33), implement, commit. **W3 is done.**
 
 ---
 
@@ -398,23 +400,23 @@ existing components (`GroupLabel`, `GroupSurface`, `GroupFootnote`, `WideAccentB
 ### Task W4-1: The web auth session
 **Files:** Create `ios/MurmurNotes/Sync/GoogleAuthSession.swift`.
 `@MainActor final class GoogleAuthSession: NSObject, ASWebAuthenticationPresentationContextProviding` with `func run(authorizeUrl: URL) async -> URL?` (nil if the person cancelled), `callbackURLScheme "murmur"` and `prefersEphemeralWebBrowserSession = false`. The caller always follows with `googleSession(id:)`.
-- [ ] Implement, check on a simulator that cancelling returns nil, and commit.
+- [ ] Implement, check on a simulator that cancelling returns nil, and commit. *(Implemented and merged. The simulator check that cancelling returns nil is in the owner's manual checklist below, item 1.)*
 
 ### Task W4-2: The Settings group
 **Files:** Create `ios/MurmurNotes/Views/Drive/DriveSettingsGroup.swift` and `ios/MurmurNotes/Views/Drive/DriveDefaultFolderSheet.swift`. Modify `ios/MurmurNotes/Views/SettingsView.swift` (insert `DriveSettingsGroup()` between `speechModelGroup` and `phoneGroup`, and nothing else).
-- [ ] Implement the not-connected, connected and needs-reconnect states and the default-folder sheet, exactly as in the spec's iPhone section, with every string from `DriveExportText`. VoiceOver labels on each row. Dynamic Type through `murmurText`. Commit.
+- [x] Implement the not-connected, connected and needs-reconnect states and the default-folder sheet, exactly as in the spec's iPhone section, with every string from `DriveExportText`. VoiceOver labels on each row. Dynamic Type through `murmurText`. Commit.
 
 ### Task W4-3: Folder pairing
 **Files:** Create `ios/MurmurNotes/Views/Drive/DriveFolderMappingView.swift`. Modify `ios/MurmurNotes/Views/FoldersView.swift` (add "Drive folder…" to `actions(folder)` only).
-- [ ] Implement the per-folder choices (Choose…, Create “X” in <default>, Put in <default>, Don't export) and commit.
+- [x] Implement the per-folder choices (Choose…, Create “X” in <default>, Put in <default>, Don't export) and commit.
 
 ### Task W4-4: Bulk export and progress
 **Files:** Create `ios/MurmurNotes/Views/Drive/DriveExportSheet.swift` and `ios/MurmurNotes/Views/Drive/DriveExportProgressView.swift`. Modify `ios/MurmurNotes/MurmurNotesApp.swift` (call `ExportProgressDriver.resumeActive()` on `scenePhase == .active`).
-- [ ] Implement mirror and map, the destination row, the transcript toggle, the start button, progress with the counts line, the failed and skipped lists, "Try these again", "Open in Drive" and the paused state. A `409 export_in_progress` opens the existing run. Commit.
+- [x] Implement mirror and map, the destination row, the transcript toggle, the start button, progress with the counts line, the failed and skipped lists, "Try these again", "Open in Drive" and the paused state. A `409 export_in_progress` opens the existing run. Commit.
 
 ### Task W4-5: Single-lecture export
 **Files:** Create `ios/MurmurNotes/Views/Drive/SingleExportSheet.swift`. Modify `ios/MurmurNotes/Views/CaptureDetailView.swift` (an `editMenu` item "Export to Google Drive…", the sheet presentation, and the "In Drive: …" line under the title).
-- [ ] Implement the override destination and show the result line, then commit. **W4 is done.**
+- [x] Implement the override destination and show the result line, then commit. **W4 is done.**
 
 ## W5: Mac UI
 
@@ -422,39 +424,55 @@ Needs W3-1..3 merged (W3-4 before W5-3). `swift test`, then `Scripts/bundle.sh d
 
 ### Task W5-1: The web auth session and a settings model
 **Files:** Create `Sources/MurmurCore/Drive/GoogleAuthSession.swift` (anchored to the key window) and `Sources/MurmurCore/Drive/DriveSettingsModel.swift` (an `@Observable` holding the connection, folders, mappings and active run, driven by `DriveExporting`; it does not use SwiftUI). Test `Tests/MurmurTests/DriveSettingsModelTests.swift` with a fake `DriveExporting`.
-- [ ] Test-first on the model's state transitions (connect → choose default, needs reconnect, disconnect), implement, commit.
+- [x] Test-first on the model's state transitions (connect → choose default, needs reconnect, disconnect), implement, commit.
 
 ### Task W5-2: The Drive settings tab
 **Files:** Create `Sources/MurmurCore/UI/Drive/DriveSettingsTab.swift` and `Sources/MurmurCore/UI/Drive/FolderMappingTable.swift`. Modify `Sources/MurmurCore/UI/SettingsView.swift` (one `.tabItem { Label("Drive", systemImage: "externaldrive") }` after Account).
-- [ ] Implement in the existing `Form`/`Section` style, with strings from `DriveExportText`, and commit.
+- [x] Implement in the existing `Form`/`Section` style, with strings from `DriveExportText`, and commit.
 
 ### Task W5-3: Library export
 **Files:** Create `Sources/MurmurCore/UI/Drive/DriveExportSheet.swift`, `Sources/MurmurCore/UI/Drive/SingleExportPopover.swift` and `Sources/MurmurCore/UI/Drive/ExportProgressSheet.swift`. Modify `LibraryWindow.swift` (toolbar "Export" when a lecture is selected; the progress sheet), `FolderSidebar.swift` (context-menu "Drive folder…"; footer "Exporting to Drive · 37 of 214"), `LibraryModel.swift` (expose the selected capture's export locations and the active run), and `MurmurApp.swift` (the "Export All to Google Drive…" command).
-- [ ] Implement the same flows as iOS, and commit. **W5 is done.**
+- [x] Implement the same flows as iOS, and commit. **W5 is done.**
 
 ## W6: verification and docs
 
 ### Task W6-1: Docs
 **Files:** Modify `backend/README.md` and `backend/.env.example`.
-- [ ] README: add the variables to the environment table; a "Google Drive export" section (the routes, linking the spec for shapes); "Users" (the default user, `userId`/`newUser` on registration); the Testing-versus-Production 7-day trap; and the stable preview alias. `.env.example`: names and comments only, never values. Commit.
+- [x] README: add the variables to the environment table; a "Google Drive export" section (the routes, linking the spec for shapes); "Users" (the default user, `userId`/`newUser` on registration); the Testing-versus-Production 7-day trap; and the stable preview alias. `.env.example`: names and comments only, never values. Commit.
 
 ### Task W6-2: Cross-workstream review
-- [ ] On `feature/drive-export` with W1 and W2 merged: `pnpm test && pnpm typecheck`; all counts at or above baseline.
-- [ ] Isolation audit: `grep -n "from(googleConnections\|from(driveFolders\|from(folderMappings\|from(exportRuns\|from(exportItems\|from(captureExports" -r src`. Every hit must be in a function taking `userId` with `eq(<table>.userId, userId)` in its `where` (or be a join from a row already so filtered). List each hit and its verdict in the commit message.
-- [ ] Scope audit: `grep -rn "googleapis.com/auth" src` shows only `drive.file` (and `openid email` only if W1-0 Q2 required it).
-- [ ] Secret audit: `grep -rn "console\.\(log\|error\)" src/google src/export`, and check that every logged value went through `redactSecrets`.
-- [ ] `swift test` with W3, W4 and W5 merged; the iOS build succeeds; `Scripts/bundle.sh debug` succeeds.
-- [ ] Add one WORKLOG entry: what was built, test counts, and that the migration and W1-0 are owner steps.
+- [x] On `feature/drive-export` with W1 and W2 merged: `pnpm test && pnpm typecheck`; all counts at or above baseline.
+- [x] Isolation audit: `grep -n "from(googleConnections\|from(driveFolders\|from(folderMappings\|from(exportRuns\|from(exportItems\|from(captureExports" -r src`. Every hit must be in a function taking `userId` with `eq(<table>.userId, userId)` in its `where` (or be a join from a row already so filtered). List each hit and its verdict in the commit message.
+- [x] Scope audit: `grep -rn "googleapis.com/auth" src` shows only `drive.file` (and `openid email` only if W1-0 Q2 required it).
+- [x] Secret audit: `grep -rn "console\.\(log\|error\)" src/google src/export`, and check that every logged value went through `redactSecrets`.
+- [x] `swift test` with W3, W4 and W5 merged; the iOS build succeeds; `Scripts/bundle.sh debug` succeeds.
+- [x] Add one WORKLOG entry: what was built, test counts, and that the migration and W1-0 are owner steps.
 
 ## Manual verification (owner, real Google, after A–C)
 
-1. On iPhone: Settings → Connect Google Drive. Consent shows only "See, edit, create and delete only the specific Google Drive files you use with this app". The account email is shown.
-2. Choose a default folder with the Picker. Also try "Make a “Murmur” folder in My Drive" and check it appears in Drive.
-3. On the Mac: Settings → Drive shows the same account and default (two devices, one connection).
-4. Pair the Murmur folder "Math" with an existing Drive folder "Math". Export all in map mode. Math's lectures are directly in Drive's "Math", and unfiled ones are in the default folder.
-5. Export all in mirror mode to a new root. One Drive folder per Murmur folder.
-6. Export one Math lecture to another folder. It appears there, and the "Math" copy is unchanged. Export it again: the same Doc is updated (its URL is unchanged).
-7. Kill the app mid-export, reopen it, and the export resumes. Turn on airplane mode mid-export: failures show as "Google Drive didn't respond", and "Try these again" finishes them with no duplicates (check the Drive folder count).
-8. Remove Murmur at myaccount.google.com → Security → Third-party access, then export. The app says "Connect again". Reconnect with the same account and the paused run continues.
-9. Disconnect. The Docs stay in Drive, and Google's third-party-access page no longer lists Murmur.
-10. Open one exported Doc in NotebookLM as a source and check that it reads correctly.
+**Before you start:**
+- [ ] The migration is applied (`pnpm db:migrate`), and the deployment you test against has all four `GOOGLE_*` variables. A preview deployment needs the stable alias from the README, because any other preview answers "Google Drive export isn't set up on this server yet."
+- [ ] The consent screen is **published to Production**. In Testing, step 8 below passes by accident: the 7-day token expiry looks exactly like a revoked key.
+- [ ] W1-0 has been run and its answers pasted above. If Q1 was "no", stop: the Picker steps below need the fallback built first.
+- [ ] The iPhone and the Mac are registered as devices of the same user. Existing installs are, because the migration assigned every device to "Owner".
+- [ ] Your library has at least one folder called "Math" holding two or more lectures with notes, one unfiled lecture with notes, and one lecture whose notes are still generating (or a dictation), so you can see a "Skipped" row.
+
+**On the iPhone:**
+- [ ] 1. Settings → GOOGLE DRIVE → **Connect Google Drive**. The system sheet opens Google, already signed in. Consent lists only "See, edit, create and delete only the specific Google Drive files you use with this app". Afterwards the row reads "Account: <your email>". Also check once that closing the sheet with **Cancel** returns to Settings with no message and no change (W4-1's "cancelling returns nil").
+- [ ] 2. With no default folder, the app goes straight to "Choose a default folder". Choose one with **Choose a Drive folder…** (Google's picker shows folders only). Then disconnect, connect again, and try **Make a “Murmur” folder in My Drive** instead: a "Murmur" folder appears at the top of My Drive.
+
+**On the Mac:**
+- [ ] 3. Settings → **Drive** shows the same account and default folder. Two devices share one connection.
+
+**Exports** (either device; do 4 on the phone and 5 on the Mac, so both UIs get a full run):
+- [ ] 4. Folders in Drive → "Math" → **Choose a Drive folder…**, and pick an existing Drive folder named "Math". Export all lectures → **Choose a folder for each** → Export. Progress reads "Exporting to Google Drive", "N of M", and "Done · Unchanged · Skipped · Failed", with no percentage. In Drive, Math's lectures are directly inside your "Math" folder, the unfiled one is in the default folder, and **no new folder was made**. The generating or dictation lecture appears under "Skipped (n)" with its reason.
+- [ ] 5. Export all lectures → **Match my folders** → into a new, empty Drive folder. There is one Drive folder per Murmur folder that has lectures, and unfiled lectures sit directly in the destination, not in an "Unfiled" subfolder. Run it again: the counts line shows them all as "Unchanged", and no folders or Docs are added.
+- [ ] 6. Open one Math lecture → **Export to Google Drive…** → Change… → pick another folder → Export. The Doc appears there; the copy in "Math" is untouched. The lecture shows "In Drive: Math, <other>". Export it to the same place again: the same Doc is updated, and its URL is unchanged. Open the Doc: its first lines say that exporting again replaces its contents.
+- [ ] 7. **Resume and retry.** Start a bulk export, then kill the app mid-way (swipe it away on iPhone; ⌘Q on the Mac). Reopen it. The export carries on from where it stopped **without opening any Drive screen**: on the Mac, the Library sidebar footer reads "Exporting to Drive · N of M" soon after launch. Then start another run and switch on airplane mode (or turn off Wi-Fi on the Mac) mid-export. Failed rows say "Google Drive didn't respond. Try again." Reconnect the network and press **Try these again**: they finish, and the Drive folder holds exactly one Doc per lecture.
+- [ ] 8. **Reconnect.** With an export running, remove Murmur at myaccount.google.com → Security → Third-party apps & services. The progress screen and Settings say "Murmur can't reach your Google Drive any more…" with **Connect again**, and the run shows as paused. Connect again with the **same** account. The paused run carries on by itself, with no need to press Export again, and finishes with no duplicates. Then try connecting again with a **different** account while a run is paused: it is refused with "That's a different Google account…", and the run stays paused.
+- [ ] 9. **Disconnect** (confirm the dialog: "Docs already in your Drive stay there. Murmur stops adding to them."). The Docs are still in Drive, and within a minute Google's third-party-access page no longer lists Murmur. Connect the same account again and export a lecture you exported before: the same Doc is updated, not duplicated.
+- [ ] 10. Add one exported Doc to NotebookLM as a source. Its headings, bullet lists and labelled fields read correctly.
+
+**Afterwards:**
+- [ ] Remove `http://localhost:53682/callback` from the OAuth client, if it is still there.
+- [ ] Note any failure in `docs/WORKLOG.md`, with the step number.
