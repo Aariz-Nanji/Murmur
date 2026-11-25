@@ -4,8 +4,9 @@ import Foundation
 /// "Start Recording" — for a Shortcut or Siri phrase that should only ever start.
 ///
 /// A start while something is already recording does nothing, rather than stopping it: that is
-/// the difference between this and `ToggleRecordingIntent`.
-struct StartRecordingIntent: AppIntent, ForegroundContinuableIntent {
+/// the difference between this and `ToggleRecordingIntent`. `LiveActivityIntent` for the same
+/// reason as there: it is what lets a background start put the Live Activity up.
+struct StartRecordingIntent: AppIntent, LiveActivityIntent, ForegroundContinuableIntent {
     static let title: LocalizedStringResource = "Start Recording"
     static let description = IntentDescription("Starts a Murmur recording.")
     static let authenticationPolicy: IntentAuthenticationPolicy = .alwaysAllowed
@@ -22,8 +23,9 @@ struct StartRecordingIntent: AppIntent, ForegroundContinuableIntent {
 extension StartRecordingIntent: AudioRecordingIntent {}
 
 /// "Stop Recording" — stops and saves. Never discards: the audio goes into the same save →
-/// transcribe pipeline as the Stop button.
-struct StopRecordingIntent: AppIntent {
+/// transcribe pipeline as the Stop button. `LiveActivityIntent` so it always runs in the app's
+/// process, where the recorder is, and may end the Live Activity from the background.
+struct StopRecordingIntent: AppIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop Recording"
     static let description = IntentDescription(
         "Stops the Murmur recording in progress and saves it for transcription."

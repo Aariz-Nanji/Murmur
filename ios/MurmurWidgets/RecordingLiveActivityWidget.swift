@@ -1,10 +1,19 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
 /// The recording Live Activity, D · Pastel Cards (board U1, Private): charcoal, the dark ink chip
-/// with the red dot and "Recording", and the timer. Nothing about the lecture — no name, no
+/// with the red dot and "Recording", the timer, and Mark. Nothing about the lecture — no name, no
 /// folder — because the Lock Screen is Private (Design D).
+///
+/// - Compact: red dot + timer. Minimal: red dot.
+/// - Expanded (long-press the island): the chip ("Recording"), the timer, and Mark.
+/// - Lock Screen: chip and timer, then the mark count and Mark.
+///
+/// Mark runs `MarkRecordingIntent`, a `LiveActivityIntent`, which performs in the app's process
+/// (where the recorder is) even with the phone locked. There is deliberately no Stop button: the
+/// Action Button's next press, or the app, stops and saves (decision logged 2026-11-14).
 ///
 /// The extension does not compile the app's design files, so the few D tokens it needs are
 /// restated in `LiveActivityTokens` below, by value, from `design-tokens.json`.
@@ -25,6 +34,14 @@ struct RecordingLiveActivityWidget: Widget {
                         .font(.title2.monospacedDigit().weight(.medium))
                         .foregroundStyle(LiveActivityTokens.white)
                         .padding(.trailing, 4)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    HStack {
+                        MarksCount(state: context.state)
+                        Spacer()
+                        MarkButton(state: context.state)
+                    }
+                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
                 RecordingDot(status: context.state.status)
@@ -47,24 +64,77 @@ private enum LiveActivityTokens {
     static let chip = Color(.sRGB, red: 0x1C / 255, green: 0x1C / 255, blue: 0x1C / 255, opacity: 1)
     static let white = Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 1)
     static let red = Color(.sRGB, red: 0xFF / 255, green: 0x6B / 255, blue: 0x5E / 255, opacity: 1)
+    /// Ink on a white control, as the app's own white Mark button draws it.
+    static let ink = Color(.sRGB, red: 0x1A / 255, green: 0x1A / 255, blue: 0x1A / 255, opacity: 1)
+    /// The disabled control fill and the quietest grey allowed on charcoal.
+    static let control = Color(.sRGB, red: 0x3B / 255, green: 0x3B / 255, blue: 0x3B / 255, opacity: 1)
+    static let quiet = Color(.sRGB, red: 0x8F / 255, green: 0x8F / 255, blue: 0x8F / 255, opacity: 1)
 }
 
 private struct LockScreenRecordingView: View {
     let state: RecordingActivityAttributes.ContentState
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            StatusChip(status: state.status)
-            Spacer(minLength: 8)
-            RecordingTimer(state: state)
-                .font(.system(size: 34, weight: .medium).monospacedDigit())
-                .foregroundStyle(LiveActivityTokens.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+        VStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
+                StatusChip(status: state.status)
+                Spacer(minLength: 8)
+                RecordingTimer(state: state)
+                    .font(.system(size: 34, weight: .medium).monospacedDigit())
+                    .foregroundStyle(LiveActivityTokens.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .accessibilityElement(children: .combine)
+            HStack {
+                MarksCount(state: state)
+                Spacer(minLength: 8)
+                MarkButton(state: state)
+            }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 18)
-        .accessibilityElement(children: .combine)
+    }
+}
+
+/// "Mark" — a white rounded control with an ink glyph, as the app's own Mark is drawn. Adds a
+/// mark at this moment, via the app. Disabled unless capturing, so a paused recording's Lock
+/// Screen does not offer something that would not land.
+private struct MarkButton: View {
+    let state: RecordingActivityAttributes.ContentState
+
+    private var isEnabled: Bool { state.status == .recording }
+
+    var body: some View {
+        Button(intent: MarkRecordingIntent()) {
+            HStack(spacing: 6) {
+                Image(systemName: "bookmark.fill")
+                Text("Mark")
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(isEnabled ? LiveActivityTokens.ink : LiveActivityTokens.quiet)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                isEnabled ? LiveActivityTokens.white : LiveActivityTokens.control,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+    }
+}
+
+/// "2 marks", or nothing at none. A count only — never a mark's label.
+private struct MarksCount: View {
+    let state: RecordingActivityAttributes.ContentState
+
+    var body: some View {
+        if let marks = state.marks, marks > 0 {
+            Text(marks == 1 ? "1 mark" : "\(marks) marks")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(LiveActivityTokens.quiet)
+        }
     }
 }
 
