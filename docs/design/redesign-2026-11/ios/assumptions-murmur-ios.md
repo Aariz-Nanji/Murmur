@@ -129,3 +129,46 @@
 - Decided by: the user, via the coordinator
 - Why: recording needs the platform's recognised signal; #FF6B5E, recording only.
 - Rests on: the coordinator's message.
+
+## 2026-11-14 · D · Pastel Cards is the design for every surface, dark only for now
+- Decided by: the user
+- Why: the user's choice; light variants are not needed.
+- Rests on: the coordinator's message.
+
+## 2026-11-14 · Lock-screen privacy is one user setting, default Private
+- Decided by: the user (setting, default); iOS design agent (name, scope, wording)
+- Why: one choice, "Lock Screen & widgets", covers everything visible on a locked phone or the Home Screen: the Live Activity, the Dynamic Island and the Home Screen, Lock Screen and StandBy widgets. Private shows "Recording · 32:10". It also hides the folder, because "Microeconomics" reveals as much as a lecture name.
+- Rejected: separate switches per surface (a privacy choice someone has to make four times will be wrong in one place).
+- Rests on: the coordinator's message.
+
+## 2026-11-14 · Marks can carry an optional word; default Just a tap
+- Decided by: the user (setting, default); iOS design agent (5-second field, chip in the note, Lock Screen marks always just a tap)
+- Why: typing on the Lock Screen needs an unlock, so a word is offered only in the app; a field that disappears by itself costs nothing to ignore.
+- Rests on: CaptureBookmark.label (optional, already in the payload).
+
+## 2026-11-14 · No Stop on the Lock Screen; state only in the Dynamic Island
+- Decided by: the user
+- Why: Mark only on the Lock Screen. Older iOS stays supported, so the island and Live Activity show state words, not transcription progress.
+- Rests on: the coordinator's message. The iOS 26 screen-off design conflicts and is an open question in the brief.
+
+## 2026-11-14 · Privacy copy is non-specific
+- Decided by: the user
+- Why: legal caution, including the recording of minors. The copy says "Murmur is built to keep your lectures private.", describes today honestly (the text goes to a server), and links to details. It never promises where audio or text goes.
+- Rejected: "Audio stays on the device", "Only the transcript is uploaded", "Transcribed on this iPhone" as a promise.
+- Rests on: the coordinator's message; PRODUCT.md "Privacy: commitment or architecture" (open decision).
+
+## 2026-11-14 · The folder is chosen with a cycling Live Activity button; the notification is only the fallback
+- Decided by: iOS design agent, default (from the coordinator's options a, b and c)
+- Why: no unlock needed, visible for the whole lecture, one tap per step through the recent folders; the full list opens the app.
+- Rejected: (b) a start-of-recording notification as the main path (a second alert, hidden buttons, capped count); kept only for when Live Activities are off. (c) a long-press list of folder buttons (undiscoverable, capped).
+- Rests on: App Intents in Live Activities (iOS 17+); the coordinator's message.
+
+## 2026-11-14 · Folder names follow the lecture-name privacy setting
+- Decided by: iOS design agent, default
+- Why: a folder like "Microeconomics" says as much as a lecture name. In Private mode the card is neutral and the folder shows only as a small swatch until a Face ID glance reveals privacy-sensitive text; with names shown, the card takes the folder's pastel.
+- Rests on: the Lock Screen & widgets decision; system redaction of privacy-sensitive Live Activity content (to verify on device).
+
+## 2026-11-14 · Action Button: start on iOS 18+ without unlocking, open the app on iOS 17; a second press marks
+- Decided by: the user (earlier decisions, via the coordinator); iOS design agent (the single "Record or Mark" action)
+- Why: one button, one meaning at a time: start when idle, mark while recording. Stop stays in the app.
+- Rests on: AudioRecordingIntent (iOS 18+), which requires starting a Live Activity.

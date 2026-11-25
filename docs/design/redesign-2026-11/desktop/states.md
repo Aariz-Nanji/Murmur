@@ -8,12 +8,12 @@ Rows cover the states that change what the student sees or can do. "Drawn" names
 |---|---|---|---|---|
 | Ready | "Ready" (green) | Dictation hotkey, offer explanation, two recent lectures with status | Open library ⌘L, Settings… ⌘,, Quit Murmur ⌘Q | Popover artboards, Idle |
 | Speech model downloading | "Getting the speech model" | Download progress from `ModelManager` with size | Settings… | |
-| Speech model failed | "Speech model missing" (amber) | Reason; dictation and transcription unavailable; recordings still saved | "Try again", Settings… | |
+| Speech model failed | "Speech model missing" (hollow-ring badge in D; no amber) | Reason; dictation and transcription unavailable; recordings still saved | "Try again", Settings… | D · Popover & offer: not connected, model missing, disk, no permission |
 | Recording a class | "Recording" (red) | Source, inputs, elapsed, live level, durability line | "Stop and save" | Popover artboards, Recording |
-| Recording, writes failing | "Recording" (red) plus panel | "This recording is not reaching the disk" | "Stop and keep what was saved" | |
+| Recording, writes failing | "Recording" (red) plus panel | "This recording is not reaching the disk" | "Stop and keep what was saved" | D · Popover & offer: not connected, model missing, disk, no permission |
 | Dictating | Unchanged badge | HUD carries the state | — | |
 | Writing up N classes | "Writing up N classes" | Per class: four stages, current one named | Action only when the user must act (see J5) | Popover artboards, Processing |
-| Not connected | "Not connected" (amber) | "This Mac is not connected to Murmur yet" and that recordings wait on this Mac | "Connect this Mac…" | |
+| Not connected | "Not connected" (hollow-ring badge in D; no amber) | "This Mac is not connected to Murmur yet" and that recordings wait on this Mac | "Connect this Mac…" | D · Popover & offer: not connected, model missing, disk, no permission |
 
 ## Meeting offer
 
@@ -21,7 +21,7 @@ Rows cover the states that change what the student sees or can do. "Drawn" names
 |---|---|---|
 | Offer | "{App} call started" / "Record it and write up notes?" | Record, Not now, Never for {App} |
 | Timed out (30 s) | Panel fades | — |
-| No Screen Recording | "Murmur needs permission to hear the call" plus path; "Nothing has been recorded." | Open System Settings, Dismiss |
+| No Screen Recording | "Murmur needs permission to hear the call" plus path; "Nothing has been recorded." | Open System Settings, Dismiss (drawn: D · Popover & offer: not connected, model missing, disk, no permission) |
 | Not enough room | "Not enough disk space" plus minutes | Start anyway, Dismiss |
 | Start failed | "Could not start recording" plus reason | Dismiss |
 
@@ -55,11 +55,11 @@ Rows cover the states that change what the student sees or can do. "Drawn" names
 |---|---|---|
 | Home (nothing selected) | `HomePaneText` headline and subhead, still-working list, recent; C adds the week map | Library: home ×3 |
 | Note | Sections in catalogue order; unknown keys under a derived heading | Library: lecture note ×3 |
-| Transcript toggled | Transcript text in the same column; header and toolbar unchanged | |
+| Transcript toggled | Transcript text in the same column; header and toolbar unchanged | D · Library: transcript while notes are written |
 | No transcript | Transcript control disabled with "No transcript for this lecture yet" as its help | |
-| Notes not written yet | "Notes haven't been written yet." plus transcript if present | |
+| Notes not written yet | "Notes haven't been written yet." plus transcript if present | D · Library: transcript while notes are written |
 | New version failed | Banner above the kept note: reason, date of kept note, "the transcript is safe"; Try again, Read the transcript | Library: failed + writing up ×3 |
-| Regenerate already running | Button reads "Already regenerating" and is disabled | |
+| Regenerate already running | Button reads "Already regenerating" and is disabled ("Already writing notes" while the first version is still being written) | D · Library: transcript while notes are written |
 | Fetch failed | Pane-level error with reason and Retry | |
 | Dark appearance | All of the above in the dark palette | Library: lecture note (dark) ×3 |
 
@@ -112,3 +112,18 @@ The library spec still excludes search and needs updating.
 | Offline | Banner "Can't reach Murmur", local matches only (titles, folders, summary lines), Try again | Search: entry board ×2 |
 | Scoped to a folder | Results from the folder first, then "Search all lectures" | |
 | Server search failed | Banner with the reason and Try again; local matches stay | |
+
+## D · additions on 2026-11-20
+
+- Idle popover gained a manual **Start recording** row (red dot, "Mac audio + mic") under the
+  call-detection line, per the user's decision that the detector misses some calls.
+- D has no amber: "Not connected" and "Speech model missing" use a hollow white ring in the badge
+  and a neutral `#6B6B6B` rim, because lilac means "No folder" and must not mark Mac-level states.
+- Recording red is `#FF6B5E` everywhere, with a 1.5pt `#1C1C1C` ring on white or pastel (the
+  recording popover had used `#D93A3A`; fixed).
+- Card dates use each pastel's own muted ink (cyan `#435C60`, lime `#66674B`, peach `#655742`,
+  salmon `#5B463E`, teal `#3E514D`, lilac `#423645`), each about 4.6:1 on its card, replacing the
+  single `#333333`.
+- Every D Mac board now sets Google Sans Flex; about 190 text nodes had been `system-ui`.
+- Privacy copy: "Audio never leaves this Mac" replaced with "Transcribed on this Mac" (banned
+  phrase, decision of 2026-11-14).
