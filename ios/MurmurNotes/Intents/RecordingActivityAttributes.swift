@@ -22,6 +22,10 @@ struct RecordingActivityAttributes: ActivityAttributes {
         /// exactly as `RecordingSession.elapsed(at:)` counts it.
         var elapsedSeconds: TimeInterval
         var capturedAt: Date
+        /// How many marks the lecture has, so a Mark pressed on the Lock Screen visibly lands.
+        /// A count only — never a mark's label, which could say what the lecture is about.
+        /// Optional so an activity encoded before this field existed still decodes.
+        var marks: Int?
 
         /// The instant the timer would read zero if it had run uninterrupted — what a running
         /// `Text(timerInterval:)` counts up from.

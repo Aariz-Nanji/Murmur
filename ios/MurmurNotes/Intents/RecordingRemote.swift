@@ -3,6 +3,7 @@ import AppIntents
 import Foundation
 import MurmurKit
 import UIKit
+import os
 
 /// The single recording controller that the Action Button, Shortcuts, Siri and the Control Center
 /// control all talk to — and that owns **the app's one `AudioRecorderService`**.
@@ -44,8 +45,12 @@ final class RecordingRemote: RecordingControlling {
     /// The plan for a recording this class started headless, keyed by the session it belongs to.
     private var headlessPlan: (clientId: UUID, plan: CapturePlan)?
 
-    /// Wall-clock time of the last successful start, for the toggle grace window.
+    /// Wall-clock time of the last successful start and stop, for the toggle debounce windows.
+    /// Timing only: whether something *is* recording is always read from `recorder`.
     private var lastStart: Date?
+    private var lastStop: Date?
+
+    private static let log = Logger(subsystem: "com.aariznanji.murmurnotes", category: "ActionButton")
 
     private init() {}
 
@@ -65,13 +70,25 @@ final class RecordingRemote: RecordingControlling {
         pendingForegroundHop = continueInForeground
         defer { pendingForegroundHop = nil }
 
-        switch try await runner.run(command) {
+        let before = runner.activity
+        let decision: RecordingDecision
+        do {
+            decision = try await runner.run(command)
+        } catch {
+            Self.log.error("\(String(describing: command), privacy: .public) from \(String(describing: before), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
+        Self.log.notice("\(String(describing: command), privacy: .public) from \(String(describing: before), privacy: .public) -> \(String(describing: decision), privacy: .public); app \(Self.appStateName, privacy: .public)")
+
+        switch decision {
         case .start:
             return "Recording."
-        case .stop:
+        case .stop, .recoverOrphan:
             return "Stopped. Murmur is saving and transcribing it."
         case .alreadyStarting:
             return "Murmur is already starting a recording."
+        case .alreadyStopped:
+            return "Murmur has just stopped recording."
         case .alreadyRecording:
             return "Murmur is already recording."
         case .nothingToStop:
@@ -92,7 +109,10 @@ final class RecordingRemote: RecordingControlling {
         default: live = .idle
         }
         return RecordingToggle.activity(
-            live: live, secondsSinceStart: lastStart.map { Date().timeIntervalSince($0) }
+            live: live,
+            secondsSinceStart: lastStart.map { Date().timeIntervalSince($0) },
+            secondsSinceStop: lastStop.map { Date().timeIntervalSince($0) },
+            orphanedRecording: liveActivity.hasLeftover
         )
     }
 
@@ -120,10 +140,21 @@ final class RecordingRemote: RecordingControlling {
             await waitForLibrary()
         }
 
-        // The Live Activity goes up *before* the microphone opens. iOS 18 only lets an
-        // `AudioRecordingIntent` record in the background alongside a Live Activity, so it has to
-        // exist by the time input starts; if the start then fails, `sync()` takes it down again.
-        liveActivity.prepareForStart()
+        // The Live Activity goes up *before* the microphone opens, and from right here — inside
+        // the intent's `perform()`, which is the one window in which a background app may request
+        // one (the intents are `LiveActivityIntent`s; see `ToggleRecordingIntent`). iOS 18 only
+        // lets an `AudioRecordingIntent` record in the background alongside a Live Activity, so it
+        // has to exist by the time input starts; if the start then fails, `sync()` takes it down.
+        let hasLiveActivity = liveActivity.prepareForStart()
+        if !hasLiveActivity, UIApplication.shared.applicationState != .active {
+            // Without one, iOS opens the microphone and then hands the app silence (seen in the
+            // simulator: a file that never grew past its header) or stops it outright. Saying so
+            // beats a lecture that turns out, an hour later, to be empty.
+            if #available(iOS 18.0, *) {
+                Self.log.error("no Live Activity for a background start; refusing to record silence")
+                throw RemoteError.liveActivitiesOff
+            }
+        }
         do {
             if let link {
                 switch link.start() {
@@ -140,6 +171,7 @@ final class RecordingRemote: RecordingControlling {
         }
 
         lastStart = Date()
+        lastStop = nil
         liveActivity.sync()
         Self.feedback(.success)
     }
@@ -152,8 +184,39 @@ final class RecordingRemote: RecordingControlling {
             finishHeadless()
         }
         lastStart = nil
+        lastStop = Date()
         liveActivity.sync()
         Self.feedback(.success)
+    }
+
+    /// The process that was recording died (see `RecorderActivity.orphaned`). Its audio is on disk
+    /// as a readable CAF; save it through the same outbox `finish` writes to, and take its Live
+    /// Activity down so the Lock Screen stops claiming a recording.
+    func recoverOrphanedRecording() async {
+        liveActivity.endLeftovers()
+        lastStart = nil
+        lastStop = Date()
+        let extraTime = BackgroundTime(named: "Murmur.recoverRecording")
+        let adopted = await CaptureCoordinator.shared.adoptOrphanedRecordings(
+            excluding: recorder.isCapturing ? recorder.session?.clientId : nil
+        )
+        extraTime.end()
+        Self.log.notice("recovered \(adopted.count, privacy: .public) recording(s) left by a previous process")
+        Self.feedback(.success)
+    }
+
+    // MARK: - Mark
+
+    /// Add a mark to the recording in progress — the Live Activity's Mark button. Does nothing
+    /// when nothing is live, so a stale Lock Screen button cannot create anything.
+    @discardableResult
+    func mark() -> Bool {
+        liveActivity.follow(recorder)
+        guard recorder.isCapturing else { return false }
+        recorder.addBookmark()
+        liveActivity.sync()
+        Self.feedback(.success)
+        return true
     }
 
     // MARK: - Headless
@@ -263,6 +326,15 @@ final class RecordingRemote: RecordingControlling {
         }
     }
 
+    private static var appStateName: String {
+        switch UIApplication.shared.applicationState {
+        case .active: return "active"
+        case .inactive: return "inactive"
+        case .background: return "background"
+        @unknown default: return "unknown"
+        }
+    }
+
     private static func feedback(_ type: UINotificationFeedbackGenerator.FeedbackType) {
         // Only heard with the app in front; in the background the Action Button's own press haptic
         // and the Live Activity appearing or going are the feedback.
@@ -275,6 +347,7 @@ final class RecordingRemote: RecordingControlling {
         case microphoneDenied
         case microphoneNotAskedYet
         case busyTranscribing
+        case liveActivitiesOff
         case couldNotStart(String?)
 
         var localizedStringResource: LocalizedStringResource {
@@ -287,6 +360,8 @@ final class RecordingRemote: RecordingControlling {
                 return "Open Murmur once and allow the microphone, then try again."
             case .busyTranscribing:
                 return "Murmur is still transcribing your last recording. Try again in a moment."
+            case .liveActivitiesOff:
+                return "To record from the Lock Screen, turn on Live Activities for Murmur in Settings, or open Murmur and tap Record."
             case .couldNotStart(let detail?):
                 return "Murmur couldn't start recording: \(detail)"
             case .couldNotStart(nil):
