@@ -15,7 +15,11 @@ struct LibraryView: View {
     /// would be a second source of truth for something the system already owns.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var recorder = AudioRecorderService()
+    /// The app's one recorder, owned by `RecordingRemote` so the Action Button and Shortcuts drive
+    /// the same instance this screen does.
+    @State private var recorder = RecordingRemote.shared.recorder
+    /// How Action Button / Shortcuts commands reach `startRecording` and `finishRecording`.
+    @State private var remoteLink = RecordingRemote.Link()
     @State private var isRecording = false
     @State private var error: String?
     /// Non-nil while a finished recording is being transcribed. Design §4 requires progress be
@@ -281,6 +285,18 @@ struct LibraryView: View {
         // The other arrival: a cold launch, where the scene delegate posted the intent before
         // this view existed and there is no change to observe.
         .task { handleShortcut() }
+        // Action Button, Shortcuts and Siri run the same start and stop as the buttons.
+        .task {
+            remoteLink.attach(
+                start: {
+                    guard transcribingProgress == nil else { return .busyTranscribing }
+                    startRecording()
+                    return recorder.isCapturing ? .started : .failed
+                },
+                stop: { finishRecording() },
+                adopt: { plan = $0 }
+            )
+        }
         // One place, rather than a call beside each assignment to `folders`: the home-screen menu
         // has to agree with the folder list.
         .onChange(of: folders) { _, current in

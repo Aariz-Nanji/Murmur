@@ -111,6 +111,9 @@ Last updated: 2026-11-20. Branch `main`, HEAD is the latest commit on `main` (pu
 | 2026-11-14 | (21) New iOS feature: pressing the Action Button starts a recording, with an active Lock Screen Live Activity. On iOS 18+ this uses AudioRecordingIntent; on iOS 17 it opens the app already recording. A notification or Live Activity lets you choose the folder. While recording, a Mark button in the Live Activity bookmarks from the Lock Screen, and the Action Button also marks | Fast capture from the Lock Screen | **user** |
 | 2026-11-14 | (22) iOS has no dropdown in notifications or Live Activities. Folder choice uses App Intent buttons (cycle through recent folders, or a few recent folders plus "Choose…" which opens the app). The designer is drawing it | Platform limit | Claude note, unconfirmed |
 | 2026-11-14 | (23) "Do the six stored tint names map one-to-one?" is answered by the canonical tint mapping. Resolved | See canonical mapping above | Claude |
+| 2026-11-24 | (24) Action Button gesture: **one activation starts recording, the recording keeps going after the button is released, the next activation stops and saves it** (normal save path: outbox, then transcription). Supersedes "while recording, the Action Button adds a mark"; Mark lives on the Live Activity. The activation is the system press-and-hold, which fires the intent once; there is no release-event API, so Murmur does not implement "record only while held" and nothing stops on release | Explicit gesture spec | **user** |
+| 2026-11-24 | (25) The recording intents (Start or Stop, Start, Stop, Mark) are `LiveActivityIntent`s as well as `AudioRecordingIntent`s (iOS 18+). Without `LiveActivityIntent` the background Live Activity request was refused ("Requester is not foreground") and the background microphone then recorded nothing | Root cause of the simulator mic freeze | Claude, verified in the iOS 27.2 simulator |
+| 2026-11-24 | (26) A toggle within 1.5 s of a start or a stop is ignored (debounce). After a crash or kill mid-recording, the next toggle saves the recording from disk and takes the stale Live Activity down instead of starting a new one | Double-fire safety; the Lock Screen still says "Recording" | Claude, unconfirmed |
 
 ---
 
@@ -328,6 +331,22 @@ Run against `build/Murmur.app`, not `swift run`. Full wording is in the plan's `
 
 Extra eyes-on carried from the ledger (rows 15, 30, 37): font registration in a signed bundle; long folder names; 4-digit counts; VoiceOver order; selected-row fill vs system accent; whether `Font(CTFont)` carries tabular figures into SwiftUI (only NSFont is measured).
 
+### iOS Action Button: device-only checks (iPhone 15 Pro or later, iOS 18+)
+
+The simulator run on 2026-11-24 covered the rest (see section 9). These need a real phone:
+
+| # | Check |
+|---|---|
+| A1 | Settings › Action Button › Shortcut › Murmur › Start or Stop Recording. Press and hold the physical button: recording starts once; let go and it keeps recording |
+| A2 | Phone locked with a passcode (not just asleep): press, then speak for a minute. The audio has your voice in it (the simulator mic proves only that bytes are written) |
+| A3 | Locked: the Lock Screen shows the Live Activity (red dot, "Recording", timer, Mark) with no lecture or folder name |
+| A4 | Second press while locked stops and saves: the Live Activity goes, and the lecture appears in the library as saved / transcribing |
+| A5 | Dynamic Island: compact red dot + timer; minimal red dot (with another activity running); long-press expands to "Recording", timer, Mark. Mark adds a mark |
+| A6 | Settings › Action Button › Controls › Murmur "Start or Stop Recording" control behaves the same as the shortcut |
+| A7 | Live Activities switched off for Murmur: a locked press says to turn them on, and records nothing silently |
+| A8 | Force-quit Murmur mid-recording from the app switcher, then press: the recording is saved and the stale Live Activity goes |
+| A9 | iOS 17 device (no Action Button control): the Shortcut opens Murmur and starts recording there |
+
 ---
 
 ## 9. Session history (append only)
@@ -357,3 +376,10 @@ Extra eyes-on carried from the ledger (rows 15, 30, 37): font registration in a 
 - Fixed in existing D boards: 27 texts with banned privacy phrases ("Audio never leaves this Mac", "Never uploaded", "The audio never leaves your device"); 45 Mac card dates from `#333333` to each pastel's ink; ~190 Mac text nodes from system-ui to Google Sans Flex (a background agent did the same on the website D boards); recording red `#D93A3A` → `#FF6B5E` with ink ring; Mac idle popover gained "Start recording".
 - New boards: iOS F1 Settings › Folders, F2 New folder (subject chips + note-shape preview from `noteSchemaFor`), F3 empty first-run library, F4 transcript with "New version coming", F5 recording paused by a call, F6 microphone denied/restricted, plus a row label. Mac: popover/offer states (not connected, speech model failed, disk failing, no Screen Recording permission) and Library transcript while notes are written.
 - Intent and Impeccable skills were not available in this session; their rules were applied by hand from `PRODUCT.md` (impeccable schema) and the design docs. Contrast checked with a WCAG script: all per-pastel inks ≥ 4.6:1; `#929292` on `#2F2F2F` is 4.30 (fails), so new boards use `#A3A3A3` there.
+
+### 2026-11-24
+- Fixed the iPhone Action Button recording on `feature/ios-action-button`, then merged it into `release/ios-0.1-design-d`. Gesture spec and root cause in decisions 24-26.
+- Root cause: the intents were only `AudioRecordingIntent`s. Run from Shortcuts or the Action Button with Murmur in the background, ActivityKit refused the Live Activity ("Requester is not targeted by an activity request assertion … Requester is not foreground"). With no Live Activity the background microphone opened but nothing was written: the CAF stayed at its 4 KB header, which is the "frozen" mic. Adding `LiveActivityIntent` gives the request assertion; the activity now starts inside `perform()` before the mic opens. A second bug was also fixed: the old leftover-cleanup ended *every* activity from a detached task, which could take down the one just started.
+- Also: the toggle reads the real recorder every press; 1.5 s debounce after start and stop; a press after a crash or kill saves the orphaned recording and ends its stale Live Activity; Mark button on the Live Activity (`MarkRecordingIntent`) with a mark count; `os.Logger` lines under subsystem `com.aariznanji.murmurnotes`, categories `ActionButton` and `LiveActivity`.
+- Simulator (iPhone 18 Pro, iOS 27.2), driven from a scratch XCUITest runner pressing `XCUIDevice.Button.action` after setting Settings › Action Button to the Murmur shortcut: start and stop from a cold launch, unlocked and locked; the outbox entry is written at stop and transcription begins; the Lock Screen and Dynamic Island (compact, expanded) Live Activity; Mark from the island; kill mid-recording, then a press recovers it; app in front, both presses route through the library's own Record and Stop. Unit tests: 20/20 `RecordingToggleTests`.
+- Device-only checks are listed in section 8 ("iOS Action Button").

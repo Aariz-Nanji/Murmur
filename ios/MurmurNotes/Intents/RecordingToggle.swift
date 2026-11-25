@@ -1,0 +1,199 @@
+import Foundation
+
+// MARK: - The gesture, stated once
+//
+// **One activation starts. The next activation stops and saves. Releasing the button does
+// nothing.**
+//
+// The Action Button's activation *is* the system's press-and-hold: iOS waits for the hold, fires
+// the assigned intent exactly once, and tells the app nothing else — not when the finger lands,
+// not how long it stays, not when it lifts. There is no API for a release event, so "record only
+// while the button is held" (walkie-talkie style) cannot be built, and Murmur deliberately does
+// not try to approximate it. A recording that stopped when the button came up would also be the
+// wrong product: a lecture is an hour long and the phone goes back in a pocket.
+//
+// So every command here is a discrete, one-shot event, and the recording's state lives in the
+// recorder, not in the button.
+
+/// What a press of the Action Button (or a Shortcut, or Siri) should do, decided from what the
+/// recorder is doing right now.
+///
+/// Pure and dependency-free on purpose: this file is compiled into the app **and** into
+/// `MurmurNotesTests`, which is a logic-test bundle with no host app, so the rules below are
+/// tested without AVFoundation, MurmurKit or a simulator microphone.
+enum RecorderActivity: Equatable, Sendable {
+    case idle
+    /// A start has been asked for and has not finished yet — the app is opening (iOS 17), or the
+    /// recorder has been live for less than `RecordingToggle.debounceSeconds`.
+    case starting
+    /// A recording was stopped less than `RecordingToggle.debounceSeconds` ago.
+    case justStopped
+    case recording
+    /// Paused by the user from the recording screen.
+    case paused
+    /// Paused by the system — a phone call, Siri.
+    case interrupted
+    /// A recording was running in a process that is gone — iOS killed Murmur mid-lecture, or it
+    /// crashed — and this process has no recorder for it. Its audio is on disk (the CAF survives a
+    /// kill) and its Live Activity is still on the Lock Screen saying "Recording". The person
+    /// pressing the button is looking at that, so a press means "stop", not "start another".
+    case orphaned
+}
+
+enum RecordingCommand: Equatable, Sendable {
+    /// One button for both: the Action Button's command.
+    case toggle
+    case start
+    case stop
+}
+
+enum RecordingDecision: Equatable, Sendable {
+    case start
+    /// Stop the live recording and hand it to the normal save → outbox → transcribe path.
+    case stop
+    /// Take down the orphaned recording's Live Activity and save its audio from disk through the
+    /// same outbox. What a stop means when the process that was recording has died.
+    case recoverOrphan
+    /// A second press while the first is still starting. Ignored, so one press never makes two
+    /// recordings and a double press never stops a lecture a second after it began.
+    case alreadyStarting
+    /// A toggle right after a stop. Ignored, so a double press never stops a lecture and then
+    /// immediately starts an empty one.
+    case alreadyStopped
+    /// Start asked for while a recording is already live (recording, paused or interrupted).
+    case alreadyRecording
+    /// Stop asked for with nothing live.
+    case nothingToStop
+}
+
+enum RecordingToggle {
+
+    /// How long after a start or a stop a *toggle* is still treated as part of that press.
+    ///
+    /// The Action Button is press-and-hold, so a deliberate second activation inside 1.5 s is not
+    /// a thing people do; a duplicated delivery of the same activation, or a nervous double press,
+    /// is. Stopping a lecture one second in costs the lecture; ignoring the press costs nothing.
+    /// The explicit Start and Stop commands are not subject to this — they say what they mean.
+    static let debounceSeconds: TimeInterval = 1.5
+
+    static func decide(_ command: RecordingCommand, activity: RecorderActivity) -> RecordingDecision {
+        switch activity {
+        case .starting:
+            // Every command, explicit Stop included: during the start window there may be nothing
+            // to stop yet (iOS 17 is still opening the app), and the press is far likelier to be a
+            // duplicate of the one that started it than a considered "stop".
+            return .alreadyStarting
+
+        case .justStopped:
+            switch command {
+            case .toggle: return .alreadyStopped
+            case .start: return .start
+            case .stop: return .nothingToStop
+            }
+
+        case .idle:
+            return command == .stop ? .nothingToStop : .start
+
+        case .orphaned:
+            // An explicit Start is honoured — the orphan is saved from disk either way, by the
+            // library's next refresh — but a toggle or a Stop is about the recording the Lock
+            // Screen still shows.
+            return command == .start ? .start : .recoverOrphan
+
+        // Interrupted and paused stop like recording does, and all three keep everything recorded
+        // so far: `stop()` closes the file with whatever was written before the call or the
+        // pause. A press during a phone call is a person saying "I'm done", and resuming against
+        // a call that still owns the microphone would fail anyway.
+        case .recording, .paused, .interrupted:
+            return command == .start ? .alreadyRecording : .stop
+        }
+    }
+
+    /// What the recorder is doing, as a command should see it.
+    ///
+    /// - `live` is read from the recorder itself, never from a flag of our own, so a second press
+    ///   always sees the recording the first one started — whichever screen, intent or relaunch
+    ///   started it.
+    /// - `orphanedRecording` is true when the recorder is idle but a recording from a dead process
+    ///   is still showing (see `RecorderActivity.orphaned`).
+    /// - A recording live for less than the debounce window is `.starting`; an idle recorder that
+    ///   stopped inside it is `.justStopped`.
+    static func activity(
+        live: RecorderActivity,
+        secondsSinceStart: TimeInterval?,
+        secondsSinceStop: TimeInterval? = nil,
+        orphanedRecording: Bool = false
+    ) -> RecorderActivity {
+        switch live {
+        case .recording:
+            if let secondsSinceStart, secondsSinceStart >= 0, secondsSinceStart < debounceSeconds {
+                return .starting
+            }
+            return .recording
+        case .idle:
+            if orphanedRecording { return .orphaned }
+            if let secondsSinceStop, secondsSinceStop >= 0, secondsSinceStop < debounceSeconds {
+                return .justStopped
+            }
+            return .idle
+        default:
+            return live
+        }
+    }
+}
+
+/// The one recorder the app has, seen through the things a command can ask of it.
+///
+/// `RecordingRemote` is the real one. Tests use a fake.
+@MainActor
+protocol RecordingControlling: AnyObject {
+    /// What the recorder is doing, *including* the debounce windows and an orphan.
+    var activity: RecorderActivity { get }
+    /// Start a recording. May suspend — on iOS 17 it waits for the app to come to the front.
+    func beginRecording() async throws
+    /// Stop and hand the audio to the save → transcribe pipeline. Never discards.
+    func endRecording()
+    /// Save a recording whose process died (see `RecorderActivity.orphaned`) and take its Live
+    /// Activity down. Never discards.
+    func recoverOrphanedRecording() async
+}
+
+/// Runs commands against a `RecordingControlling`, and owns the one piece of state that cannot
+/// live in the recorder: "a start is in flight".
+///
+/// That flag is the double-start guard. `beginRecording()` can suspend (the iOS 17 path waits for
+/// the app to open), and a second press delivered during that suspension would otherwise see an
+/// idle recorder and start again. Everything else — recording or not — is read from the recorder
+/// at the moment of the press.
+@MainActor
+final class RecordingCommandRunner {
+
+    private unowned let controller: any RecordingControlling
+    private(set) var isStarting = false
+
+    init(controller: any RecordingControlling) {
+        self.controller = controller
+    }
+
+    var activity: RecorderActivity {
+        isStarting ? .starting : controller.activity
+    }
+
+    @discardableResult
+    func run(_ command: RecordingCommand) async throws -> RecordingDecision {
+        let decision = RecordingToggle.decide(command, activity: activity)
+        switch decision {
+        case .start:
+            isStarting = true
+            defer { isStarting = false }
+            try await controller.beginRecording()
+        case .stop:
+            controller.endRecording()
+        case .recoverOrphan:
+            await controller.recoverOrphanedRecording()
+        case .alreadyStarting, .alreadyStopped, .alreadyRecording, .nothingToStop:
+            break
+        }
+        return decision
+    }
+}
