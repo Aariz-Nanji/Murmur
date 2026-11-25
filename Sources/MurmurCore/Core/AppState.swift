@@ -122,7 +122,7 @@ public final class AppState {
         applyActivationPolicy()
         engine.start()
         meetingWatcher.start()
-        if !settings.hasCompletedOnboarding || !engine.permissions.allGranted {
+        if OnboardingFlow.shouldPresentAtLaunch(hasCompletedOnboarding: settings.hasCompletedOnboarding) {
             isShowingOnboarding = true
         }
         recoverMeetings()
