@@ -1,0 +1,523 @@
+import SwiftUI
+import MurmurKit
+
+/// Search, as drawn on p-3-0 "S1 Search entry" and "S2 Search typing, live results".
+///
+/// ### What it searches today, said on the screen
+///
+/// Lecture titles, folder names and each lecture's summary line — everything the phone already
+/// holds. Note text and transcripts need the server search endpoint (the redesign plan's Phase S,
+/// `GET /api/search`), which does not exist yet, so this screen does not offer them and says so
+/// rather than implying it looked. When that endpoint ships, its results join these as "In notes"
+/// and "In transcripts" groups under the same field.
+///
+/// Matching is case- and accent-insensitive, from the second character, after a 150ms pause in
+/// typing (design-tokens.json › motion.searchDebounce). Nothing animates as results change.
+struct SearchView: View {
+
+    let folders: [Folder]
+    /// What the library already has on screen, searched immediately.
+    let localCaptures: [CaptureSummary]
+    /// Recordings still on this phone: matched by title only, and labelled so.
+    let waiting: [QueuedCapture]
+    let isOffline: Bool
+    /// The whole library, fetched once when the screen opens (the library may be showing one
+    /// folder). Falls back to `localCaptures` when the server cannot be reached.
+    let loadAll: () async -> [CaptureSummary]
+    /// Pre-filled text, for the debug gallery's results page. Nil in the app.
+    var initialQuery: String? = nil
+
+    @Environment(\.murmurTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @State private var query = ""
+    /// The query results are computed for, 150ms behind `query`.
+    @State private var settled = ""
+    @State private var scope: Folder?
+    @State private var everything: [CaptureSummary]?
+    @State private var recent: [String] = RecentSearches.load()
+    @FocusState private var isFieldFocused: Bool
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .top) {
+                FrostedBackdrop()
+
+                VStack(alignment: .leading, spacing: 0) {
+                    fieldRow
+                        .padding(.horizontal, PastelMetrics.screenMargin)
+                        .padding(.top, 12)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if isOffline {
+                                OfflineBar(message: "You’re offline. Searching what is on this phone: titles, folders and summaries.")
+                                    .padding(.top, 12)
+                            }
+                            if settled.count < 2 {
+                                entry
+                            } else {
+                                results
+                            }
+                        }
+                        .padding(.horizontal, PastelMetrics.screenMargin)
+                        .padding(.bottom, 40)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollIndicators(.hidden)
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+        }
+        .task { everything = await loadAll() }
+        .task(id: query) {
+            // Debounce: results follow the typing 150ms behind, so a fast typist is not shown a
+            // flicker of intermediate result sets.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            settled = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        .onAppear {
+            if let initialQuery { query = initialQuery }
+            isFieldFocused = true
+        }
+    }
+
+    // MARK: - The field
+
+    private var fieldRow: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(theme.palette.ink)
+                    .accessibilityHidden(true)
+
+                if let scope {
+                    Button {
+                        self.scope = nil
+                    } label: {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 3).fill(theme.palette.fill(for: scope.displayTint))
+                                .frame(width: 10, height: 10)
+                            Text(scope.name).murmurText(.stateChip).lineLimit(1)
+                            Image(systemName: "xmark").font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(theme.palette.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(theme.palette.chipFill, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Searching in \(scope.name). Remove")
+                }
+
+                TextField(
+                    "",
+                    text: $query,
+                    prompt: Text("Titles, folders, summaries").foregroundStyle(theme.palette.inkMuted)
+                )
+                .murmurText(.row)
+                .foregroundStyle(theme.palette.ink)
+                .tint(theme.palette.ink)
+                .focused($isFieldFocused)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .onSubmit { remember(query) }
+                .accessibilityLabel("Search lectures")
+
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(theme.palette.inkMuted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, query.isEmpty ? 16 : 4)
+            .frame(minHeight: PastelMetrics.controlSize)
+            .background(
+                theme.palette.control,
+                in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+            )
+
+            Button("Cancel") { dismiss() }
+                .murmurText(.row)
+                .foregroundStyle(theme.palette.ink)
+                .frame(minHeight: 44)
+        }
+    }
+
+    // MARK: - Before typing
+
+    @ViewBuilder
+    private var entry: some View {
+        Text("Searches lecture titles, folders and summaries on this phone. Note text and transcripts aren’t searched yet.")
+            .murmurText(.footnote)
+            .foregroundStyle(theme.palette.inkQuiet)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 12)
+
+        if !recent.isEmpty {
+            HStack {
+                Text("Recent")
+                    .murmurText(.sectionHeading)
+                    .foregroundStyle(theme.palette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Clear") {
+                    recent = []
+                    RecentSearches.save([])
+                }
+                .murmurText(.captionMuted)
+                .foregroundStyle(theme.palette.ink)
+                .frame(minHeight: 44)
+            }
+            .padding(.top, 22)
+
+            ForEach(recent, id: \.self) { term in
+                Button {
+                    query = term
+                } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "clock")
+                            .font(.system(size: 15))
+                            .foregroundStyle(theme.palette.inkQuiet)
+                        Text(term)
+                            .murmurText(.row)
+                            .foregroundStyle(theme.palette.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(theme.palette.hairline).frame(height: 1)
+                }
+                .accessibilityLabel("Recent search, \(term)")
+            }
+        }
+
+        if !folders.isEmpty {
+            Text("Search in a folder")
+                .murmurText(.sectionHeading)
+                .foregroundStyle(theme.palette.ink)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 26)
+                .padding(.bottom, 4)
+
+            FlowLayout(spacing: 8) {
+                ForEach(folders) { folder in
+                    FilterChip(
+                        title: folder.name,
+                        tint: folder.displayTint,
+                        isSelected: scope?.id == folder.id
+                    ) {
+                        scope = scope?.id == folder.id ? nil : folder
+                        isFieldFocused = true
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Results
+
+    private var pool: [CaptureSummary] {
+        let all = everything ?? localCaptures
+        guard let scope else { return all }
+        return all.filter { $0.folderId == scope.id }
+    }
+
+    private var titleMatches: [CaptureSummary] {
+        pool.filter { matches($0.title) }
+    }
+
+    private var summaryMatches: [CaptureSummary] {
+        pool.filter { !matches($0.title) && matches($0.noteSummary ?? "") }
+    }
+
+    private var folderMatches: [Folder] {
+        scope == nil ? folders.filter { matches($0.name) } : []
+    }
+
+    private var waitingMatches: [QueuedCapture] {
+        scope == nil ? waiting.filter { matches($0.payload.title) } : []
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        let lectures = Set(titleMatches.map(\.id)).union(summaryMatches.map(\.id)).count
+            + waitingMatches.count
+        let total = titleMatches.count + summaryMatches.count + folderMatches.count + waitingMatches.count
+
+        if total == 0 {
+            noResults
+        } else {
+            Text("\(total) \(total == 1 ? "match" : "matches") in \(lectures) \(lectures == 1 ? "lecture" : "lectures")")
+                .murmurText(.footnote)
+                .foregroundStyle(theme.palette.inkQuiet)
+                .padding(.top, 12)
+                .padding(.bottom, 4)
+
+            if !folderMatches.isEmpty {
+                groupHeading("Folders")
+                ForEach(folderMatches) { folder in
+                    Button {
+                        scope = folder
+                    } label: {
+                        HStack(spacing: 12) {
+                            RoundedRectangle(cornerRadius: 3).fill(theme.palette.fill(for: folder.displayTint))
+                                .frame(width: 12, height: 12)
+                            highlighted(folder.name, style: .row, emphasis: theme.palette.fill(for: folder.displayTint))
+                                .foregroundStyle(theme.palette.ink)
+                            Spacer(minLength: 8)
+                            Text("\(folder.captureCount)")
+                                .murmurText(.cardMeta)
+                                .foregroundStyle(theme.palette.inkQuiet)
+                        }
+                        .frame(minHeight: 52)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Folder \(folder.name), \(folder.captureCount) lectures. Search in it")
+                }
+            }
+
+            if !titleMatches.isEmpty {
+                groupHeading("Lectures")
+                VStack(spacing: PastelMetrics.cardGap) {
+                    ForEach(titleMatches) { capture in
+                        NavigationLink {
+                            CaptureDetailView(summary: capture)
+                        } label: {
+                            titleResult(capture)
+                        }
+                        .buttonStyle(PressedFill())
+                    }
+                }
+            }
+
+            if !summaryMatches.isEmpty {
+                groupHeading("In summaries")
+                ForEach(summaryMatches) { capture in
+                    NavigationLink {
+                        CaptureDetailView(summary: capture)
+                    } label: {
+                        snippetResult(capture)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !waitingMatches.isEmpty {
+                groupHeading("On this phone")
+                ForEach(waitingMatches, id: \.payload.clientId) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        highlighted(item.payload.title, style: .row, emphasis: theme.palette.ink)
+                            .foregroundStyle(theme.palette.ink)
+                        Text("Saved on this phone · title only")
+                            .murmurText(.footnote)
+                            .foregroundStyle(theme.palette.inkQuiet)
+                    }
+                    .padding(.vertical, 10)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+
+            Text("Note text and transcripts weren’t searched. That needs Murmur’s server search, which isn’t available yet.")
+                .murmurText(.footnote)
+                .foregroundStyle(theme.palette.inkQuiet)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 24)
+        }
+    }
+
+    private var noResults: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("No lectures match “\(settled)”.")
+                .murmurText(.cardTitleWide)
+                .foregroundStyle(theme.palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Searched the titles, folders and summaries of \(pool.count) \(pool.count == 1 ? "lecture" : "lectures"). Note text and transcripts aren’t searched yet.")
+                .murmurText(.captionMuted)
+                .foregroundStyle(theme.palette.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Check the spelling, or try a word from the lecture’s title.")
+                .murmurText(.captionMuted)
+                .foregroundStyle(theme.palette.inkQuiet)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 28)
+    }
+
+    private func groupHeading(_ title: String) -> some View {
+        Text(title)
+            .murmurText(.sectionHeading)
+            .foregroundStyle(theme.palette.ink)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, 22)
+            .padding(.bottom, 8)
+    }
+
+    /// A title match as a filled card in its folder's pastel, the matched word semibold and
+    /// underlined in ink.
+    private func titleResult(_ capture: CaptureSummary) -> some View {
+        let tint = theme.tint(forFolder: capture.folderId, in: folders)
+        let folder = folders.first { $0.id == capture.folderId }?.name ?? "No folder"
+        return VStack(alignment: .leading, spacing: 4) {
+            highlighted(capture.title, style: .cardTitleGrid, emphasis: theme.palette.inkOnCard, underline: true)
+                .foregroundStyle(theme.palette.inkOnCard)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("\(folder) · \(CardMetaText.stamp(for: capture.startedAt))")
+                .murmurText(.cardMeta)
+                .foregroundStyle(theme.palette.mutedInk(on: tint))
+        }
+        .padding(PastelMetrics.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            theme.palette.fill(for: tint),
+            in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        )
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A summary match: the lecture and section in `quiet`, then the line with the matched word
+    /// semibold in the folder's pastel.
+    private func snippetResult(_ capture: CaptureSummary) -> some View {
+        let tint = theme.tint(forFolder: capture.folderId, in: folders)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 3).fill(theme.palette.fill(for: tint))
+                    .frame(width: 10, height: 10)
+                Text("\(capture.title) · Summary")
+                    .murmurText(.footnote)
+                    .foregroundStyle(theme.palette.inkQuiet)
+                    .lineLimit(1)
+            }
+            highlighted(capture.noteSummary ?? "", style: .captionMuted, emphasis: theme.palette.fill(for: tint))
+                .foregroundStyle(theme.palette.inkBody)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.palette.hairline).frame(height: 1)
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Matching
+
+    private func matches(_ text: String) -> Bool {
+        guard settled.count >= 2 else { return false }
+        return text.range(of: settled, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+    }
+
+    /// `text` with every occurrence of the query semibold (and underlined on a card), sized for the
+    /// current Dynamic Type setting so the emphasis scales with the rest of the line.
+    private func highlighted(
+        _ text: String, style: MurmurTextStyle, emphasis: Color, underline: Bool = false
+    ) -> some View {
+        var attributed = AttributedString(text)
+        let size = style.scaledSize(for: typeSize)
+        let bold = Font(MurmurFontFace.semibold.uiFont(fixedSize: size))
+        var searchStart = text.startIndex
+        while settled.count >= 2,
+              let range = text.range(
+                of: settled, options: [.caseInsensitive, .diacriticInsensitive],
+                range: searchStart..<text.endIndex
+              ) {
+            if let lower = AttributedString.Index(range.lowerBound, within: attributed),
+               let upper = AttributedString.Index(range.upperBound, within: attributed) {
+                attributed[lower..<upper].font = bold
+                attributed[lower..<upper].foregroundColor = emphasis
+                if underline { attributed[lower..<upper].underlineStyle = .single }
+            }
+            searchStart = range.upperBound
+        }
+        return Text(attributed).murmurText(style)
+    }
+
+    private func remember(_ term: String) {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return }
+        recent = RecentSearches.adding(trimmed, to: recent)
+        RecentSearches.save(recent)
+    }
+}
+
+/// The last three searches, on this phone only.
+private enum RecentSearches {
+    private static let key = "murmur.search.recent"
+
+    static func load() -> [String] {
+        UserDefaults.standard.stringArray(forKey: key) ?? []
+    }
+
+    static func save(_ terms: [String]) {
+        UserDefaults.standard.set(terms, forKey: key)
+    }
+
+    static func adding(_ term: String, to terms: [String]) -> [String] {
+        Array(([term] + terms.filter { $0.caseInsensitiveCompare(term) != .orderedSame }).prefix(3))
+    }
+}
+
+/// Chips that wrap onto as many lines as they need.
+struct FlowLayout: Layout {
+
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions().width
+        return arrange(width: width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let arranged = arrange(width: bounds.width, subviews: subviews)
+        for (index, subview) in subviews.enumerated() {
+            let point = arranged.origins[index]
+            subview.place(
+                at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
+                proposal: ProposedViewSize(arranged.sizes[index])
+            )
+        }
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, origins: [CGPoint], sizes: [CGSize]) {
+        var origins: [CGPoint] = []
+        var sizes: [CGSize] = []
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            var size = subview.sizeThatFits(.unspecified)
+            size.width = min(size.width, width)
+            if x > 0, x + size.width > width {
+                x = 0
+                y += lineHeight + spacing
+                lineHeight = 0
+            }
+            origins.append(CGPoint(x: x, y: y))
+            sizes.append(size)
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return (CGSize(width: widest, height: y + lineHeight), origins, sizes)
+    }
+}

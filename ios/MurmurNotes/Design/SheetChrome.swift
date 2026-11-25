@@ -1,30 +1,23 @@
 import SwiftUI
 import MurmurKit
 
-/// The furniture the presented screens are built from — Folders, Settings, and the folder editor.
+/// The furniture every presented screen is built from — sheets, headings, grouped rows, buttons
+/// and the tint swatches.
 ///
-/// These three are one screen repeated: a dark frosted surface, a 46pt title with a Done pill
-/// opposite it, labelled groups, and rows laid out in fixed lanes. Written once here rather than
-/// three times in three files, because the thing that makes them read as one app is that the
-/// swatch lane is the same width and the Done pill is the same pill — and three copies of those
-/// numbers drift the first time one screen is adjusted.
+/// Shared so that Settings, Folders, the folder editor and the move sheet are one system, and so
+/// that moving the app to D · Pastel Cards was a change to this file rather than to each of them:
+/// several of those screens are drawn only through these pieces, and they took the new design from
+/// here without being edited.
 ///
-/// Every colour comes from `\.murmurTheme`. There is no colour literal in this file; see
-/// `MurmurPalette`, which is the only place one may appear.
+/// D values (DESIGN.md › Settings rows, Buttons, Shapes): groups on `raised` at radius 14 with no
+/// border; group labels 15pt in `faint` on charcoal; a primary button is white with an ink label,
+/// 56pt tall at radius 14; a secondary button is `control` with a white label; nothing casts a
+/// shadow.
 
-// MARK: - The surface
+// MARK: - Sheets
 
 extension View {
-    /// The frosted dark surface a presented screen sits on, with its sheet presentation settled.
-    ///
-    /// `FrostedBackdrop` behind and `frostedGrain()` over the top, in that order, which is the same
-    /// sandwich the library uses and is what makes a sheet look like a piece of this app rather
-    /// than a system card that happens to be dark. Both halves withdraw under
-    /// `accessibilityReduceTransparency` — see those types — leaving a flat, opaque `ground`.
-    ///
-    /// `presentationBackground` is not optional decoration: a sheet is presented into its own
-    /// hosting controller, and without it the system draws a light grey material *behind* this
-    /// view's own background, which shows as a pale halo at the corner radius.
+    /// Present this view as a Murmur sheet: charcoal ground, the D corner radius, no system grabber.
     func murmurSheet(detents: Set<PresentationDetent> = [.large]) -> some View {
         modifier(MurmurSheet(detents: detents))
     }
@@ -41,50 +34,34 @@ private struct MurmurSheet: ViewModifier {
             FrostedBackdrop()
             content
         }
-        .frostedGrain()
         .presentationBackground(theme.palette.ground)
         .presentationDetents(detents)
-        // The system's indicator is drawn in a fixed system grey no theme can reach. Ours is
-        // `SheetGrabHandle`, in `hairline`.
         .presentationDragIndicator(.hidden)
         .presentationCornerRadius(theme.metrics.sheetRadius)
     }
 }
 
-/// The little capsule at the top of a sheet, in a colour a theme can reach.
+/// The handle at the top of a sheet.
 struct SheetGrabHandle: View {
 
     @Environment(\.murmurTheme) private var theme
 
     var body: some View {
         Capsule()
-            .fill(theme.palette.hairline)
+            .fill(theme.palette.stagePending)
             .frame(width: 40, height: 5)
             .padding(.top, 10)
             .padding(.bottom, 18)
-            // Decoration. VoiceOver reaching it would announce an unlabelled image between the
-            // sheet opening and its heading.
             .accessibilityHidden(true)
     }
 }
 
-// MARK: - The heading
+// MARK: - Headings
 
-/// A presented screen's title, its one line of context, and the way out.
-///
-/// The Done pill sits beside the title rather than in a navigation bar, because these screens have
-/// no navigation bar — a system bar above a 46pt title is a second, empty header. It is also the
-/// only way out on a sheet for someone who cannot make the drag-to-dismiss gesture, which is why
-/// it is a real 44pt target rather than a text button.
-///
-/// Laid out as title-and-subtitle on the left with the pill pinned top-right, and the pill is
-/// `.top`-aligned deliberately: at accessibility text sizes the title wraps to two or three lines,
-/// and a centred pill would drift down the screen away from the corner people reach for.
+/// A presented screen's title, with Done beside it.
 struct ScreenHeading: View {
 
     let title: String
-    /// One line saying what this screen is holding — "4 folders · 28 recordings filed". Nil where
-    /// there is nothing true to say, which is better than a line of filler.
     let subtitle: String?
     let onDone: () -> Void
 
@@ -96,23 +73,15 @@ struct ScreenHeading: View {
                 Text(title)
                     .murmurText(.screenTitle)
                     .foregroundStyle(theme.palette.ink)
-                    // Wraps and then shrinks, the same pairing the library's title uses. The style
-                    // caps at 72pt; `minimumScaleFactor` is what stops "Settings" at
-                    // `accessibility5` pushing the first group off the bottom of the phone.
                     .lineLimit(2)
                     .minimumScaleFactor(0.55)
                     .fixedSize(horizontal: false, vertical: true)
-                    // The one heading on the screen, so VoiceOver's rotor has something to land on
-                    // now that there is no navigation bar title.
                     .accessibilityAddTraits(.isHeader)
 
                 if let subtitle {
                     Text(subtitle)
-                        .murmurText(.captionMuted)
-                        // `inkMutedOverGlow` and not `inkMuted`, because this line lands in the
-                        // brightest part of the backdrop's accent glow, where `inkMuted` measures
-                        // 3.51:1 — under AA. See that token for the numbers.
-                        .foregroundStyle(theme.palette.inkMutedOverGlow)
+                        .murmurText(.subtitle)
+                        .foregroundStyle(theme.palette.inkFaint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -125,11 +94,7 @@ struct ScreenHeading: View {
     }
 }
 
-/// The way off a presented screen.
-///
-/// `controlWash` rather than `groundRaised`, for the reason that token exists: a flat raised fill
-/// punches a visible hole in the accent glow behind it, while a wash of ink takes the glow with it.
-/// `ink` on that wash measures 10.52:1.
+/// "Done": a `control` rounded rectangle with a white label, as on the D sheet boards.
 struct DonePill: View {
 
     let action: () -> Void
@@ -139,27 +104,24 @@ struct DonePill: View {
     var body: some View {
         Button(action: action) {
             Text("Done")
-                .murmurText(.chip)
+                .murmurText(.button)
                 .foregroundStyle(theme.palette.ink)
                 .lineLimit(1)
-                .padding(.vertical, 12)
-                .padding(.horizontal, 20)
-                .background {
-                    Capsule().fill(theme.palette.controlWash)
-                    Capsule().strokeBorder(theme.palette.hairline, lineWidth: 1)
-                }
-                .contentShape(Capsule())
+                .padding(.horizontal, 18)
+                .frame(minHeight: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                        .fill(theme.palette.control)
+                )
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressedFill())
     }
 }
 
-// MARK: - Groups
+// MARK: - Grouped rows
 
-/// A group's label — "RECORDING", "ON THIS PHONE".
-///
-/// Set in capitals in `caption`, which is tracked *open* precisely for this: capitals at default
-/// tracking read as one long word. `inkMuted` on `ground` measures 5.77:1.
+/// The label above a group: 15pt in `faint` on charcoal.
 struct GroupLabel: View {
 
     let text: String
@@ -170,21 +132,15 @@ struct GroupLabel: View {
 
     var body: some View {
         Text(text)
-            .murmurText(.caption)
-            .foregroundStyle(theme.palette.inkMuted)
+            .murmurText(.filterChip)
+            .foregroundStyle(theme.palette.inkFaint)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, theme.metrics.gutter)
-            // A label, not a heading: VoiceOver reads it as part of the group it introduces, and
-            // making three of these headers would put three stops in the rotor on a screen with
-            // one real title.
-            .accessibilityAddTraits(.isStaticText)
+            .padding(.horizontal, theme.metrics.gutter + 4)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
-/// The wash a group of rows sits on, so a row's edges are visible without a box around each one.
-///
-/// One rounded container per group rather than a hairline between rows: the rows carry their own
-/// vertical rhythm, and a separator per row on a frosted surface reads as a table drawn in pencil.
+/// A group of rows on `raised`, radius 14, no border.
 struct GroupSurface<Content: View>: View {
 
     @ViewBuilder let content: () -> Content
@@ -196,17 +152,15 @@ struct GroupSurface<Content: View>: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: theme.metrics.cardRadius, style: .continuous)
-                .fill(theme.palette.controlWash)
-            RoundedRectangle(cornerRadius: theme.metrics.cardRadius, style: .continuous)
-                .strokeBorder(theme.palette.hairline, lineWidth: 1)
-        }
+        .background(
+            RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                .fill(theme.palette.groundRaised)
+        )
         .padding(.horizontal, theme.metrics.gutter)
     }
 }
 
-/// The sentence under a group, explaining what the control above it actually does.
+/// The sentence under a group. 13 / 18 in `quiet` (≥ 6.08:1 on charcoal).
 struct GroupFootnote: View {
 
     let text: String
@@ -217,34 +171,25 @@ struct GroupFootnote: View {
 
     var body: some View {
         Text(text)
-            .murmurText(.microMuted)
-            .foregroundStyle(theme.palette.inkMuted)
+            .murmurText(.footnote)
+            .foregroundStyle(theme.palette.inkQuiet)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, theme.metrics.gutter + 4)
     }
 }
 
-// MARK: - A folder's colour, as a swatch
+// MARK: - Tint swatches
 
-/// The rounded square that stands for a folder's tint.
+/// A folder colour, as a rounded square.
 ///
-/// **Never drawn for `FolderTint.none`.** That value is the unfiled neutral and measures 1.57:1
-/// against the ground — correct as a card fill, invisible as a 38pt square on a dark screen. The
-/// six assignable tints measure 7.28:1 (clay) through 8.56:1 (tan) there, so a swatch is not only
-/// visible but clears the 3:1 a non-text element needs with room to spare. `Folder.displayTint`
-/// cannot return `none`, which is what keeps this promise structural rather than a convention.
-///
-/// A tick, when selected, is drawn in `inkDark` *on the swatch* rather than in `accent` beside it:
-/// measured at 8.57:1 (clay) through 10.09:1 (tan), against `accent`-on-`ground`'s 3.44:1. The
-/// accent ring is still there — it is what the eye finds first — but it is the second signal
-/// rather than the only one.
+/// Selected draws an ink check on the pastel and a white ring outside a 3pt charcoal gap — the D
+/// selection ring. Automatic (a derived colour the user did not pick) is drawn with a dashed ink
+/// border so it does not read as a choice.
 struct TintSwatch: View {
 
     let tint: FolderTint
     let isSelected: Bool
-    /// Drawn with a dashed edge and no fill of its own conviction: this is the *derived* colour
-    /// shown as a preview of what "Automatic" would give, not a colour the user picked.
     var isAutomatic: Bool = false
     var size: CGFloat?
 
@@ -253,18 +198,16 @@ struct TintSwatch: View {
     var body: some View {
         let palette = theme.palette
         let side = size ?? theme.metrics.swatch
-        let shape = RoundedRectangle(cornerRadius: side * 0.32, style: .continuous)
+        let radius = side * 0.26
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         shape
-            .fill(palette.fill(for: tint).opacity(isAutomatic ? 0.55 : 1))
+            .fill(palette.fill(for: tint))
             .frame(width: side, height: side)
             .overlay {
                 if isAutomatic {
-                    // Dashed, so "the app is choosing" is legible without a word — and the word is
-                    // there too, on the row beside it. A dash pattern is a shape rather than a
-                    // colour, which means it survives a theme and a colour-blind reader alike.
-                    shape.strokeBorder(
-                        palette.ink.opacity(0.55),
+                    shape.inset(by: 3).strokeBorder(
+                        palette.inkOnCard.opacity(0.6),
                         style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
                     )
                 }
@@ -272,32 +215,20 @@ struct TintSwatch: View {
             .overlay {
                 if isSelected {
                     Image(systemName: "checkmark")
-                        .font(.system(size: side * 0.38, weight: .bold))
+                        .font(.system(size: side * 0.36, weight: .bold))
                         .foregroundStyle(palette.ink(on: tint))
                 }
             }
             .overlay {
                 if isSelected {
-                    shape.inset(by: -3).strokeBorder(palette.accent, lineWidth: 2)
+                    SelectionRing(cornerRadius: radius)
                 }
             }
             .accessibilityHidden(true)
     }
 }
 
-/// The swatch for "let the app choose", which is a *kind* of answer rather than a seventh colour.
-///
-/// Drawn differently on purpose. "Automatic" sitting in a row of six coloured squares as a seventh
-/// coloured square would read as a seventh colour — the same mistake the library refuses to make
-/// with `folderNone`, and the same one `MoveToFolderSheet` avoids by putting "Remove from folder"
-/// below a rule. So it is dashed, it is labelled in words beside it, and it lives under its own
-/// rule rather than at the end of the row.
-///
-/// `preview` is the colour automatic would actually give — shown for a folder that already exists,
-/// because the user can then see what they are choosing. It is nil when making a *new* folder, and
-/// that nil is honest rather than lazy: the derivation is keyed on the folder's id, the id is
-/// issued by the server on insert, and a preview drawn from the name would be a different colour
-/// from the one that appears a second later.
+/// "Pick a colour for me", previewing what the derivation would give.
 struct AutomaticSwatch: View {
 
     let preview: FolderTint?
@@ -313,38 +244,47 @@ struct AutomaticSwatch: View {
         if let preview {
             TintSwatch(tint: preview, isSelected: isSelected, isAutomatic: true, size: side)
         } else {
-            let shape = RoundedRectangle(cornerRadius: side * 0.32, style: .continuous)
+            let radius = side * 0.26
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
             shape
-                .fill(palette.controlWash)
+                .fill(palette.control)
                 .frame(width: side, height: side)
                 .overlay {
                     Image(systemName: "wand.and.stars")
                         .font(.system(size: side * 0.42, weight: .medium))
-                        .foregroundStyle(palette.inkMuted)
+                        .foregroundStyle(palette.ink)
                 }
                 .overlay {
-                    shape.strokeBorder(
-                        palette.ink.opacity(0.55),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
-                    )
-                }
-                .overlay {
-                    if isSelected {
-                        shape.inset(by: -3).strokeBorder(palette.accent, lineWidth: 2)
-                    }
+                    if isSelected { SelectionRing(cornerRadius: radius) }
                 }
                 .accessibilityHidden(true)
         }
     }
 }
 
-// MARK: - The two buttons these screens need
+/// The D selection ring: a 2pt white ring outside a 3pt gap in the ground colour.
+struct SelectionRing: View {
 
-/// The full-width accent button at the foot of a screen — "New folder".
-///
-/// 15pt semibold, which is the weight `onAccent` requires: it measures 4.32:1 on `accent`, clear of
-/// the 3:1 large text needs and a shade under the 4.5:1 body text does. The active folder chip is
-/// set the same way for the same reason; see `FolderChip`.
+    let cornerRadius: CGFloat
+
+    @Environment(\.murmurTheme) private var theme
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius + 3, style: .continuous)
+            .inset(by: -3)
+            .strokeBorder(theme.palette.ground, lineWidth: 3)
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius + 5, style: .continuous)
+                    .inset(by: -5)
+                    .strokeBorder(theme.palette.ink, lineWidth: 2)
+            }
+            .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Buttons
+
+/// The primary action: full width, 56pt, white with an ink label, radius 14.
 struct WideAccentButton: View {
 
     let title: String
@@ -355,43 +295,36 @@ struct WideAccentButton: View {
     @Environment(\.murmurTheme) private var theme
 
     var body: some View {
-        let palette = theme.palette
-
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                 Text(title)
-                    .murmurText(.chip)
+                    .murmurText(.button)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            .foregroundStyle(palette.onAccent)
+            // Disabled is a `control` button with a `tertiary` label (5.46:1) rather than a faded
+            // white one: still readable, plainly not the thing to press yet.
+            .foregroundStyle(isDisabled ? theme.palette.inkMuted : theme.palette.onAccent)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 17)
-            .background(Capsule().fill(palette.accent))
-            .shadow(color: palette.shadow, radius: 14, x: 0, y: 10)
-            .contentShape(Capsule())
+            .frame(minHeight: PastelMetrics.primaryButtonHeight)
+            .background(
+                RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                    .fill(isDisabled ? theme.palette.control : theme.palette.accent)
+            )
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressedFill(dims: !isDisabled))
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.5 : 1)
     }
 }
 
-/// An outlined destructive button — "Forget this device".
+/// A destructive action that is not the primary one ("Forget this device").
 ///
-/// **Outlined rather than filled, and the fill is `groundSunken` rather than the ground.** That is
-/// a contrast decision, measured rather than chosen: `attention` on `ground` is 4.21:1, which is
-/// past the 3:1 a border needs and short of the 4.5:1 the words need. Pressed into `groundSunken`
-/// the same red measures 4.70:1, which clears AA for body text at any size — so the label can
-/// actually be red, which is what the design asks for, rather than red-bordered with grey words.
-/// (`coldSlate` measures 7.87:1 for the same pair, so this is not a fix that only works for one
-/// theme.)
-///
-/// Not filled with `attention`: a solid red bar is the loudest thing on a screen whose other
-/// controls are washes, and this is a button the user should be able to find without being shouted
-/// at on the way past.
+/// D has no destructive hue — red means recording and nothing else — so this is the secondary
+/// button: `control` with a white label and its glyph. What it does is said in its words, and the
+/// confirmation it opens is a system dialog, which draws its own destructive red.
 struct OutlinedDestructiveButton: View {
 
     let title: String
@@ -401,26 +334,41 @@ struct OutlinedDestructiveButton: View {
     @Environment(\.murmurTheme) private var theme
 
     var body: some View {
-        let palette = theme.palette
-
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                 Text(title)
-                    .murmurText(.chip)
+                    .murmurText(.button)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            .foregroundStyle(palette.attention)
+            .foregroundStyle(theme.palette.ink)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
-            .background {
-                Capsule().fill(palette.groundSunken)
-                Capsule().strokeBorder(palette.attention, lineWidth: 1.5)
-            }
-            .contentShape(Capsule())
+            .frame(minHeight: PastelMetrics.primaryButtonHeight)
+            .background(
+                RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                    .fill(theme.palette.control)
+            )
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressedFill())
+    }
+}
+
+/// Pressed as a step lighter (control) or a step dimmer (white), not as the default 30% fade,
+/// which on a dark ground makes a button look like it is disappearing.
+struct PressedFill: ButtonStyle {
+
+    /// White buttons dim; dark ones lighten.
+    var dims = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .brightness(configuration.isPressed ? (dims ? -0.12 : 0.06) : 0)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

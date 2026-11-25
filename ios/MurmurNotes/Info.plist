@@ -27,14 +27,10 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Murmur records lectures and meetings so it can transcribe them on this iPhone. Audio stays on the device.</string>
+	<string>Murmur records the lectures you start so it can transcribe them on this iPhone.</string>
 	<key>UIAppFonts</key>
 	<array>
-		<string>Figtree-Black.ttf</string>
-		<string>Figtree-ExtraBold.ttf</string>
-		<string>Inter-Regular.ttf</string>
-		<string>Inter-Medium.ttf</string>
-		<string>Inter-SemiBold.ttf</string>
+		<string>GoogleSansFlex[ROND,opsz,slnt,wdth,wght].ttf</string>
 	</array>
 	<key>UIApplicationShortcutItems</key>
 	<array>
@@ -54,7 +50,12 @@
 		<string>audio</string>
 	</array>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>UIUserInterfaceStyle</key>
+	<string>Dark</string>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

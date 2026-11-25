@@ -46,6 +46,34 @@ struct LibraryView: View {
     @State private var proposedName = ""
 
     @State private var isShowingSettings = false
+    @State private var isSearching = false
+
+    /// Whether the phone has a network path, for the offline bar.
+    private let network = NetworkStatus.shared
+
+    #if DEBUG
+    /// Sample contents for the debug component gallery and the design screenshots. Nil in the app;
+    /// when set, nothing on this screen touches the network, the outbox or the Keychain.
+    private let preview: LibraryPreview?
+
+    init(preview: LibraryPreview? = nil) {
+        self.preview = preview
+        if let preview {
+            _contents = State(initialValue: LibraryContents(
+                waiting: preview.waiting, captures: preview.captures
+            ))
+            _folders = State(initialValue: preview.folders)
+            _hasLoadedOnce = State(initialValue: true)
+            _filter = State(initialValue: preview.filter)
+        }
+    }
+
+    private var isPreview: Bool { preview != nil }
+    private var isOffline: Bool { preview?.isOffline ?? network.isOffline }
+    #else
+    private var isPreview: Bool { false }
+    private var isOffline: Bool { network.isOffline }
+    #endif
 
     /// Whether the speech model is on this phone, read once per reload rather than per redraw.
     ///
@@ -104,7 +132,7 @@ struct LibraryView: View {
         // **The one place the app's look is chosen.** A second theme ships by handing a different
         // `MurmurPalette` to this line; no view below it is edited, because no view below it names
         // a colour. See `MurmurTheme`.
-        .environment(\.murmurTheme, .warmDark)
+        .environment(\.murmurTheme, .pastelCards)
         .fullScreenCover(isPresented: $isRecording) {
             RecordingView(
                 recorder: recorder,
@@ -116,6 +144,7 @@ struct LibraryView: View {
                 // Already confirmed on the recording screen — see `DiscardRecordingDialog`. This
                 // side does the irreversible half.
                 onDiscard: { discardRecording() },
+                title: plan?.title ?? "",
                 folderName: folderName(recordingFolderId),
                 // Through the folder list, so the chip over a live recording is the colour the
                 // folder actually wears — including one the user chose. Deriving here would show a
@@ -168,6 +197,16 @@ struct LibraryView: View {
         .sheet(isPresented: $isShowingSettings) {
             SettingsView()
         }
+        .fullScreenCover(isPresented: $isSearching) {
+            SearchView(
+                folders: folders,
+                localCaptures: contents.captures,
+                waiting: contents.waiting,
+                isOffline: isOffline,
+                loadAll: { await loadEverythingForSearch() }
+            )
+            .environment(\.murmurTheme, .pastelCards)
+        }
         .modifier(RenameAlert(
             capture: $renaming, title: $renamedTitle, commit: { await commitRename() }
         ))
@@ -201,21 +240,8 @@ struct LibraryView: View {
 
             scrollingLibrary
 
-            // The fade and the record button, over the scroll and outside it. Both are pinned to
-            // the screen rather than to the content, which is the only way the button stays under
-            // the thumb through a long list.
-            VStack(spacing: 0) {
-                Spacer(minLength: 0)
-                BottomFade()
-            }
-            .ignoresSafeArea(edges: .bottom)
-            .allowsHitTesting(false)
-
             floatingControls
         }
-        // Over everything, cards and record button included. Grain *behind* the cards would make
-        // textured wallpaper with clean rectangles on it; over them it is one frosted surface.
-        .frostedGrain()
         // The screen draws its own header, so the system bar would be a second, empty one above
         // it. Only the library's — the detail screen pushed from here keeps its back button.
         .toolbar(.hidden, for: .navigationBar)
@@ -228,11 +254,10 @@ struct LibraryView: View {
         // that re-triggered the work that produced it is a loop that spends money.
         //
         // Every mutation in this file publishes through the same broadcaster and lands here,
-        // which is why none of them needs its own refresh path: a rename from the detail screen,
-        // a folder deleted in the sheet and a capture that finished syncing in the background all
-        // arrive as the same "look again". The loop stays impossible for the same reason as
-        // before — `reload()` mutates nothing, so it publishes nothing.
+        // which is why none of them needs its own refresh path. The loop stays impossible because
+        // `reload()` mutates nothing, so it publishes nothing.
         .task {
+            guard !isPreview else { return }
             for await _ in await SyncActivity.shared.events() {
                 await reload()
             }
@@ -254,14 +279,10 @@ struct LibraryView: View {
             handleShortcut()
         }
         // The other arrival: a cold launch, where the scene delegate posted the intent before
-        // this view existed and there is no change to observe — the value was already there.
-        // Both are wired because neither alone covers both launches, and having only one is the
-        // usual way this feature ships half-working.
+        // this view existed and there is no change to observe.
         .task { handleShortcut() }
-        // One place, rather than a call beside each of the three assignments to `folders`. The
-        // home-screen menu has to agree with the folder list, and the way to guarantee that is to
-        // hang it off the list changing rather than off each thing that changes it — a fourth
-        // assignment added later would otherwise leave a deleted folder on the icon.
+        // One place, rather than a call beside each assignment to `folders`: the home-screen menu
+        // has to agree with the folder list.
         .onChange(of: folders) { _, current in
             QuickActions.publish(folders: current)
         }
@@ -269,231 +290,369 @@ struct LibraryView: View {
 
     // MARK: - Pieces
 
-    /// The whole scrolling screen: header, title, filter chips, then the recordings.
+    /// The whole scrolling screen (D · Pastel Cards, p-3-0 "02 Library"): the title row with Search
+    /// and Settings, the subtitle, the offline bar, the folder chips, the lectures still being
+    /// written up as full-width dashed cards, then everything else in a two-column masonry.
     ///
-    /// A `ScrollView` and a `LazyVGrid`, not a `List`, and that is worth stating plainly because
-    /// of what `LibraryContents` exists for. The `UICollectionView` batch-update abort that type
-    /// was written against is unreachable from here — a `LazyVGrid` is not a `UICollectionView`
-    /// and does not batch-update anything. **That is not licence to relax the invariant.** The
-    /// grid is exactly the layout that tempts a second `@State` array (one for the big card, one
-    /// for the rest), and two arrays written on either side of an `await` is how the rows came to
-    /// be written twice in the first place. So the split is `contents.featured` and
-    /// `contents.gridded` — computed off the one stored value, never stored — and `show(_:)` is
-    /// still the only place the rows change.
+    /// A `ScrollView` and a layout, not a `List`, so the `UICollectionView` batch-update abort that
+    /// `LibraryContents` was written against is unreachable from here. **That is not licence to
+    /// relax the invariant**: the split into in-progress and grid is computed off the one stored
+    /// `contents` value, never stored, and `show(_:)` is still the only place the rows change.
     private var scrollingLibrary: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                header
-                displayTitle
+            VStack(alignment: .leading, spacing: 0) {
+                titleRow
+                subtitle
+
+                if isOffline {
+                    OfflineBar(message: "You’re offline. Uploads and new notes wait until you’re back.")
+                        .padding(.horizontal, PastelMetrics.screenMargin)
+                        .padding(.top, 14)
+                }
+
                 chipRow
 
                 if contents.isEmpty && hasLoadedOnce && !isLoading {
                     emptyState
                 } else {
-                    waitingSection
-                    captureSection
+                    inProgressSection
+                    gridSection
                 }
 
-                // Room for the record button and the fade to sit over, so the last card is
-                // reachable rather than permanently half-hidden.
-                Color.clear.frame(height: theme.metrics.bottomFade + 20)
+                // Room for the Record pill to sit over, so the last card is reachable rather than
+                // permanently half-hidden.
+                Color.clear.frame(height: PastelMetrics.fabHeight + 64)
             }
         }
         .scrollIndicators(.hidden)
     }
 
-    /// The overflow button. The design puts a search circle beside it; there is no search in the
-    /// app, and a button that does nothing is worse than a gap, so the slot is left empty until
-    /// there is something to put in it.
-    private var header: some View {
-        HStack(spacing: 12) {
-            Spacer(minLength: 0)
-            // Only once something has been shown. On a cold launch the whole screen is a spinner
-            // already, and a second one in the corner reads as two things loading.
+    /// "Lectures", with the two 52pt controls. No tab bar: Search and Settings live here.
+    private var titleRow: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text("Lectures")
+                .murmurText(.libraryTitle)
+                .foregroundStyle(theme.palette.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: 8)
+
+            // Only once something has been shown. On a cold launch the grid area is a spinner
+            // already, and a second one up here reads as two things loading.
             if isLoading && hasLoadedOnce {
                 ProgressView().tint(theme.palette.inkMuted)
             }
-            overflowMenu
+
+            RoundIconControl(systemImage: "magnifyingglass", accessibilityLabel: "Search") {
+                isSearching = true
+            }
+            RoundIconControl(systemImage: "gearshape", accessibilityLabel: "Settings") {
+                isShowingSettings = true
+            }
         }
-        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.leading, PastelMetrics.titleMargin)
+        .padding(.trailing, PastelMetrics.screenMargin)
+        .padding(.top, 14)
+    }
+
+    /// "One lecture is still being written up." — `HomePaneText`, so the Mac and the phone say
+    /// the same sentence. In `faint` on charcoal (4.93:1).
+    @ViewBuilder
+    private var subtitle: some View {
+        if let line = subtitleLine {
+            Text(line)
+                .murmurText(.subtitle)
+                .foregroundStyle(theme.palette.inkFaint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PastelMetrics.titleMargin)
+                .padding(.top, 4)
+        }
+    }
+
+    private var subtitleLine: String? {
+        guard hasLoadedOnce else { return nil }
+        // The phone's outbox counts too: a lecture still on this phone is still being written up.
+        let count = contents.waiting.count + HomePaneText.working(contents.captures).count
+        switch count {
+        case 0: return HomePaneText.headline(contents.captures)
+        case 1: return "One lecture is still being written up."
+        default:
+            // Spelled out to ten, as `HomePaneText.headline` does on the Mac.
+            let words = ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+            let number = count <= 10 ? words[count - 2] : "\(count)"
+            return "\(number) lectures are still being written up."
+        }
+    }
+
+    /// Empty library: a dashed slot saying where the first lecture will come from and the four
+    /// stages it passes through, and the peach "one folder per subject" card (p-3-0 "F3").
+    @ViewBuilder
+    private var emptyState: some View {
+        VStack(alignment: .leading, spacing: PastelMetrics.cardGap) {
+            switch filter {
+            case .all:
+                EmptyCardSlot {
+                    Text("Your first lecture lands here")
+                        .murmurText(.cardTitleWide)
+                        .foregroundStyle(theme.palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Tap Record when the lecture starts. You can lock your phone and put it away; it keeps recording. When you stop, it is saved here first, then transcribed, uploaded and written up as notes.")
+                        .murmurText(.captionMuted)
+                        .foregroundStyle(theme.palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if folders.isEmpty {
+                    folderInvitation
+                }
+            case .unfiled:
+                EmptyCardSlot {
+                    Text("Nothing in No folder")
+                        .murmurText(.cardTitleWide)
+                        .foregroundStyle(theme.palette.ink)
+                    Text("Every lecture you have is in a folder.")
+                        .murmurText(.captionMuted)
+                        .foregroundStyle(theme.palette.inkSecondary)
+                }
+            case .folder(let id):
+                EmptyCardSlot {
+                    Text("Nothing in \(folderName(id) ?? "this folder") yet.")
+                        .murmurText(.cardTitleWide)
+                        .foregroundStyle(theme.palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // Names the long press rather than a swipe: the grid has no swipe actions.
+                    Text("Record into it, or press and hold a lecture in All and choose Move to folder.")
+                        .murmurText(.captionMuted)
+                        .foregroundStyle(theme.palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    PastelButton(title: "Record into this folder", systemImage: "mic") {
+                        startRecording()
+                    }
+                    .padding(.top, 4)
+                }
+            }
+        }
+        .padding(.horizontal, PastelMetrics.screenMargin)
         .padding(.top, 18)
     }
 
-    /// "Your Lectures", set as large as the design allows.
-    ///
-    /// The line break is written in rather than left to the layout, because the design's two lines
-    /// are a composition — "Your" over "Lectures", centred, with the leading tight enough that
-    /// they read as one block. Allowed to shrink as well as wrap: at `accessibility5` the style
-    /// caps at 96pt and `minimumScaleFactor` takes it the rest of the way, so the title stays two
-    /// lines and the chips below it stay on screen. Without both, 64pt scaled by the system is
-    /// about 160pt and "Lectures" alone is wider than the phone.
-    private var displayTitle: some View {
-        Text("Your\nLectures")
-            .murmurText(.display)
-            .foregroundStyle(theme.palette.ink)
-            .multilineTextAlignment(.center)
-            .lineLimit(2)
-            .minimumScaleFactor(0.5)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, theme.metrics.gutter)
-            .padding(.top, 26)
-            // One heading for the screen, so VoiceOver's rotor has something to land on now that
-            // there is no navigation bar title.
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "waveform")
-                .font(.system(size: 34, weight: .light))
-                .foregroundStyle(theme.palette.inkMuted)
-                .padding(.bottom, 4)
-            Text(emptyStateTitle)
-                .murmurText(.title)
-                .foregroundStyle(theme.palette.ink)
-            Text(emptyStateMessage)
-                .murmurText(.body)
-                .foregroundStyle(theme.palette.inkMuted)
-                .multilineTextAlignment(.center)
+    /// "One folder per subject" on peach, with "Make a folder". Only while there are no folders.
+    private var folderInvitation: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 4) {
+                ForEach([FolderTint.slate, .sage, .clay], id: \.self) { tint in
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(theme.palette.fill(for: tint))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .strokeBorder(theme.palette.inkOnCard, lineWidth: 1)
+                        )
+                        .frame(width: 12, height: 12)
+                }
+            }
+            .accessibilityHidden(true)
+            Text("One folder per subject")
+                .murmurText(.cardTitleGrid)
+                .foregroundStyle(theme.palette.inkOnCard)
+            Text("Each gets a colour and notes shaped to it: maths, history, economics…")
+                .murmurText(.captionMuted)
+                .foregroundStyle(theme.palette.mutedInk(on: .tan))
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                foldersOpenToCreate = true
+                isManagingFolders = true
+            } label: {
+                Text("Make a folder")
+                    .murmurText(.button)
+                    .foregroundStyle(theme.palette.ink)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(
+                        theme.palette.inkOnCard,
+                        in: RoundedRectangle(cornerRadius: PastelMetrics.smallButtonRadius, style: .continuous)
+                    )
+            }
+            .buttonStyle(PressedFill())
+            .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, theme.metrics.gutter + 8)
-        .padding(.top, 56)
+        .padding(PastelMetrics.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            theme.palette.fill(for: .tan),
+            in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        )
     }
 
-    private var emptyStateTitle: String {
-        switch filter {
-        case .all: return "No recordings yet"
-        case .unfiled: return "Nothing unfiled"
-        case .folder: return "This folder is empty"
-        }
-    }
-
-    private var emptyStateMessage: String {
-        switch filter {
-        case .all:
-            return "Recordings you make appear here once they have been transcribed and synced."
-        case .unfiled:
-            return "Every recording you have is in a folder. Switch to All recordings to see them."
-        case .folder:
-            // Said rather than left to be guessed, because an unknown folder id also answers with
-            // an empty list — there is no way for the screen to tell the two apart, and "put
-            // something in it" is true of both.
-            //
-            // Names the `⋯` rather than a swipe. The swipe went with the `List`; the sentence had
-            // to go with it, or the empty state would be teaching a gesture the screen no longer
-            // has.
-            return "Tap ⋯ on a recording in All and use Move to folder to file it here."
-        }
-    }
-
-    /// Which slice of the library is on screen.
+    /// Which slice of the library is on screen: All, then each folder with its swatch.
     ///
-    /// The toolbar's folder picker, turned into the thing the user actually looks at. A chip
-    /// carries the folder's tint as a dot, which is what ties the filter to the colour of the
-    /// cards it produces. A menu could never do that.
+    /// No Unfiled chip: All leaves the `folderId` parameter off entirely, which the server treats
+    /// as "every capture, filed or not", so an unfiled lecture is in All. `FolderFilter.unfiled`
+    /// itself is kept — see the empty state.
     ///
-    /// ### There is no Unfiled chip, on request
-    ///
-    /// **Verified before removing it: nothing becomes unreachable.** "All" is `FolderFilter.all`,
-    /// which leaves the `folderId` query parameter off entirely; the server documents the absent
-    /// parameter as "every capture, filed or not" and implements it by applying no folder predicate
-    /// to the query at all (`backend/src/api/captures.ts`, `'folderId' in options`). So an unfiled
-    /// recording is in All, which is the view the app opens on. The chip was a shortcut to a subset
-    /// of a list the user can already see, and it cost a permanent slot in a row that has to hold
-    /// every folder they own.
-    ///
-    /// `FolderFilter.unfiled` itself is untouched, and deliberately: it is the only spelling of
-    /// "the ones I have not put away yet", it is tested, and removing a chip is not a reason to
-    /// remove a case from a model. The empty-state wording for it is likewise kept — unreachable
-    /// from this row today, correct the moment anything offers the filter again.
-    ///
-    /// Scrolls horizontally and bleeds past the gutter on the right, so a row of five folders
-    /// shows a cut-off chip rather than a neat edge: the cut edge is the only thing that says
-    /// there is more to the side.
+    /// Scrolls horizontally and bleeds past the margin on the right, so a row of five folders
+    /// shows a cut-off chip: the cut edge is what says there is more to the side.
     private var chipRow: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 9) {
-                FolderChip(title: "All", tint: nil, isActive: filter == .all) {
+            HStack(spacing: 8) {
+                FilterChip(title: "All", tint: nil, isSelected: filter == .all) {
                     filter = .all
                 }
                 ForEach(folders) { folder in
-                    FolderChip(
+                    FilterChip(
                         title: folder.name,
                         // `displayTint`, not the derivation: a folder the user has coloured wears
-                        // that colour here as well as on its cards, or the chip and the cards it
-                        // filters for stop agreeing — which is the one thing the dot is for.
+                        // that colour here as well as on its cards.
                         tint: folder.displayTint,
-                        isActive: filter == .folder(folder.id)
+                        isSelected: filter == .folder(folder.id)
                     ) {
                         filter = .folder(folder.id)
                     }
                 }
-                // The way into folder management, at the end of the row it is about. The old
-                // "Edit folders…" lived under the picker this row replaced; it is also still in
-                // the overflow and in every card's Move-to-folder submenu, because that is where
-                // somebody who wants a *new* folder is standing when they want one.
-                FolderChip(title: "Edit…", tint: nil, isActive: false) {
+                // The way into folder management, at the end of the row it is about. Stays until
+                // Settings › Folders exists (it arrives with the Settings redesign).
+                FilterChip(title: "Edit…", tint: nil, isSelected: false) {
                     isManagingFolders = true
                 }
                 .accessibilityLabel("Edit folders")
             }
-            .padding(.horizontal, theme.metrics.gutter)
+            .padding(.leading, PastelMetrics.titleMargin)
+            .padding(.trailing, PastelMetrics.screenMargin)
         }
         .scrollIndicators(.hidden)
-        .padding(.top, 28)
+        .padding(.top, 12)
     }
 
-    /// Recordings that are on this phone and have not reached the server.
-    ///
-    /// Above the library rather than below it, and labelled, because they are the only things on
-    /// the screen that can still be lost — a phone that is wiped loses them and nothing else.
-    /// Every word of it comes from `WaitingSectionText`, and none of it is decided here.
-    ///
-    /// The section used to say two things unconditionally — "WAITING TO UPLOAD" and "they join the
-    /// library once they reach the server" — and both are false of a recording that has not been
-    /// transcribed yet: it is waiting on this phone, not on the network, and nothing is going to
-    /// move it without a tap. Reusing that copy over these would be a reassuring sentence about a
-    /// lecture that is stuck, which is the failure mode this whole build is about.
-    @ViewBuilder
-    private var waitingSection: some View {
-        if !contents.waiting.isEmpty {
-            VStack(alignment: .leading, spacing: theme.metrics.cardGap) {
-                Text(WaitingSectionText.heading(contents.waiting))
-                    .murmurText(.caption)
-                    .foregroundStyle(theme.palette.inkMuted)
+    // MARK: - In progress
 
+    /// Every lecture still on its way, full width, dashed, with its stage bars: first the ones
+    /// still on this phone, then the ones the server is writing up.
+    ///
+    /// The phone's ones are above the rest because they are the only things on the screen that can
+    /// still be lost. Every word comes from `WaitingSectionText` and `CaptureBadge`; none is
+    /// decided here.
+    @ViewBuilder
+    private var inProgressSection: some View {
+        let queueNote = NoteQueueStatus.shared.alert?.rowNote
+        let working = contents.captures.filter {
+            CardTreatment.of($0, queueNote: queueNote).isInProgress
+        }
+
+        if !contents.waiting.isEmpty || !working.isEmpty {
+            VStack(alignment: .leading, spacing: PastelMetrics.cardGap) {
                 ForEach(contents.waiting, id: \.payload.clientId) { item in
-                    WaitingCard(item: item) { discarding = item }
+                    waitingCard(item)
                 }
 
                 if let action = WaitingSectionText.action(
                     contents.waiting, isSpeechModelReady: isSpeechModelReady
                 ) {
-                    Button(action.title) { perform(action) }
-                        .murmurText(.chip)
-                        .foregroundStyle(theme.palette.accent)
+                    PastelButton(title: action.title, kind: .secondary) { perform(action) }
                         // A transcription pass is already running; a second tap would find every
                         // item already in flight and do nothing, which reads as a dead button.
                         .disabled(transcribingProgress != nil)
+                        .opacity(transcribingProgress != nil ? 0.5 : 1)
                 }
 
-                Text(WaitingSectionText.footnote(contents.waiting))
-                    .murmurText(.microMuted)
-                    .foregroundStyle(theme.palette.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !contents.waiting.isEmpty {
+                    Text(WaitingSectionText.footnote(contents.waiting))
+                        .murmurText(.footnote)
+                        .foregroundStyle(theme.palette.inkQuiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                ForEach(working) { capture in
+                    card(for: capture, size: .wide, queueNote: queueNote)
+                }
             }
-            .padding(.horizontal, theme.metrics.gutter)
-            .padding(.top, 24)
+            .padding(.horizontal, PastelMetrics.screenMargin)
+            .padding(.top, 18)
         }
+    }
+
+    /// One of the outbox's recordings: dashed in the colour of the folder it will be filed in,
+    /// lilac when none. Not navigable — it has no server id yet — and its one action, Discard,
+    /// is behind a long press because it is irreversible.
+    private func waitingCard(_ item: QueuedCapture) -> some View {
+        let tint: FolderTint = {
+            if case .folder(let id) = item.filing { return theme.tint(forFolder: id, in: folders) }
+            return .none
+        }()
+        return LectureCard(
+            title: item.payload.title,
+            meta: [CardMetaText.stamp(for: item.payload.startedAt)
+                + " · " + CaptureCardText.duration(seconds: item.payload.durationSeconds)],
+            tint: tint,
+            treatment: .of(item, transcribingNow: transcribingProgress != nil && item.needsTranscription),
+            size: .wide
+        )
+        .contextMenu {
+            Button(role: .destructive) { discarding = item } label: {
+                Label("Discard", systemImage: "trash")
+            }
+        }
+        .accessibilityAction(named: "Discard") { discarding = item }
+    }
+
+    // MARK: - The grid
+
+    /// Everything else in two columns, shortest column first, in date order. The newest lecture
+    /// with readable notes and a summary is drawn wide across both. One column at accessibility
+    /// text sizes, where a half-width card fits two words a line.
+    @ViewBuilder
+    private var gridSection: some View {
+        let queueNote = NoteQueueStatus.shared.alert?.rowNote
+        let settled = contents.captures.filter {
+            !CardTreatment.of($0, queueNote: queueNote).isInProgress
+        }
+        let featured = CardTreatment.featuredIndex(in: settled)
+
+        if !settled.isEmpty {
+            MasonryLayout(columns: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+            {
+                ForEach(Array(settled.enumerated()), id: \.element.id) { index, capture in
+                    card(for: capture, size: index == featured ? .wide : .grid, queueNote: queueNote)
+                        .masonrySpansAllColumns(index == featured)
+                }
+            }
+            .padding(.horizontal, PastelMetrics.screenMargin)
+            .padding(.top, 12)
+        }
+
+        if isLoading && !hasLoadedOnce {
+            ProgressView()
+                .tint(theme.palette.inkMuted)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 60)
+        }
+    }
+
+    private func card(
+        for capture: CaptureSummary, size: LectureCard.Size, queueNote: String?
+    ) -> some View {
+        CaptureCard(
+            capture: capture,
+            size: size,
+            // Resolved here rather than inside the card, because the answer needs the folder list.
+            // See `MurmurTheme.tint(forFolder:in:)`, which is also where the cold-launch case is
+            // explained.
+            tint: theme.tint(forFolder: capture.folderId, in: folders),
+            // Only worth saying when the library is not already one folder's worth.
+            folderName: filter.folderId == nil
+                ? (capture.folderId == nil ? "No folder" : folderName(capture.folderId))
+                : nil,
+            queueNote: queueNote,
+            onRename: { beginRename(capture) },
+            onMove: { moving = capture },
+            onDelete: { deleting = capture }
+        )
     }
 
     /// The section's one button, whichever of the three it currently is.
     ///
     /// `getSpeechModel` opens Settings rather than starting the download from here, deliberately:
     /// it is ~600 MB, it wants a word about Wi-Fi, and it needs somewhere to show progress and an
-    /// error. That is a screen, not a button in a list — and Settings is where a user would look
-    /// for it anyway.
+    /// error.
     private func perform(_ action: WaitingSectionText.Action) {
         switch action {
         case .getSpeechModel:
@@ -505,7 +664,7 @@ struct LibraryView: View {
         }
     }
 
-    /// Transcribe what is left, showing the same progress pill a fresh recording shows.
+    /// Transcribe what is left.
     private func finishTranscribing() async {
         transcribingProgress = 0
         do {
@@ -513,96 +672,12 @@ struct LibraryView: View {
                 Task { @MainActor in transcribingProgress = fraction }
             }
         } catch {
-            // Already durable and already visible, whatever this says — that is the difference
-            // this build makes. The message is now specific about the speech model when that is
-            // what failed, because "could not transcribe" is not something a user can act on.
-            // See `TranscriptionAttemptFailure`.
+            // Already durable and already visible, whatever this says. See
+            // `TranscriptionAttemptFailure` for why the message names the speech model.
             self.error = error.localizedDescription
         }
         transcribingProgress = nil
         await reload()
-    }
-
-    /// One full-width card for the newest recording, then everything else in two columns.
-    ///
-    /// `featured` and `gridded` are computed off `contents` — see `LibraryContents`. There is no
-    /// second array here and there must never be one.
-    @ViewBuilder
-    private var captureSection: some View {
-        // Read once per redraw rather than once per card: this registers an observation, and
-        // doing it inside the loop would register one for every recording on screen.
-        let queueNote = NoteQueueStatus.shared.alert?.rowNote
-
-        VStack(spacing: theme.metrics.cardGap) {
-            if let featured = contents.featured {
-                card(for: featured, size: .full, queueNote: queueNote)
-            }
-
-            LazyVGrid(columns: gridColumns, spacing: theme.metrics.cardGap) {
-                ForEach(contents.gridded) { capture in
-                    card(for: capture, size: .grid, queueNote: queueNote)
-                }
-            }
-        }
-        .padding(.horizontal, theme.metrics.gutter)
-        .padding(.top, 24)
-
-        if isLoading && !hasLoadedOnce {
-            ProgressView()
-                .tint(theme.palette.inkMuted)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 60)
-        }
-    }
-
-    /// Two columns normally, one at accessibility text sizes.
-    ///
-    /// A half-width card at `accessibility3` fits about two words per line, so the grid stops
-    /// being a grid and becomes two columns of hyphenated fragments. One column is the same
-    /// information at a readable measure — and it is the size signal that gives way rather than
-    /// the colour one, because colour costs no room.
-    private var gridColumns: [GridItem] {
-        let gap = theme.metrics.cardGap
-        return dynamicTypeSize.isAccessibilitySize
-            ? [GridItem(.flexible(), spacing: gap)]
-            : [GridItem(.flexible(), spacing: gap), GridItem(.flexible(), spacing: gap)]
-    }
-
-    private func card(
-        for capture: CaptureSummary, size: CaptureCardSize, queueNote: String?
-    ) -> some View {
-        CaptureCard(
-            capture: capture,
-            size: size,
-            // Resolved here rather than inside the card, because the answer needs the folder list
-            // and a card has no business holding one. See `MurmurTheme.tint(forFolder:in:)`, which
-            // is also where the cold-launch case is explained.
-            tint: theme.tint(forFolder: capture.folderId, in: folders),
-            // Only worth saying when the library is not already one folder's worth.
-            folderName: filter.folderId == nil ? folderName(capture.folderId) : nil,
-            queueNote: queueNote,
-            onRename: { beginRename(capture) },
-            onMove: { moving = capture },
-            onDelete: { deleting = capture }
-        )
-    }
-
-    /// The library's overflow: Settings, and the second way into folder management.
-    private var overflowMenu: some View {
-        Menu {
-            Button { isManagingFolders = true } label: {
-                Label("Folders…", systemImage: "folder.badge.gearshape")
-            }
-            Button { isShowingSettings = true } label: {
-                Label("Settings…", systemImage: "gearshape")
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold))
-                .rotationEffect(.degrees(90))
-                .roundControl()
-        }
-        .accessibilityLabel("More")
     }
 
     private func folderName(_ id: String?) -> String? {
@@ -610,44 +685,34 @@ struct LibraryView: View {
         return folders.first { $0.id == id }?.name
     }
 
-    /// The record button, and the transcription progress that has to appear somewhere.
+    /// The Record pill, and what is happening on this phone after Stop.
     ///
-    /// Outside the scroll and pinned to the screen. The old full-width bar sat in a
-    /// `safeAreaInset`, which reserved room for itself at the bottom of the list; a floating
-    /// circle does not, which is why `scrollingLibrary` ends with a spacer the height of the fade.
+    /// Outside the scroll and pinned 20pt from the trailing edge, 42pt above the bottom.
     private var floatingControls: some View {
         VStack(alignment: .trailing, spacing: 12) {
             Spacer(minLength: 0)
 
-            // Design §4: a stop button that appears to do nothing for two minutes reads as a
-            // crash, so transcription progress has to be visible. It keeps the room it needs by
-            // sitting above the button rather than over it.
-            if let progress = transcribingProgress {
-                transcribingPill(progress)
+            // A stop that appears to do nothing for two minutes reads as a crash, so the work after
+            // Stop is shown — as its stage, in words, never as a percentage (user decision).
+            if transcribingProgress != nil {
+                transcribingNotice
             }
 
-            // **The other half of the recording screen's minimise button.**
+            // **The other half of the recording screen's minimise button.** While a lecture is
+            // live there is no Record pill, there is a way back to it — otherwise minimising would
+            // strand a running recording behind a button that opens a second microphone.
             //
-            // That chevron dismisses the full-screen cover and leaves the microphone open, which is
-            // only safe because of this: while a lecture is live there is no record button, there
-            // is a way back to it. Without this branch, minimising would strand a running recording
-            // behind a Record button that would open a second microphone over the top of the first
-            // — and the first is the one that would be lost.
-            //
-            // Keyed on `recorder.isCapturing` rather than on `isRecording`, because `isRecording`
-            // is now "is the screen up?" and the two part company the moment the chevron is
-            // tapped. See `RecordingSession.isLive`.
+            // Keyed on `recorder.isCapturing` rather than `isRecording`, because `isRecording` is
+            // "is the screen up?" and the two part company the moment the screen is put away.
             if recorder.isCapturing {
                 ReturnToRecordingButton(isPaused: recorder.isPaused) {
                     isRecording = true
                 }
             } else {
-                RecordButton(
-                    // The wording the old bar carried, kept as the accessibility label. A circle
-                    // with a microphone in it cannot say "Record into Physics" out loud, but
-                    // VoiceOver can, and for everyone else the chip row already says which folder
-                    // is on screen — the active chip is the one filled in accent.
-                    title: recordButtonTitle,
+                RecordFAB(
+                    // "Record into Physics" for VoiceOver; sighted users get the folder from the
+                    // selected chip.
+                    accessibilityLabel: recordButtonTitle,
                     isDisabled: transcribingProgress != nil
                 ) {
                     startRecording()
@@ -655,25 +720,29 @@ struct LibraryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.horizontal, theme.metrics.gutter)
+        .padding(.horizontal, PastelMetrics.screenMargin)
         .padding(.bottom, 8)
     }
 
-    private func transcribingPill(_ progress: Double) -> some View {
-        HStack(spacing: 10) {
-            ProgressView(value: progress)
-                .progressViewStyle(.linear)
-                .tint(theme.palette.accent)
-                .frame(width: 90)
-            Text("Transcribing… \(Int(progress * 100))%")
-                .murmurText(.captionMuted)
-                .foregroundStyle(theme.palette.ink)
-                .lineLimit(1)
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 16)
-        .background(theme.palette.groundRaised, in: Capsule())
-        .overlay(Capsule().strokeBorder(theme.palette.hairline, lineWidth: 1))
+    /// "Transcribing on this phone…" with the stage bars at step 2. No percentage.
+    private var transcribingNotice: some View {
+        let strip = StageStrip(
+            stages: [.done, .current, .pending, .pending],
+            words: "Transcribing on this phone…",
+            needsAttention: false
+        )
+        return StageStripRow(strip: strip, tint: recordingTintAfterStop)
+            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .background(
+                theme.palette.groundRaised,
+                in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+            )
+    }
+
+    /// The colour of whatever was just recorded: the filter's folder, lilac when none.
+    private var recordingTintAfterStop: FolderTint {
+        theme.tint(forFolder: filter.folderId, in: folders)
     }
 
     /// Falls back to the plain wording when the filter names a folder whose name has not loaded
@@ -715,6 +784,7 @@ struct LibraryView: View {
     /// Ordered deliberately: send local work first, so a capture that reaches the server during
     /// this call is in the list this call then fetches, rather than appearing one refresh late.
     private func refresh() async {
+        guard !isPreview else { return }
         // **First, before anything else looks at the outbox.** This is what reaches the lectures
         // that the old ordering left stranded — audio on disk with no queue entry, invisible to
         // every screen in the app. Adoption writes an entry for each, so the `reload` below finds
@@ -740,6 +810,7 @@ struct LibraryView: View {
     /// *by* a drain or a nudge, and re-entering the thing that published it is a loop — and one
     /// that costs a model call per turn.
     private func reload(pushingQueue: Bool = false) async {
+        guard !isPreview else { return }
         isLoading = true
         defer { isLoading = false; hasLoadedOnce = true }
 
@@ -862,6 +933,13 @@ struct LibraryView: View {
         if action.refresh.folders {
             await reloadFolders()
         }
+    }
+
+    /// Every lecture the server will list, whatever the filter on screen — what search looks
+    /// through. Falls back to what is already loaded when the server cannot be reached.
+    private func loadEverythingForSearch() async -> [CaptureSummary] {
+        guard !isPreview, let client = makeClient() else { return contents.captures }
+        return (try? await client.listCaptures(in: .all)) ?? contents.captures
     }
 
     private func makeClient() -> MurmurAPIClient? {

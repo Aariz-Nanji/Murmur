@@ -148,7 +148,7 @@ struct FolderEditSheet: View {
 
     private var nameField: some View {
         VStack(alignment: .leading, spacing: 10) {
-            GroupLabel("NAME")
+            GroupLabel("Name")
 
             TextField("", text: $name, prompt: namePrompt)
                 .focused($isNaming)
@@ -188,7 +188,7 @@ struct FolderEditSheet: View {
     /// reason.
     private var colourPicker: some View {
         VStack(alignment: .leading, spacing: 14) {
-            GroupLabel("COLOUR")
+            GroupLabel("Colour")
 
             HStack(spacing: 0) {
                 ForEach(FolderTint.assignable, id: \.self) { tint in
@@ -211,7 +211,7 @@ struct FolderEditSheet: View {
     /// and that is the heavier of the two decisions.
     private var subjectPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
-            GroupLabel("SUBJECT")
+            GroupLabel("Subject")
 
             Picker("Subject", selection: $subject) {
                 // First, and a real choice rather than an empty state: this is how a subject
@@ -255,7 +255,8 @@ struct FolderEditSheet: View {
             choice = .automatic
         } label: {
             HStack(spacing: 14) {
-                AutomaticSwatch(preview: automaticPreview, isSelected: isSelected)
+                // The row carries the selection; a ring on the swatch too would say it twice.
+                AutomaticSwatch(preview: automaticPreview, isSelected: false)
                     .frame(width: theme.metrics.swatch)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -284,8 +285,6 @@ struct FolderEditSheet: View {
                 if isSelected {
                     RoundedRectangle(cornerRadius: theme.metrics.rowRadius, style: .continuous)
                         .fill(theme.palette.controlWash)
-                    RoundedRectangle(cornerRadius: theme.metrics.rowRadius, style: .continuous)
-                        .strokeBorder(theme.palette.accent, lineWidth: 1.5)
                 }
             }
             .contentShape(Rectangle())

@@ -10,14 +10,13 @@ import MurmurKit
 /// ### How a second theme ships
 ///
 /// ```swift
-/// LibraryView().environment(\.murmurTheme, MurmurTheme(palette: .coldSlate))
+/// LibraryView().environment(\.murmurTheme, MurmurTheme(palette: .someOtherPalette))
 /// ```
 ///
 /// That is the whole change. No view is edited, because no view names a colour — every one of
-/// them reaches `theme.palette` for it. The claim is checked rather than asserted: the
-/// "Both palettes" preview in `MurmurPalette.swift` renders every themed piece of the library in
-/// two palettes that share no hue, so anything that failed to move is a literal somebody wrote in
-/// a view and it is visible rather than latent.
+/// them reaches `theme.palette` for it. D · Pastel Cards arrived exactly this way: the palette and
+/// metrics below changed, and every screen moved with them. The debug component gallery
+/// (`DesignGallery.swift`) renders every themed piece in one place for checking.
 struct MurmurTheme: Equatable {
 
     var palette: MurmurPalette
@@ -28,8 +27,8 @@ struct MurmurTheme: Equatable {
         self.metrics = metrics
     }
 
-    /// What ships. Warm, frosted, dark library over a light note screen.
-    static let warmDark = MurmurTheme(palette: .warmDark)
+    /// What ships: D · Pastel Cards, dark only.
+    static let pastelCards = MurmurTheme(palette: .pastelCards)
 }
 
 /// The shape and rhythm of the design: corner radii, gutters, the gaps between things.
@@ -72,19 +71,19 @@ struct MurmurMetrics: Equatable {
     /// A row's corner radius, for the pressed and selected washes drawn behind one.
     var rowRadius: CGFloat
 
+    /// D · Pastel Cards (design-tokens.json › radius, size, space).
     static let standard = MurmurMetrics(
-        cardRadius: 22,
+        cardRadius: PastelMetrics.cardRadius,
         chipRadius: 999,
         sheetRadius: 28,
-        gutter: 24,
-        cardGap: 14,
-        recordButton: 68,
+        gutter: PastelMetrics.screenMargin,
+        cardGap: PastelMetrics.cardGap,
+        recordButton: PastelMetrics.fabHeight,
         bottomFade: 132,
         swatch: 38,
         rowAction: 44,
-        rowRadius: 16
-    )
-}
+        rowRadius: PastelMetrics.controlRadius
+    )}
 
 // MARK: - The environment
 
@@ -93,7 +92,7 @@ private struct MurmurThemeKey: EnvironmentKey {
     /// presented into a fresh environment — is styled rather than blank. A default of "no theme"
     /// would make every such case a crash or an unstyled screen, and both are worse than a screen
     /// that is merely not the theme the user picked.
-    static let defaultValue = MurmurTheme.warmDark
+    static let defaultValue = MurmurTheme.pastelCards
 }
 
 extension EnvironmentValues {
