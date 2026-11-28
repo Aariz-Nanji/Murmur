@@ -52,6 +52,10 @@ zip: bundle ## Package the app for distribution
 	@cd build && rm -f $(APP).zip && ditto -c -k --sequesterRsrc --keepParent $(APP).app $(APP).zip
 	@echo "Wrote build/$(APP).zip"
 
+.PHONY: release
+release: ## Developer ID sign, notarize and staple a universal DMG (needs MURMUR_SIGN_IDENTITY)
+	@Scripts/release-mac.sh
+
 .PHONY: logs
 logs: ## Stream Murmur's live logs
 	log stream --predicate 'subsystem == "com.aariznanji.murmur"' --level debug --style compact
