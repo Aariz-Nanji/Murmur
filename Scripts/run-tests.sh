@@ -73,6 +73,7 @@ EXCLUDED_SOURCES=(
 
 SOURCES=(
   Sources/MurmurCore/Audio/AudioDownmix.swift
+  Sources/MurmurCore/Drive/DriveSettingsModel.swift
   Sources/MurmurCore/Audio/MeetingAudioFile.swift
   Sources/MurmurCore/Audio/MeetingRecorder.swift
   Sources/MurmurCore/Audio/SystemAudioCapture.swift

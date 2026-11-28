@@ -8,8 +8,8 @@ Next.js (App Router) · TypeScript · Drizzle ORM · Postgres · Vitest · pnpm
 ## What this is and isn't
 
 **v1 is single-user.** There is no signup, no session, no password reset. A device authenticates
-with a bearer key it was given once at registration. Adding real accounts later means a nullable
-`user_id` column, not a rewrite.
+with a bearer key it was given once at registration. Since the Drive export, each device belongs
+to a **user** row (see [Users](#users)), which is the first step towards real accounts.
 
 **Audio never comes here.** The phone transcribes on-device and syncs the *transcript*. Audio
 backup is opt-in and stored as a blob URL, not in this database.
@@ -34,7 +34,7 @@ not set` even with the file sitting right there.
 ## Tests
 
 ```bash
-pnpm test        # 356 tests, no database and no API key required
+pnpm test        # 751 tests, no database, no API key and no Google account required
 pnpm typecheck   # tsc --noEmit
 ```
 
@@ -68,6 +68,13 @@ from the schema directly, which is what makes a broken migration fail here inste
 | `ANTHROPIC_API_KEY` | only if a `claude-*` model is configured | Server-side only. Nothing reaches Anthropic on a stock deployment as of 2026-09-16 — both paths default to OpenAI models. It becomes required the moment `MURMUR_NOTES_MODEL` or `MURMUR_NOTES_MODEL_PREMIUM` names a `claude-*` model, and without it the path that names one answers `503` while the other keeps working. |
 | `MURMUR_NOTES_MODEL` | no | The model the automatic pass uses. Defaults to `gpt-5.6-luna`. A `claude-*` value moves the automatic pass to Anthropic, and then `ANTHROPIC_API_KEY` becomes the required one. |
 | `MURMUR_NOTES_MODEL_PREMIUM` | no | The model a user-requested regeneration is pinned to. Defaults to `gpt-5.5-pro` (it was `claude-opus-5`, then briefly `gpt-6-astra`, on 2026-09-16). **Check your key can call it** — `pnpm smoke:notes` answers that for free, and it is why the default moved: the development key got `404 That model does not exist` for `gpt-6-astra`. Nothing checks entitlement at request time, so a regenerate pinned to a model the key lacks is abandoned on its first attempt. A `claude-*` value moves regeneration to Anthropic, and then `ANTHROPIC_API_KEY` becomes required for that path alone. This names the *model* only: how hard a regeneration thinks is the job's path, resolved through `EFFORT_BY_PROFILE` in `src/notes/generator.ts`, and the two are set independently. |
+| `GOOGLE_CLIENT_ID` | for Drive export | The "Murmur server" **Web application** OAuth client's id. Without any one of the four required `GOOGLE_*` variables, every Drive route answers `503 { "error": "not_configured", "detail": "<NAME>" }` and touches nothing; the rest of the API is unaffected. |
+| `GOOGLE_CLIENT_SECRET` | for Drive export | That client's secret. Server-side only; never logged, never in a response. |
+| `GOOGLE_OAUTH_REDIRECT_URI` | for Drive export | One of the client's authorised redirect URIs, **per environment**: `https://<domain>/api/google/oauth/callback`. Must match Google's list character for character. |
+| `GOOGLE_TOKEN_KEY` | for Drive export | 32 random bytes, base64 (`openssl rand -base64 32`). Encrypts every stored Google refresh token (AES-256-GCM, bound to the user id). A value that does not decode to exactly 32 bytes counts as missing. Losing it means every user connects Google again. |
+| `GOOGLE_TOKEN_KEY_PREVIOUS` | only during a key rotation | The old `GOOGLE_TOKEN_KEY`. Tokens under it still decrypt, and are re-encrypted under the new key on their next refresh. |
+| `GOOGLE_PICKER_API_KEY` | no | Fallback Picker only: needed only if the W1-0 check shows Google's OAuth one-pick Picker does not work with a Web client. Unused today. |
+| `GOOGLE_CLOUD_PROJECT_NUMBER` | no | The Google Cloud project *number*, for the same fallback. Unused today. |
 
 Neither key is universally required. Which one a given job needs is decided by its model name —
 the routing table is in `src/notes/factory.ts` — so **`OPENAI_API_KEY` alone is a supported
@@ -505,6 +512,161 @@ instructions inside it are never followed — after the licence to shape, not be
 same reason the maths section does.
 
 `PROMPT_VERSION` is `notes-v4`.
+
+## Users
+
+A **user** owns devices, and through them captures, a Google connection and exports. There is
+still no sign-in: a device belongs to exactly one user, fixed at registration, and every Drive
+route takes the user from the device key and nowhere else.
+
+Migration `0007` creates one user, **"Owner"** (`is_default = true`), and assigns every existing
+device to it. A partial unique index allows only one default user.
+
+`POST /api/devices` takes two optional fields, at most one of them:
+
+- neither: the device joins the default user (what every existing install does);
+- `"userId": "<uuid>"`: the device joins that existing user (`400 invalid_payload` if there is no
+  such user);
+- `"newUser": { "name": "…" }`: a new user is created and the device joins it.
+
+The `201` answer gains `userId`. All of it stays behind `BOOTSTRAP_SECRET`, as before.
+
+Only the Drive tables and the captures an export reads are scoped by user so far. `/api/captures`
+and `/api/folders` are not yet (spec decision 1); that has to change before a second real person
+is enrolled.
+
+## Google Drive export
+
+Each user connects one Google account, chooses a default Drive folder, and exports lectures and
+meetings as one **Google Doc per lecture**. A bulk export either mirrors Murmur's folders under a
+destination (`mode: "mirror"`) or sends each Murmur folder to the Drive folder it is paired with
+(`mode: "map"`), and a single lecture can be sent anywhere. Exporting again **updates the same Doc
+in place** (the Doc says so at the top), and a retry never makes a duplicate.
+
+The design, every JSON shape, every state and every error sentence are in
+[`docs/superpowers/specs/2026-11-20-drive-export-design.md`](../docs/superpowers/specs/2026-11-20-drive-export-design.md),
+and the build plan is [`docs/superpowers/plans/2026-11-20-drive-export.md`](../docs/superpowers/plans/2026-11-20-drive-export.md).
+This section is the operator's view.
+
+**How it works.** The server runs the OAuth flow (Web client, PKCE, offline access, the
+`drive.file` scope and nothing else) and keeps each user's refresh token encrypted in
+`google_connections`. Murmur can see only the folders the person picked in Google's Picker, the
+folders it created itself, and the Docs it wrote. An export is an `export_runs` row with one
+`export_items` row per lecture. The apps drive it by calling `POST /api/exports/run` and polling
+`GET /api/exports/:id`, the same way they drive notes. **There is no cron**: an export advances
+only while an app is open, and carries on from where it stopped when one opens again (spec
+decision 16). Nothing in the note pipeline is touched.
+
+### Routes
+
+All are device-authenticated except the OAuth callback. Another user's id, or a malformed one, is
+`404 not_found`. A deployment without the four required `GOOGLE_*` variables answers
+`503 not_configured`, naming the first one missing.
+
+| Method and path | What it does |
+|---|---|
+| `GET /api/google/connection` | `{ connection }`: status (`active` or `needs_reconnect`), email and default folder, or `null` when not connected. |
+| `POST /api/google/connection/start` | Starts a connect: `{ sessionId, authorizeUrl, callbackScheme: "murmur" }`. The app opens `authorizeUrl` in the system web auth sheet. |
+| `GET /api/google/oauth/callback` | **No bearer**; Google redirects here. Always `302` to `murmur://google/done?session=…&result=…`, and never echoes Google's parameters. |
+| `GET /api/google/sessions/:id` | The authenticated outcome of a connect or pick: `{ status, error, folders }`. The app acts on this, not on the redirect. |
+| `DELETE /api/google/connection` | Disconnect. Cancels active exports, asks Google to revoke the token, and forgets the account with its folders and pairings. Exported Docs stay in Drive. |
+| `PUT /api/google/connection/default-folder` | `{ driveFolderRef }`: sets the default folder. |
+| `POST /api/google/picker/start` | Opens Google's Picker for a `default`, `mapping` or `destination` target. `409 not_connected` with no connection. |
+| `GET /api/drive/folders` | The Drive folders Murmur may write to. |
+| `POST /api/drive/folders` | Creates a folder (`parent` is a folder ref, or `"root"` for My Drive), idempotent on `requestId`. `mapFolderId` also pairs it. |
+| `GET /api/drive/mappings` | The Murmur folder → Drive folder pairings. |
+| `PUT` / `DELETE /api/drive/mappings/:folderId` | Pairs or unpairs one Murmur folder. |
+| `POST /api/exports` | Starts a bulk or single export: `202 { run }`. `409 export_in_progress` (with `runId`) for a second bulk run; `409 not_connected`, `needs_reconnect` or `no_default_folder`. |
+| `GET /api/exports?active=true` | Runs, newest first. A run paused for a reconnect counts as active. |
+| `GET /api/exports/:id?items=failed\|skipped\|all` | One run and its items. |
+| `POST /api/exports/run` | Works this user's exports for up to 25 s (`maxDuration = 60`): `{ steps, active, runs }`. |
+| `POST /api/exports/:id/retry` | "Try these again": failed items (or the named ones) go back to pending. |
+| `POST /api/exports/:id/cancel` | Pending items become skipped. Nothing in Drive is deleted. |
+| `GET /api/captures/:id/exports` | Where one lecture's Docs are, for the lecture screen's "In Drive" line. |
+
+### Owner setup, in order
+
+No agent does any of this. The apps and the test suite need none of it to build and pass.
+
+1. **Install Node and pnpm** on the Mac you run these commands from: `brew install node pnpm`,
+   then `pnpm install` in `backend/`.
+2. **A Google Cloud project, with its APIs.** At <https://console.cloud.google.com>, create a
+   project (or reuse one) and note its **project number**, which only the fallback Picker needs.
+   Under *APIs & Services → Library*, enable the **Google Drive API** and the **Google Picker
+   API**. The Docs API is not needed.
+3. **The OAuth consent screen** (*Google Auth Platform*):
+   - *Audience → User type:* **External**.
+   - *Branding:* app name "Murmur", a support email and a developer contact email. Leave the
+     homepage and privacy-policy URLs empty until they exist (spec decision 13: no brand
+     verification for now).
+   - *Data access:* add **exactly one scope, `https://www.googleapis.com/auth/drive.file`**. Any
+     other scope makes Google show the "unverified app" screen. Only if the step-7 check says
+     `about.get` refuses `drive.file` on its own, also add `openid` and `…/auth/userinfo.email`.
+   - *Audience → Publishing status:* **publish to Production** before real use. **In Testing,
+     refresh tokens expire after 7 days**, so every export would start asking to "Connect again" a
+     week after connecting. Testing, with your own account as a test user, is fine for the one-off
+     check in step 7. **Tokens issued while in Testing keep the 7-day expiry even after you
+     publish, so connect again once after publishing.** `drive.file` on its own is a
+     non-sensitive scope, so publishing needs no Google review.
+4. **The OAuth client.** *Credentials → Create credentials → OAuth client ID → **Web
+   application***, named "Murmur server". Add these authorised redirect URIs, as exact strings:
+   - `https://<production domain>/api/google/oauth/callback`
+   - `https://<stable preview alias>/api/google/oauth/callback`. Vercel's per-deployment preview
+     URLs cannot all be registered, so choose one stable branch alias (for example
+     `murmur-api-git-feature-drive-export-<team>.vercel.app`). Any other preview deployment
+     answers `503 not_configured` for Drive, which is expected.
+   - `http://localhost:3000/api/google/oauth/callback`, for `pnpm dev`.
+   - `http://localhost:53682/callback`, **temporarily**, for the step-7 check script only. Remove
+     it once the check has run.
+
+   No JavaScript origins are needed: they are only for the fallback Picker page, which is not
+   built. Copy the client id and secret straight into step 5 and nowhere else.
+5. **Vercel environment variables** (*Project → Settings → Environment Variables*, each marked
+   **Sensitive**; or `vercel env add <NAME>` and paste at the prompt, so the value never reaches
+   shell history):
+   - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: Production, Preview and Development.
+   - `GOOGLE_OAUTH_REDIRECT_URI`: **a different value per environment**, each matching a URI from
+     step 4 exactly. Production gets the production domain, Preview the stable alias, and
+     Development `http://localhost:3000/api/google/oauth/callback`.
+   - `GOOGLE_TOKEN_KEY`: a 32-byte key. Generate it with `openssl rand -base64 32`, which prints
+     44 characters ending in `=`. Use one key for every environment that shares a database, and
+     keep a copy in your password manager: if it is lost, everyone has to connect Google again.
+   - Optional, and unused unless the fallback Picker is built: `GOOGLE_PICKER_API_KEY` (an API key
+     restricted to the Picker and Drive APIs and to your origins) and
+     `GOOGLE_CLOUD_PROJECT_NUMBER`.
+   - Then run `vercel env pull`, so `.env.local` has them for steps 6 and 7.
+6. **Apply the migration.** From `backend/`, run `pnpm db:migrate`. It applies
+   `drizzle/0007_opposite_captain_flint.sql`, which creates the `users` table with one default
+   user called **"Owner"**, assigns every existing device to it, and creates the Drive tables. The
+   file was hand-edited to add `devices.user_id` as nullable, backfill it, and only then make it
+   `NOT NULL`, so it is safe on a database that already has devices. Migrate before you deploy
+   this branch, because the new code reads `devices.user_id`.
+7. **Run the Google check script once**, with your own account. It needs steps 2–5 and the
+   temporary loopback URI.
+   ```bash
+   pnpm exec dotenv -e .env.local -- tsx scripts/check-drive-export.ts
+   ```
+   Open the URL it prints, consent, and pick **one existing Drive folder**. It creates a folder
+   named `Murmur export check <timestamp>` with one Doc in it, then prints a JSON report. It never
+   prints a token. Paste the report into the **"Answers"** block of plan task W1-0 and commit it.
+   Then remove the loopback redirect URI from the OAuth client, and delete the check folder from
+   Drive. If an answer is "no", the plan says what changes: Q1 means the fallback Picker, Q2 means
+   two extra scopes, and Q5 means "replace" instead of "update in place".
+8. **The apps' `murmur://google/done` callback.** Both apps open `authorizeUrl` in
+   `ASWebAuthenticationSession` with `callbackURLScheme: "murmur"`, and the server's callback
+   redirects to `murmur://google/done`. The session catches that scheme itself, so **no
+   `CFBundleURLTypes` entry is needed**. Neither `ios/MurmurNotes/Info.plist` nor
+   `Resources/Info.plist` registers one, and that is deliberate: a registered scheme would let any
+   web page or app open `murmur://` links into Murmur. The redirect carries nothing the app trusts
+   anyway, because the app reads the result from `GET /api/google/sessions/:id`. There is nothing
+   to configure here. If a future feature needs `murmur://` deep links, registering the scheme is
+   that feature's decision.
+
+Then work through the plan's **"Manual verification"** checklist, on a phone and on the Mac.
+
+**Rotating `GOOGLE_TOKEN_KEY`:** set the old value as `GOOGLE_TOKEN_KEY_PREVIOUS` and the new one
+as `GOOGLE_TOKEN_KEY`, then deploy. Remove `GOOGLE_TOKEN_KEY_PREVIOUS` after a few weeks of use.
+Each token is re-encrypted on its next refresh, and any left over only need a reconnect.
 
 ## Capture lifecycle
 

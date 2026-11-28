@@ -22,6 +22,14 @@ struct FolderSidebar: View {
     let state: Load<[Folder]>
     @Binding var selection: LibrarySelection?
     let onRetry: () -> Void
+    /// "Exporting to Drive · 37 of 214" while an export is moving, or nil.
+    var exportFooter: String? = nil
+    /// Clicking the footer reopens the progress sheet.
+    var onExportFooter: () -> Void = {}
+    /// The folder context menu's "Drive folder…" and "Export Folder to Google Drive…". Nil for a
+    /// row that is not a folder (`All lectures`).
+    var onDriveFolder: (String) -> Void = { _ in }
+    var onExportFolder: (String) -> Void = { _ in }
 
     /// Not `private`, and that is a compiler requirement rather than a preference: the synthesised
     /// memberwise initialiser takes the lowest access level of any stored property, so a
@@ -33,8 +41,31 @@ struct FolderSidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             wordmark
             content
+            if let exportFooter {
+                footer(exportFooter)
+            }
         }
         .frame(minWidth: 200)
+    }
+
+    /// A button, so it is reachable by keyboard and VoiceOver reads it as something to press.
+    private func footer(_ text: String) -> some View {
+        Button(action: onExportFooter) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini)
+                Text(verbatim: text)
+                    .murmurText(MurmurType.homeWorkingDetail)
+                    .foregroundStyle(palette.inkDarkMuted)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .accessibilityLabel(text)
+        .accessibilityHint(DriveExportText.progressHeading)
     }
 
     /// 34 above and 18 below, as drawn — the gap the artboard left between the traffic lights and
@@ -57,7 +88,9 @@ struct FolderSidebar: View {
         // one view that always works keep working. The spinner and the error go *under* it.
         List(selection: $selection) {
             ForEach(rows) { row in
-                sidebarRow(row).tag(row.selection)
+                sidebarRow(row)
+                    .tag(row.selection)
+                    .contextMenu { folderMenu(row) }
             }
             if case .loading = state {
                 ProgressView().controlSize(.small).padding(.vertical, 6)
@@ -105,6 +138,15 @@ struct FolderSidebar: View {
         }
         .frame(height: 36)
         .padding(.horizontal, 10)
+    }
+
+    /// The Drive items, on folder rows only: `All lectures` is not a folder and has no pairing.
+    @ViewBuilder
+    private func folderMenu(_ row: SidebarRow) -> some View {
+        if case .folder(let id) = row.selection {
+            Button(DriveExportText.driveFolderMenuItem) { onDriveFolder(id) }
+            Button(DriveExportText.exportFolderMenuItem) { onExportFolder(id) }
+        }
     }
 
     /// Named, with a Retry — not a silent empty sidebar.

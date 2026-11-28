@@ -7,8 +7,13 @@ import type { Database } from '@/db/client'
 const KEY_PREFIX = 'mk_'
 const KEY_BYTES = 32
 
+/**
+ * `userId` is the device's owner, read from the same row as the key, so it costs no extra query.
+ * It is the only place a route may learn which user is asking: no request body or query string
+ * can name a user (Drive export spec, "The scoping this spec adds").
+ */
 export type AuthResult =
-  | { ok: true; deviceId: string }
+  | { ok: true; deviceId: string; userId: string }
   | { ok: false; reason: 'missing' | 'malformed' | 'unknown' | 'revoked' }
 
 export function generateDeviceKey(): string {
@@ -50,7 +55,7 @@ export async function authenticateRequest(
     .set({ lastSeenAt: new Date() })
     .where(eq(devices.id, device.id))
 
-  return { ok: true, deviceId: device.id }
+  return { ok: true, deviceId: device.id, userId: device.userId }
 }
 
 /** A 401 that names the reason without echoing any part of the supplied credential. */

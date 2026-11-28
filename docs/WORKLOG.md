@@ -160,6 +160,30 @@ Earlier in the plan (tasks 1-13) the range `7380128..66b633f` includes the out-o
 
 Tests: `swift test` 776/0. Harness 773.
 
+### Google Drive export (2026-11-24, branch `feature/drive-export`, W1–W6)
+- **What was built.** This follows the spec `docs/superpowers/specs/2026-11-20-drive-export-design.md` and the plan `docs/superpowers/plans/2026-11-20-drive-export.md`. The user approved every recommended decision (1–17) on 2026-11-24.
+  - Backend: `users` and `devices.user_id` (migration `0007_opposite_captain_flint.sql`, which creates a default user called "Owner"); server-side Google OAuth limited to `drive.file`, with encrypted refresh tokens; Drive folders and pairings; an export runner (mirror, map, single) with idempotent Doc upload.
+  - MurmurKit: models, `DriveExportText`, the API client and `ExportProgressDriver`.
+  - iOS: a Settings group, export and progress sheets, single-lecture export and folder pairing.
+  - Mac: a Drive Settings tab, Library export, sidebar pairing and a menu command.
+- **W6 review fixes.**
+  - A paused run now keeps `nextPollMs`, so the apps notice a reconnect.
+  - The driver restarts draining by itself when a paused run resumes, and the Mac model's workaround is gone.
+  - The Mac resumes active exports at launch.
+  - The apps' Drive strings moved into `DriveExportText`.
+  - The forced harness compiles `DriveSettingsModel`.
+  - One drain-scheduling log is now redacted.
+- **Tests at merge.** Backend 751 passed, typecheck 0 errors. `swift test` 896/0. Forced harness 893. The iOS simulator build (iPhone 18 Pro) and `Scripts/bundle.sh debug` both succeed.
+- **Owner steps; no agent has done any of these.**
+  - Google Cloud setup.
+  - `pnpm db:migrate` (migration 0007).
+  - Run `backend/scripts/check-drive-export.ts` once (W1-0) and paste its answers into the plan. Every Google REST shape is UNVERIFIED until then.
+  - The plan's manual verification checklist.
+  - The order is in `backend/README.md`, "Google Drive export → Owner setup, in order".
+- **Proposed follow-ups.** Not built; each needs an API change.
+  - A bulk-export `folderId`, so "Export folder" is one run instead of one single run per lecture.
+  - A per-folder "don't export" in map mode. Today `unmapped` is one choice per run.
+
 ---
 
 ## 5. Design status

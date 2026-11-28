@@ -20,6 +20,16 @@ public struct MurmurApp: App {
             Image(systemName: state.engine.state.menuBarSymbol)
                 .accessibilityLabel("Murmur")
         }
+        // In the app's File menu while the Library has given Murmur one. Opens the same export
+        // sheet as Settings → Drive, on the Library window.
+        .commands {
+            CommandGroup(after: .importExport) {
+                Button(DriveExportText.exportAllMenuCommand) {
+                    DriveSettingsModel.shared.librarySheet = .exportAll
+                    WindowPresenter.library.show()
+                }
+            }
+        }
 
         // No `Settings` scene: an accessory app can't reliably open one. Settings is a plain
         // NSWindow, opened by WindowPresenter, same as onboarding.
@@ -43,6 +53,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                   "Murmur \(Bundle.main.shortVersion) launched on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
 
         AppState.shared.start()
+
+        // Exports advance only while Murmur is open, so one left going at quit carries on now
+        // rather than when the Drive tab or the Library next opens.
+        Task { await DriveSettingsModel.shared.resumeActiveExports() }
 
         if AppState.shared.isShowingOnboarding {
             OnboardingPresenter.show()

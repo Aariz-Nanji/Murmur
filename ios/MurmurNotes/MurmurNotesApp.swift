@@ -7,9 +7,24 @@ struct MurmurNotesApp: App {
     /// SwiftUI app can be told about a home-screen quick action. See `MurmurAppDelegate`.
     @UIApplicationDelegateAdaptor(MurmurAppDelegate.self) private var appDelegate
 
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
             RootView()
+        }
+        // Google Drive exports advance only while Murmur is open (the approved decision): picked
+        // up again on every return to the foreground, and let go when the app leaves it. The
+        // server keeps the run either way, so nothing is lost in between.
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                Task { await DriveExportCenter.shared.resumeOnForeground() }
+            case .background:
+                Task { await DriveExportCenter.shared.pause() }
+            default:
+                break
+            }
         }
     }
 }
@@ -31,11 +46,14 @@ final class Enrolment {
 
     func enrolled() {
         isEnrolled = true
+        // A new device key: whatever Drive state was read under the old one is not this device's.
+        DriveExportCenter.shared.reset()
     }
 
     func signOut() {
         DeviceEnrolment.signOut()
         isEnrolled = false
+        DriveExportCenter.shared.reset()
     }
 }
 
@@ -47,6 +65,21 @@ private struct RootView: View {
     private let enrolment = Enrolment.shared
 
     var body: some View {
+        #if DEBUG
+        // Debug builds only: `-MurmurDriveDemo <screen>` shows the Drive screens against an
+        // in-memory fake, with no server and no Google. See `DriveDemo`.
+        if let screen = DriveDemo.requestedScreen {
+            DriveDemoRoot(screen: screen)
+        } else {
+            enrolledOrSetup
+        }
+        #else
+        enrolledOrSetup
+        #endif
+    }
+
+    @ViewBuilder
+    private var enrolledOrSetup: some View {
         if enrolment.isEnrolled {
             LibraryView()
         } else {
