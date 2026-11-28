@@ -5,10 +5,8 @@
 # Why this script exists: SwiftPM knows how to build a Mach-O executable, but it does not know
 # how to build a .app. macOS only grants Microphone / Accessibility / Input Monitoring to a
 # *bundled, signed* application, so a bare executable can never work. This assembles the bundle
-# by hand and ad-hoc signs it.
-#
-# Ad-hoc signing ("-") is a locked decision: no Apple Developer account, no notarization.
-# The cost is Gatekeeper friction on first launch (see README) — not a functional limitation.
+# by hand and signs it: ad-hoc or with a local identity for development, or with a Developer ID
+# when MURMUR_SIGN_IDENTITY is set (Scripts/release-mac.sh, which also notarizes).
 #
 # Usage: Scripts/bundle.sh [debug|release]   (default: release)
 
@@ -84,32 +82,43 @@ fi
 #                            apps. This is why the Mac App Store is a non-goal.
 #   device.audio-input       Under the Hardened Runtime (enabled below via --options runtime)
 #                            microphone access needs this even in an unsandboxed app.
-echo "==> Signing (ad-hoc, hardened runtime)"
-# --options runtime enables the Hardened Runtime, which the microphone entitlement requires.
-# --force replaces any existing signature. Deep-sign nested code first, then the bundle.
-if [[ -d "${APP}/Contents/Frameworks" ]]; then
-  find "${APP}/Contents/Frameworks" -type f \( -name "*.dylib" -o -perm +111 \) -print0 \
-    | xargs -0 -I{} codesign --force --sign - --timestamp=none --options runtime {} 2>/dev/null || true
+# Identity, in order of preference:
+#   1. MURMUR_SIGN_IDENTITY — a real certificate (e.g. "Developer ID Application: … (8G3H3PA9XJ)").
+#      Signs with a secure Apple timestamp, which notarization requires. Used by
+#      Scripts/release-mac.sh.
+#   2. "Murmur Local Signing" (Scripts/setup-signing.sh). Ad-hoc signing produces a new
+#      signature on every build, and macOS revokes every TCC permission when the signature
+#      changes, so on a development machine a stable local identity saves re-granting
+#      Accessibility and Input Monitoring after every build.
+#   3. Ad-hoc ("-"), which is what a fresh clone or a CI machine gets.
+TIMESTAMP_FLAG=(--timestamp=none)
+if [[ -n "${MURMUR_SIGN_IDENTITY:-}" ]]; then
+  SIGN_IDENTITY="${MURMUR_SIGN_IDENTITY}"
+  TIMESTAMP_FLAG=(--timestamp)
+  echo "==> Signing (${SIGN_IDENTITY}, hardened runtime, secure timestamp)"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q "Murmur Local Signing"; then
+  SIGN_IDENTITY="Murmur Local Signing"
+  echo "==> Signing (${SIGN_IDENTITY}, hardened runtime; permissions survive rebuilds)"
+else
+  SIGN_IDENTITY="-"
+  echo "==> Signing (ad-hoc, hardened runtime; run Scripts/setup-signing.sh to keep permissions across rebuilds)"
 fi
 
-# Prefer a stable local identity when one exists (Scripts/setup-signing.sh). Ad-hoc signing
-# produces a new signature on every build, and macOS revokes every TCC permission when the
-# signature changes — so on a development machine, ad-hoc means re-granting Accessibility and
-# Input Monitoring after every single build. Falls back to ad-hoc when the identity is absent,
-# which is what a fresh clone or a CI machine will do.
-SIGN_IDENTITY="-"
-if security find-identity -v -p codesigning 2>/dev/null | grep -q "Murmur Local Signing"; then
-  SIGN_IDENTITY="Murmur Local Signing"
-  echo "    identity: ${SIGN_IDENTITY} (permissions survive rebuilds)"
-else
-  echo "    identity: ad-hoc (run Scripts/setup-signing.sh to keep permissions across rebuilds)"
+# Nested code first, deepest first, with the same identity. Never --deep for signing. A failure
+# here must stop the build: an unsigned or ad-hoc dylib inside a Developer ID app is rejected by
+# notarization, and with ad-hoc it fails at launch under the Hardened Runtime.
+if [[ -d "${APP}/Contents/Frameworks" ]]; then
+  while IFS= read -r -d '' item; do
+    echo "    nested: ${item#"${APP}/"}"
+    codesign --force --sign "${SIGN_IDENTITY}" "${TIMESTAMP_FLAG[@]}" --options runtime "$item"
+  done < <(find "${APP}/Contents/Frameworks" -depth \( \( -type f \( -name '*.dylib' -o -perm +111 \) \) -o -name '*.framework' \) -print0)
 fi
 
 codesign --force --sign "${SIGN_IDENTITY}" \
   --identifier "${BUNDLE_ID}" \
   --entitlements Resources/Murmur.entitlements \
   --options runtime \
-  --timestamp=none \
+  "${TIMESTAMP_FLAG[@]}" \
   "${APP}"
 
 echo "==> Verifying"
@@ -119,5 +128,7 @@ codesign --display --entitlements - "${APP}" 2>&1 | sed -n '1,20p'
 echo
 echo "Built ${APP}"
 echo "Run it with:  open ${APP}"
-echo
-echo "Note: because this is ad-hoc signed, the first launch needs right-click -> Open."
+if [[ -z "${MURMUR_SIGN_IDENTITY:-}" ]]; then
+  echo
+  echo "Note: this build is not notarized, so the first launch needs right-click -> Open."
+fi
