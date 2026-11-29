@@ -9,6 +9,27 @@ public enum MurmurWindow: String, CaseIterable, Sendable, Hashable {
     case onboarding
 }
 
+/// Anything Murmur can put on screen, for the Dock rule.
+///
+/// The panels are named so the rule can say out loud that they do not count. The recording HUD
+/// and the meeting offer are `.nonactivatingPanel`s that float over whatever the user is working
+/// in; a Dock icon appearing every time someone holds the dictation key would be a bug, and so
+/// would ⌘-Tab offering a HUD that cannot take focus.
+public enum MurmurSurface: Hashable, Sendable {
+    /// A normal, titled window: onboarding, the Library or Settings.
+    case window(MurmurWindow)
+    /// The floating "listening" HUD shown while dictating.
+    case recordingHUD
+    /// The "record this class?" offer shown when a meeting app starts.
+    case meetingOffer
+
+    /// Whether this surface, open, earns Murmur a Dock icon. Normal windows do; panels never do.
+    public var countsForDock: Bool {
+        if case .window = self { return true }
+        return false
+    }
+}
+
 /// Whether Murmur has a Dock icon and a place in Cmd-Tab.
 ///
 /// Murmur's own two cases rather than `NSApplication.ActivationPolicy`, so that the decision is a
@@ -36,14 +57,23 @@ public enum ActivationPolicy: Equatable, Sendable {
 /// regular if the setting is on or any window is open. `AppState.applyActivationPolicy` is the only
 /// caller that touches `NSApp`; `WindowPresenter` only supplies the open set.
 ///
-/// Note what this does *not* decide: **when** to ask. The caller applies the policy when the
-/// Library opens and whenever any Murmur window closes, so opening Settings on its own behaves
-/// exactly as it did before the Library existed.
+/// Note what this does *not* decide: **when** to ask. `WindowPresenter` applies the policy as
+/// *any* window opens (onboarding, Library or Settings) and as any closes; `AppState.start` at
+/// launch; the Settings toggle when flipped. The panels never ask.
 public enum LibraryActivation {
+    /// The rule: `.regular` if "Show Murmur in the Dock" is on or any normal window is open;
+    /// `.accessory` otherwise. Panels (`MurmurSurface.countsForDock == false`) are ignored.
+    public static func policy(
+        forOnScreen surfaces: Set<MurmurSurface>, showInDock: Bool = false
+    ) -> ActivationPolicy {
+        showInDock || surfaces.contains(where: \.countsForDock) ? .regular : .accessory
+    }
+
+    /// The same rule over the normal windows alone, which is all `WindowPresenter` tracks.
     public static func policy(
         forOpen open: Set<MurmurWindow>, showInDock: Bool = false
     ) -> ActivationPolicy {
-        showInDock || !open.isEmpty ? .regular : .accessory
+        policy(forOnScreen: Set(open.map(MurmurSurface.window)), showInDock: showInDock)
     }
 
     /// The pure part: which windows count as open. **`opening` is load-bearing** — `show()` applies
@@ -66,16 +96,17 @@ public enum LibraryActivation {
     /// Which window a Dock or Launchpad click should bring up, or nil to leave things alone.
     ///
     /// Nil when something is already on screen: the click is an ordinary activation. Otherwise a
-    /// minimised window comes back before anything new is shown, the Library first — it is the one
-    /// window that gives Murmur a Dock icon, so it is what that icon most likely stands for. Only
-    /// with nothing open at all does onboarding appear, which is what the click did before the
-    /// Library existed. Without the middle case, minimising the Library and clicking the Dock to
-    /// get it back drew onboarding on top of it.
+    /// minimised window comes back before anything new is shown, the Library first — it is what
+    /// the icon most likely stands for. With nothing open at all the click opens the Library, the
+    /// app's main window; onboarding instead only while it has not been finished, since the
+    /// Library has nothing to show a Mac that is not set up. Without the middle case, minimising
+    /// the Library and clicking the Dock to get it back drew a second window on top of it.
     public static func windowToReopen(
-        hasVisibleWindows: Bool, minimised: Set<MurmurWindow>
+        hasVisibleWindows: Bool, minimised: Set<MurmurWindow>, hasCompletedOnboarding: Bool = true
     ) -> MurmurWindow? {
         guard !hasVisibleWindows else { return nil }
         let preference: [MurmurWindow] = [.library, .settings, .onboarding]
-        return preference.first(where: minimised.contains) ?? .onboarding
+        return preference.first(where: minimised.contains)
+            ?? (hasCompletedOnboarding ? .library : .onboarding)
     }
 }
