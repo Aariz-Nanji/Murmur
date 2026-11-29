@@ -32,6 +32,9 @@ struct SettingsView: View {
 private struct GeneralSettingsTab: View {
     @Bindable var state: AppState
     @State private var launchAtLogin = false
+    /// Mirrored so the picker redraws on a click: `AppSettings` reads straight from UserDefaults,
+    /// which Observation cannot see change.
+    @State private var appIcon = AppSettings.shared.appIcon
 
     var body: some View {
         Form {
@@ -53,6 +56,19 @@ private struct GeneralSettingsTab: View {
                     }
                 ))
                 Text("Off by default so Murmur stays out of the way. Turn this on to reach it from the Dock and ⌘-Tab instead of the menu bar.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section(AppIconText.sectionTitle) {
+                AppIconPicker(selection: Binding(
+                    get: { appIcon },
+                    set: {
+                        appIcon = $0
+                        AppIconDock.choose($0, settings: state.settings)
+                    }
+                ))
+                Text(AppIconText.macFootnote)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -89,7 +105,61 @@ private struct GeneralSettingsTab: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { launchAtLogin = state.settings.launchAtLogin }
+        .onAppear {
+            launchAtLogin = state.settings.launchAtLogin
+            appIcon = state.settings.appIcon
+        }
+    }
+}
+
+/// Icon 4's colourways as a row of Dock-style tiles, Default first. The chosen one carries the
+/// system accent ring and a check, like the swatches in System Settings › Appearance.
+private struct AppIconPicker: View {
+    @Binding var selection: AppIconVariant
+
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top), count: 4)
+
+    var body: some View {
+        LazyVGrid(columns: columns, spacing: 14) {
+            ForEach(AppIconVariant.allCases) { variant in
+                let isSelected = variant == selection
+                Button { selection = variant } label: {
+                    VStack(spacing: 6) {
+                        Image(nsImage: AppIconDock.image(for: variant))
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 56, height: 56)
+                            .padding(3)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2.5)
+                            )
+                            .overlay(alignment: .topTrailing) {
+                                if isSelected {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, Color.accentColor)
+                                        .font(.system(size: 16))
+                                        .offset(x: 3, y: -3)
+                                }
+                            }
+                        Text(variant.pickerTitle)
+                            .font(.caption)
+                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(AppIconText.accessibilityLabel(variant, selected: isSelected))
+                .accessibilityAddTraits(.isButton)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 
