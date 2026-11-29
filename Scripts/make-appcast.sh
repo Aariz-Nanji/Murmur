@@ -15,10 +15,12 @@
 #                             `generate_keys -x` writes). When unset, the key is read from the
 #                             login keychain, which is Sparkle's default and the recommended place.
 #   MURMUR_SPARKLE_ACCOUNT    keychain account the key was generated under (default: murmur).
-#   MURMUR_DOWNLOAD_URL       the DMG's public URL (default: the main repo's release asset,
-#                             https://github.com/aariz-nanji-vizible/Murmur-App/releases/download/v<version>/<dmg>).
-#   MURMUR_RELEASE_NOTES_URL  shown in Sparkle's update window (default: the GitHub release page).
-#   MURMUR_SPARKLE_BIN        directory with sign_update (default: SwiftPM's Sparkle artifact).
+#   MURMUR_RELEASES_REPO      the public releases-only repo (default: Aariz-Nanji/murmur-releases).
+#   MURMUR_DOWNLOAD_URL       the DMG's public URL (default: that repo's release asset,
+#                             https://github.com/<repo>/releases/download/v<version>/<dmg>).
+#   MURMUR_RELEASE_NOTES_URL  shown in Sparkle's update window (default: that repo's release page).
+#   MURMUR_SPARKLE_BIN        directory with sign_update (default: SwiftPM's Sparkle artifact,
+#                             then ~/Developer/SparkleTools; see Scripts/sparkle-bin.sh).
 #
 # The private key is never printed, logged or copied: sign_update reads it itself.
 
@@ -31,14 +33,11 @@ DMG="${1:?usage: Scripts/make-appcast.sh <dmg> [appcast.xml]}"
 [[ -f "$DMG" ]] || { echo "error: no such file: $DMG" >&2; exit 1; }
 DMG="$(cd "$(dirname "$DMG")" && pwd)/$(basename "$DMG")"
 APPCAST="${2:-$(dirname "$DMG")/appcast.xml}"
-REPO_URL="https://github.com/aariz-nanji-vizible/Murmur-App"
+# Releases live in a separate public repo; the source repo stays private (README -> Updates).
+REPO_URL="https://github.com/${MURMUR_RELEASES_REPO:-Aariz-Nanji/murmur-releases}"
 
-BIN="${MURMUR_SPARKLE_BIN:-}"
-if [[ -z "$BIN" ]]; then
-  BIN="$(dirname "$(find .build/artifacts -path '*Sparkle/bin/sign_update' -type f 2>/dev/null | head -1)")"
-fi
+BIN="$(Scripts/sparkle-bin.sh)"
 SIGN_UPDATE="${BIN}/sign_update"
-[[ -x "$SIGN_UPDATE" ]] || { echo "error: sign_update not found; run 'swift package resolve' or set MURMUR_SPARKLE_BIN" >&2; exit 1; }
 
 # Read the bundle inside the image.
 MNT="$(mktemp -d "${TMPDIR:-/tmp}/murmur-appcast.XXXXXX")"

@@ -14,7 +14,12 @@
 #   MURMUR_VERSION         marketing version, e.g. 0.1.2 (default: Resources/Info.plist's).
 #   MURMUR_BUILD           build number; must go up every release, because it is what Sparkle
 #                          compares (default: Resources/Info.plist's).
-#   MURMUR_APPCAST_URL     the update feed baked into the app (see Scripts/bundle.sh).
+#   MURMUR_RELEASES_REPO   the public releases-only repo that hosts the DMGs and appcast.xml
+#                          (default: Aariz-Nanji/murmur-releases). The source repo stays private.
+#   MURMUR_APPCAST_URL     the update feed baked into the app (default: that repo's
+#                          releases/latest/download/appcast.xml; see Scripts/bundle.sh).
+#   MURMUR_SPARKLE_BIN     directory with Sparkle's sign_update (default: .build/artifacts, then
+#                          ~/Developer/SparkleTools; see Scripts/sparkle-bin.sh).
 #   MURMUR_SPARKLE_PUBLIC_KEY  or Resources/SparklePublicKey.txt: the EdDSA public key. Required.
 #   Appcast settings (MURMUR_SPARKLE_ACCOUNT, MURMUR_SPARKLE_KEY_FILE, MURMUR_DOWNLOAD_URL,
 #   MURMUR_RELEASE_NOTES_URL) pass through to Scripts/make-appcast.sh.
@@ -37,7 +42,7 @@ for arg in "$@"; do
   case "$arg" in
     --skip-notarize) SKIP_NOTARIZE=1 ;;
     --no-appcast) APPCAST=0 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -55,6 +60,8 @@ export MURMUR_SIGN_IDENTITY
 export MURMUR_UNIVERSAL="${MURMUR_UNIVERSAL:-1}"
 NOTARY_PROFILE="${MURMUR_NOTARY_PROFILE:-murmur-notary}"
 OUT="${MURMUR_RELEASE_DIR:-build/release}"
+export MURMUR_RELEASES_REPO="${MURMUR_RELEASES_REPO:-Aariz-Nanji/murmur-releases}"
+export MURMUR_APPCAST_URL="${MURMUR_APPCAST_URL:-https://github.com/${MURMUR_RELEASES_REPO}/releases/latest/download/appcast.xml}"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
@@ -65,6 +72,11 @@ fi
 if ! security find-identity -v -p codesigning | grep -qF "\"${MURMUR_SIGN_IDENTITY}\""; then
   echo "error: identity not found in the keychain: ${MURMUR_SIGN_IDENTITY}" >&2
   exit 1
+fi
+
+# Find Sparkle's tools now rather than after a long notarized build.
+if [[ $APPCAST -eq 1 ]]; then
+  Scripts/sparkle-bin.sh >/dev/null
 fi
 
 VERSION="${MURMUR_VERSION:-$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)}"
@@ -124,6 +136,8 @@ fi
 [[ -d "${APP}/Contents/Frameworks/Sparkle.framework" ]] \
   || { echo "error: Sparkle.framework is not embedded" >&2; exit 1; }
 echo "    update feed: ${FEED}"
+[[ "$FEED" == "$MURMUR_APPCAST_URL" ]] \
+  || { echo "error: SUFeedURL ${FEED} != ${MURMUR_APPCAST_URL}" >&2; exit 1; }
 
 # bundle.sh already signed with the identity; re-sign the outer app explicitly so this script
 # alone defines the release signature, then check it.

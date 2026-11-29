@@ -13,9 +13,9 @@
 # Build-time settings (all optional):
 #   MURMUR_VERSION             CFBundleShortVersionString (default: Resources/Info.plist's).
 #   MURMUR_BUILD               CFBundleVersion, the number Sparkle compares (default: Info.plist's).
-#   MURMUR_APPCAST_URL         SUFeedURL, where Sparkle looks for updates. Defaults to the main
-#                              repo's latest-release asset, which only works once that repo is
-#                              public — see README → Updates for the hosting decision.
+#   MURMUR_APPCAST_URL         SUFeedURL, where Sparkle looks for updates. Defaults to the latest
+#                              release asset of the public releases-only repo (README → Updates).
+#   MURMUR_RELEASES_REPO       that repo (default: Aariz-Nanji/murmur-releases).
 #   MURMUR_SPARKLE_PUBLIC_KEY  SUPublicEDKey, the EdDSA public key updates must be signed with.
 #                              Falls back to Resources/SparklePublicKey.txt. With neither, the
 #                              build has no updater (Check for Updates is disabled).
@@ -56,7 +56,7 @@ plist_set() {  # key, type, value: set it whether or not Info.plist already has 
 }
 [[ -n "${MURMUR_VERSION:-}" ]] && plist_set CFBundleShortVersionString string "${MURMUR_VERSION}"
 [[ -n "${MURMUR_BUILD:-}" ]] && plist_set CFBundleVersion string "${MURMUR_BUILD}"
-APPCAST_URL="${MURMUR_APPCAST_URL:-https://github.com/aariz-nanji-vizible/Murmur-App/releases/latest/download/appcast.xml}"
+APPCAST_URL="${MURMUR_APPCAST_URL:-https://github.com/${MURMUR_RELEASES_REPO:-Aariz-Nanji/murmur-releases}/releases/latest/download/appcast.xml}"
 plist_set SUFeedURL string "${APPCAST_URL}"
 SPARKLE_PUBLIC_KEY="${MURMUR_SPARKLE_PUBLIC_KEY:-}"
 if [[ -z "$SPARKLE_PUBLIC_KEY" && -f Resources/SparklePublicKey.txt ]]; then
