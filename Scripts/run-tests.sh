@@ -71,22 +71,33 @@ EXCLUDED_SOURCES=(
   Sources/MurmurKit/Transcription/ParakeetTranscriber.swift
 )
 
+# MurmurCore stays an allow-list: much of it is SwiftUI views, FluidAudio or Sparkle (Update/),
+# none of which the harness can link. List a MurmurCore file here when a test starts using it.
 SOURCES=(
   Sources/MurmurCore/Audio/AudioDownmix.swift
+  Sources/MurmurCore/Audio/AudioRecorder.swift
+  Sources/MurmurCore/Core/Settings.swift
   Sources/MurmurCore/Drive/DriveSettingsModel.swift
   Sources/MurmurCore/Audio/MeetingAudioFile.swift
   Sources/MurmurCore/Audio/MeetingRecorder.swift
   Sources/MurmurCore/Audio/SystemAudioCapture.swift
+  Sources/MurmurCore/Input/HotkeyConfig.swift
   Sources/MurmurCore/Input/HotkeyStateMachine.swift
   Sources/MurmurCore/Meetings/MeetingPromptController.swift
   Sources/MurmurCore/Meetings/MeetingPromptText.swift
   Sources/MurmurCore/Meetings/MeetingSignal.swift
   Sources/MurmurCore/Meetings/MeetingWatcher.swift
+  Sources/MurmurCore/Output/TextInjector.swift
+  Sources/MurmurCore/Permissions/PermissionRow.swift
+  Sources/MurmurCore/Permissions/PermissionsManager.swift
+  Sources/MurmurCore/Permissions/SystemSettingsLink.swift
   Sources/MurmurCore/Sync/MacEnrolment.swift
   Sources/MurmurCore/Sync/MeetingSync.swift
   Sources/MurmurCore/Sync/MeetingTranscriptionPipeline.swift
   Sources/MurmurCore/UI/Library/LibraryActivation.swift
   Sources/MurmurCore/UI/Library/LibraryModel.swift
+  Sources/MurmurCore/UI/Onboarding/MicrophonePermission.swift
+  Sources/MurmurCore/UI/Onboarding/OnboardingFlow.swift
 )
 
 while IFS= read -r found; do
@@ -169,7 +180,9 @@ REGISTRY="$OUT/tests/GeneratedRegistry.swift"
     /^[[:space:]]*$/ { next }
     /^[[:space:]]*@[A-Za-z_]/ { next }
     /^[[:space:]]*(\/\/|\/\*)/ { next }
-    { suiteIsMainActor = 0 }
+    # Kept for one line: a "@MainActor" just above a test method makes that method alone
+    # actor-isolated, which needs the same treatment as a `@MainActor` suite.
+    { methodIsMainActor = suiteIsMainActor; suiteIsMainActor = 0 }
     # Zero-argument methods named test*. Helper methods (`private func produce()`) do not match,
     # and neither do setUp/tearDown overrides.
     /^[[:space:]]*func test[A-Za-z0-9_]*\(\)/ {
@@ -185,7 +198,7 @@ REGISTRY="$OUT/tests/GeneratedRegistry.swift"
 
       # A `@MainActor` suite needs its instance constructed on the actor too — see
       # `runTestCase(onMainActor:_:)` in XCTest.swift for why the plain form does not typecheck.
-      if (classIsMainActor) {
+      if (classIsMainActor || methodIsMainActor) {
         printf "        RegisteredTest(suite: \"%s\", name: \"%s\", run: { await runTestCase(onMainActor: %s.self) { %s$0.%s() } }),\n", suite, name, suite, prefix, name
       } else {
         printf "        RegisteredTest(suite: \"%s\", name: \"%s\", run: { let instance = %s(); await runTestCase(instance) { %sinstance.%s() } }),\n", suite, name, suite, prefix, name

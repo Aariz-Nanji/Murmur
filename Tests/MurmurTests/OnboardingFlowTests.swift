@@ -442,8 +442,16 @@ final class OnboardingFlowTests: XCTestCase {
     /// Privacy copy describes what happens today and promises nothing.
     func testNoBannedPhrasesInOnboardingCopy() throws {
         let banned = ["never leaves", "never uploaded", "nothing leaves", "never sent", "always stays"]
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        // Walk up to the directory holding Package.swift rather than counting components: the
+        // bundled harness compiles a copy from build/tests/tests/, two levels deeper than here.
+        var root = URL(fileURLWithPath: #filePath).standardizedFileURL.deletingLastPathComponent()
+        while !FileManager.default.fileExists(atPath: root.appendingPathComponent("Package.swift").path) {
+            let parent = root.deletingLastPathComponent()
+            guard parent.path != root.path else {
+                return XCTFail("could not find Package.swift above \(#filePath)")
+            }
+            root = parent
+        }
         let files = [
             "Sources/MurmurCore/UI/Onboarding/OnboardingView.swift",
             "Sources/MurmurCore/UI/Onboarding/OnboardingFlow.swift",

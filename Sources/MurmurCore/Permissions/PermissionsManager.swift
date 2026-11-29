@@ -128,7 +128,15 @@ public final class PermissionsManager {
     private var lastInputMonitoring: Status = .notDetermined
     private var lastScreenRecording = false
 
-    public init() {
+    /// Where this manager's log lines go. The app writes to the Murmur log; tests pass `.silent` so a
+    /// test run does not add "state:" lines to the real log file.
+    public typealias LogSink = @MainActor (LogFile.Level, String) -> Void
+    public static let fileLog: LogSink = { murmurLog($0, Log.permissions, "permissions", $1) }
+    public static let silent: LogSink = { _, _ in }
+    @ObservationIgnored private let log: LogSink
+
+    public init(log: @escaping LogSink = PermissionsManager.fileLog) {
+        self.log = log
         // Before the first read, so that read is not mistaken for a grant arriving mid-session.
         screenRecordingAtLaunch = CGPreflightScreenCaptureAccess()
         refresh()
@@ -174,9 +182,8 @@ public final class PermissionsManager {
         if screen != screenRecordingGranted { screenRecordingGranted = screen }
 
         if before != (microphoneAccess, accessibility, inputMonitoring, screenRecordingGranted) {
-            murmurLog(.info, Log.permissions, "permissions",
-                      "state: microphone \(microphoneAccess.rawValue), accessibility \(accessibility), "
-                      + "inputMonitoring \(inputMonitoring), screenRecording \(screenRecordingGranted)"
+            log(.info, "state: microphone \(microphoneAccess.rawValue), accessibility \(accessibility), "
+                + "inputMonitoring \(inputMonitoring), screenRecording \(screenRecordingGranted)"
                       + (screenRecordingNeedsRelaunch ? " (needs relaunch)" : ""))
         }
 
@@ -263,8 +270,7 @@ public final class PermissionsManager {
         }
 
         refresh()
-        murmurLog(.info, Log.permissions, "permissions",
-                  "requested \(permission.rawValue) -> \(status(for: permission))")
+        log(.info, "requested \(permission.rawValue) -> \(status(for: permission))")
         return status(for: permission)
     }
 
@@ -290,8 +296,7 @@ public final class PermissionsManager {
             refresh()
             if !screenRecordingGranted { openScreenRecordingSettings() }
         }
-        murmurLog(.info, Log.permissions, "permissions",
-                  "requested screenRecording -> \(screenRecordingGranted)")
+        log(.info, "requested screenRecording -> \(screenRecordingGranted)")
         return screenRecordingGranted
     }
 
@@ -334,11 +339,9 @@ public final class PermissionsManager {
             do {
                 try process.run()
                 process.waitUntilExit()
-                murmurLog(.info, Log.permissions, "permissions",
-                          "tccutil reset \(service) -> exit \(process.terminationStatus)")
+                log(.info, "tccutil reset \(service) -> exit \(process.terminationStatus)")
             } catch {
-                murmurLog(.error, Log.permissions, "permissions",
-                          "tccutil reset \(service) failed: \(error.localizedDescription)")
+                log(.error, "tccutil reset \(service) failed: \(error.localizedDescription)")
             }
         }
         relaunch()
@@ -352,7 +355,7 @@ public final class PermissionsManager {
     /// it straight in rather than hunting for it.
     public func revealAppInFinder() {
         let url = Bundle.main.bundleURL
-        murmurLog(.info, Log.permissions, "permissions", "revealing \(url.path) in Finder")
+        log(.info, "revealing \(url.path) in Finder")
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
@@ -366,7 +369,7 @@ public final class PermissionsManager {
     }
 
     public func openSettings(for pane: PrivacyPane) {
-        murmurLog(.info, Log.permissions, "permissions", "opening settings pane for \(pane.rawValue)")
+        log(.info, "opening settings pane for \(pane.rawValue)")
         SystemSettingsLink.open(pane)
     }
 
@@ -375,7 +378,7 @@ public final class PermissionsManager {
     /// Carry out a permission row's button. "Take me there" only navigates: it never shows a
     /// prompt, so nothing can pop up over the pane the user was sent to.
     public func perform(_ action: PermissionAction, for pane: PrivacyPane) async {
-        murmurLog(.info, Log.permissions, "permissions", "\(action.title) for \(pane.rawValue)")
+        log(.info, "\(action.title) for \(pane.rawValue)")
         switch action {
         case .takeMeThere:
             openSettings(for: pane)
@@ -430,7 +433,7 @@ public final class PermissionsManager {
     public func relaunch() {
         let url = Bundle.main.bundleURL
         let pid = ProcessInfo.processInfo.processIdentifier
-        murmurLog(.info, Log.permissions, "permissions", "relaunching \(url.path) (pid \(pid))")
+        log(.info, "relaunching \(url.path) (pid \(pid))")
 
         let helper = Process()
         helper.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -438,8 +441,7 @@ public final class PermissionsManager {
         do {
             try helper.run()
         } catch {
-            murmurLog(.error, Log.permissions, "permissions",
-                      "relaunch helper failed: \(error.localizedDescription); reopening alongside")
+            log(.error, "relaunch helper failed: \(error.localizedDescription); reopening alongside")
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
             NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in }

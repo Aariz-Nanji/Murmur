@@ -229,7 +229,7 @@ final class PermissionLinksTests: XCTestCase {
 
     /// Onboarding and Settings can both be open; closing one must not stop the other's poll.
     func testPollingIsCountedPerView() {
-        let permissions = PermissionsManager()
+        let permissions = PermissionsManager(log: PermissionsManager.silent)
         permissions.startPolling()
         permissions.startPolling()
         permissions.stopPolling()
