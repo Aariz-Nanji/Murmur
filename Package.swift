@@ -32,6 +32,10 @@ let package = Package(
         // Pinned to a minor range for the same reason FluidAudio is: pre-1.0, and the transcribe
         // API does move. 0.9.x is what was verified against this build.
         .package(url: "https://github.com/argmaxinc/WhisperKit.git", .upToNextMinor(from: "0.9.0")),
+        // Automatic updates for the direct-download Mac build (Q2: Sparkle with GitHub Releases).
+        // A binary framework, so bundle.sh embeds Sparkle.framework in Contents/Frameworks and
+        // signs its helpers inside-out. Sparkle 2 keeps its API stable within the major version.
+        .package(url: "https://github.com/sparkle-project/Sparkle", .upToNextMajor(from: "2.10.1")),
     ],
     targets: [
         // Platform-neutral: the speech engine, the audio maths, the paths and the logging.
@@ -51,7 +55,10 @@ let package = Package(
         // target can import it (an executable target's `main` symbol makes that awkward).
         .target(
             name: "MurmurCore",
-            dependencies: ["MurmurKit"]
+            dependencies: [
+                "MurmurKit",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ]
         ),
         // Thin shim: just calls MurmurApp.main().
         .executableTarget(

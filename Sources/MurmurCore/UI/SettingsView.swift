@@ -90,6 +90,7 @@ private struct GeneralSettingsTab: View {
                 }
             }
 
+            UpdateSettingsSection()
             Section("Recording indicator") {
                 Picker("Position", selection: Binding(
                     get: { state.settings.hudPosition },

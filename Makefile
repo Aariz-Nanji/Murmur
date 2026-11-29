@@ -53,8 +53,13 @@ zip: bundle ## Package the app for distribution
 	@echo "Wrote build/$(APP).zip"
 
 .PHONY: release
-release: ## Developer ID sign, notarize and staple a universal DMG (needs MURMUR_SIGN_IDENTITY)
+release: ## Developer ID sign, notarize and staple a universal DMG, then its appcast (needs MURMUR_SIGN_IDENTITY)
 	@Scripts/release-mac.sh
+
+.PHONY: appcast
+appcast: ## Re-sign a DMG for Sparkle and rewrite its appcast (DMG=path/to/Murmur-x.y.z-universal.dmg)
+	@test -n "$(DMG)" || { echo "usage: make appcast DMG=build/release/Murmur-x.y.z-universal.dmg"; exit 2; }
+	@Scripts/make-appcast.sh "$(DMG)"
 
 .PHONY: logs
 logs: ## Stream Murmur's live logs
