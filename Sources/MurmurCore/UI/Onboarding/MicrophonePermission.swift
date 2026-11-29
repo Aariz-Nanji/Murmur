@@ -43,20 +43,72 @@ public enum MicrophoneSettingsLink {
     public static let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
 }
 
+/// The one read of "may Murmur use the microphone right now?", for every part of the app.
+///
+/// macOS has two APIs for this and, measured on macOS 27 (2026-11-28), **each goes stale in a
+/// different direction** inside a running process:
+///
+/// - `AVCaptureDevice.authorizationStatus(for: .audio)` follows this process's own prompt
+///   (notDetermined → granted or denied) but **does not see a change made in System Settings**:
+///   denied in the prompt, turned on in Settings, and it still answers `.denied` until relaunch.
+///   That is what kept onboarding on "The microphone is off" after the user had turned it on.
+/// - `AVAudioApplication.shared.recordPermission` does see the System Settings change (it read
+///   `granted` the moment the switch was flipped) but **not this process's own prompt answer**:
+///   it was still `undetermined` after "Don't Allow".
+///
+/// So a definite answer from `AVAudioApplication` wins, and while it says undetermined the
+/// capture status decides. Restricted exists only on the capture side and is kept.
+public enum MicrophoneAuthorization {
+
+    @MainActor
+    public static func current() -> MicrophoneAccess {
+        let capture = SystemMicrophonePermission.map(AVCaptureDevice.authorizationStatus(for: .audio))
+        let record: MicrophoneAccess
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: record = .granted
+        case .denied: record = .denied
+        default: record = .notDetermined
+        }
+        return combine(capture: capture, record: record)
+    }
+
+    /// The rule above, pure, for the tests.
+    nonisolated static func combine(capture: MicrophoneAccess, record: MicrophoneAccess) -> MicrophoneAccess {
+        switch record {
+        case .granted: return .granted
+        case .denied, .restricted: return capture == .restricted ? .restricted : .denied
+        case .notDetermined: return capture
+        }
+    }
+}
+
 /// The real answer, from AVFoundation.
 @MainActor
 public final class SystemMicrophonePermission: MicrophonePermissionProviding {
     public init() {}
 
     public var current: MicrophoneAccess {
-        Self.map(AVCaptureDevice.authorizationStatus(for: .audio))
+        MicrophoneAuthorization.current()
     }
 
     public func requestAccess() async -> MicrophoneAccess {
-        _ = await AVCaptureDevice.requestAccess(for: .audio)
-        let result = current
-        murmurLog(.info, Log.permissions, "onboarding", "microphone prompt answered -> \(result.rawValue)")
+        // The async form resumes on the caller's actor, which is the main actor here, so the
+        // answer lands back in the flow on the main thread.
+        let granted = await AVCaptureDevice.requestAccess(for: .audio)
+        let result = Self.resolve(granted: granted, status: current)
+        murmurLog(.info, Log.permissions, "onboarding",
+                  "microphone prompt answered -> \(result.rawValue) (callback \(granted))")
         return result
+    }
+
+    /// The prompt's own answer wins over a status read that has not caught up with it.
+    ///
+    /// The completion's `true` is the user's click; the status is a cached read (see
+    /// `MicrophoneAuthorization`) that must not be allowed to leave the step offering the prompt
+    /// again after a "yes". A `false` is taken from the status, which tells a "Don't Allow"
+    /// (`.denied`) apart from a restriction (`.restricted`).
+    nonisolated static func resolve(granted: Bool, status: MicrophoneAccess) -> MicrophoneAccess {
+        granted ? .granted : status
     }
 
     public func openSystemSettings() {
