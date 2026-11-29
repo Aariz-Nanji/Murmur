@@ -32,6 +32,7 @@ enum GalleryPage: String, CaseIterable, Identifiable {
     case settingsLockScreen
     case settingsMarks
     case settingsPrivacy
+    case settingsAppIcon
     case folders
 
     var id: String { rawValue }
@@ -59,6 +60,7 @@ enum GalleryPage: String, CaseIterable, Identifiable {
         case .settingsLockScreen: return "Settings · Lock Screen & widgets"
         case .settingsMarks: return "Settings · Marks"
         case .settingsPrivacy: return "Settings · Your recordings"
+        case .settingsAppIcon: return "Settings · App icon"
         case .folders: return "Settings · Folders"
         }
     }
@@ -138,6 +140,9 @@ private struct GalleryPageView: View {
         case .settingsLockScreen: NavigationStack { SettingsView(folders: Samples.folders, initialPage: .lockScreen) }
         case .settingsMarks: NavigationStack { SettingsView(folders: Samples.folders, initialPage: .marks) }
         case .settingsPrivacy: NavigationStack { SettingsView(folders: Samples.folders, initialPage: .privacy) }
+        case .settingsAppIcon:
+            ScrollView { AppIconSettingsGroup().padding(.vertical, 24) }
+                .background(MurmurTheme.pastelCards.palette.ground.ignoresSafeArea())
         case .folders:
             NavigationStack { FoldersView(folders: Samples.subjectFolders, presentation: .pushed, settle: { _ in }) }
         }

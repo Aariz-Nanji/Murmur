@@ -387,7 +387,11 @@ public final class AppState {
         let open = openWindows ?? WindowPresenter.openSet()
         let policy = LibraryActivation.policy(forOpen: open, showInDock: settings.showInDock)
         switch policy {
-        case .regular: NSApp.setActivationPolicy(.regular)
+        case .regular:
+            NSApp.setActivationPolicy(.regular)
+            // The Dock tile is created now, not at launch; hand it the chosen icon again rather
+            // than trust it to pick up one set while Murmur was menu-bar only.
+            if !settings.appIcon.isDefault { AppIconDock.apply(settings.appIcon) }
         case .accessory: NSApp.setActivationPolicy(.accessory)
         }
         murmurLog(.info, Log.app, "app", "activation policy: \(policy == .regular ? "regular (Dock icon)" : "accessory (menu bar only)")")

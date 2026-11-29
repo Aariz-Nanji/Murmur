@@ -142,20 +142,38 @@ public final class OnboardingFlow {
 
     // MARK: - Microphone
 
-    /// Read the microphone again. Called when Murmur becomes the active app, which is what happens
-    /// when the user comes back from System Settings.
+    /// Read the microphone again. Reading never prompts, so this is safe to call as often as
+    /// anything likes; it only writes when the answer changed, so observers see real transitions
+    /// and nothing else.
     public func refreshMicrophone() {
-        microphone = microphonePermission.current
+        let now = microphonePermission.current
+        if now != microphone { microphone = now }
     }
 
-    /// The app became active again.
+    /// The app became active again — what happens when the user comes back from System Settings.
     public func applicationDidBecomeActive() {
+        refreshMicrophone()
+    }
+
+    /// The onboarding window became key — the user clicked back into it, which for an accessory
+    /// app is not always an activation.
+    public func windowDidBecomeKey() {
         refreshMicrophone()
     }
 
     /// The default (Return) button and the secondary one on the microphone step.
     public var microphoneActions: (primary: MicrophoneStepAction, secondary: MicrophoneStepAction?) {
         Self.microphoneActions(for: microphone)
+    }
+
+    /// Whether the microphone step's default button can be pressed.
+    ///
+    /// Only Allow Microphone is held while the system prompt is up, so it cannot be pressed twice.
+    /// Every other action stays live: if the answer arrives by another route first (the app
+    /// becomes active, the poll sees it), Continue must work at once, not wait on the prompt's
+    /// callback.
+    public var isMicrophonePrimaryEnabled: Bool {
+        !(isAskingForMicrophone && microphoneActions.primary == .askSystem)
     }
 
     public static func microphoneActions(
@@ -183,8 +201,9 @@ public final class OnboardingFlow {
             refreshMicrophone()
             guard microphone == .notDetermined, !isAskingForMicrophone else { return }
             isAskingForMicrophone = true
-            microphone = await microphonePermission.requestAccess()
+            let answer = await microphonePermission.requestAccess()
             isAskingForMicrophone = false
+            if answer != microphone { microphone = answer }
         case .openSystemSettings:
             microphonePermission.openSystemSettings()
         case .continueSetup, .continueWithout:

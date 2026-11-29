@@ -28,6 +28,7 @@
 		A1000106 /* CaptureDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000105 /* CaptureDetailView.swift */; };
 		A1000108 /* EnrolmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000107 /* EnrolmentView.swift */; };
 		A1000110 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000109 /* SettingsView.swift */; };
+		A1C04002 /* AppIconSettingsGroup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C04001 /* AppIconSettingsGroup.swift */; };
 		A1000202 /* QuickActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000201 /* QuickActions.swift */; };
 		A1000901 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A1000900 /* Assets.xcassets */; };
 		A1001002 /* MurmurPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1001001 /* MurmurPalette.swift */; };
@@ -116,6 +117,7 @@
 		A1000105 /* CaptureDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDetailView.swift; sourceTree = "<group>"; };
 		A1000107 /* EnrolmentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnrolmentView.swift; sourceTree = "<group>"; };
 		A1000109 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		A1C04001 /* AppIconSettingsGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconSettingsGroup.swift; sourceTree = "<group>"; };
 		A1000201 /* QuickActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickActions.swift; sourceTree = "<group>"; };
 		A1000900 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A1001001 /* MurmurPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MurmurPalette.swift; sourceTree = "<group>"; };
@@ -250,6 +252,7 @@
 				A1000105 /* CaptureDetailView.swift */,
 				A1000107 /* EnrolmentView.swift */,
 				A1000109 /* SettingsView.swift */,
+				A1C04001 /* AppIconSettingsGroup.swift */,
 				A1001017 /* LibraryCards.swift */,
 				A100101D /* MoveToFolderSheet.swift */,
 				A1001032 /* FoldersView.swift */,
@@ -506,6 +509,7 @@
 				A1000106 /* CaptureDetailView.swift in Sources */,
 				A1000108 /* EnrolmentView.swift in Sources */,
 				A1000110 /* SettingsView.swift in Sources */,
+				A1C04002 /* AppIconSettingsGroup.swift in Sources */,
 				A1001002 /* MurmurPalette.swift in Sources */,
 				A1001004 /* MurmurTheme.swift in Sources */,
 				A1001006 /* MurmurTypography.swift in Sources */,
@@ -619,7 +623,9 @@
 		A1000061 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-RoseInk AppIcon-TealGlow AppIcon-PeachCard AppIcon-LilacCard AppIcon-FourFolders AppIcon-StageProgression AppIcon-PaperLight";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;
@@ -643,7 +649,9 @@
 		A1000062 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-RoseInk AppIcon-TealGlow AppIcon-PeachCard AppIcon-LilacCard AppIcon-FourFolders AppIcon-StageProgression AppIcon-PaperLight";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGNING_ALLOWED = YES;
 				"CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]" = NO;
 				CODE_SIGN_STYLE = Automatic;

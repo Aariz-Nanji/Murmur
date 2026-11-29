@@ -58,6 +58,7 @@ struct SettingsView: View {
                 recordingGroup
                 libraryGroup
                 DriveSettingsGroup()
+                AppIconSettingsGroup()
                 phoneGroup
 
                 Text(versionLine)

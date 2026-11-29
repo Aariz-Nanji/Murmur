@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Murmur, Icon 4 Four Stages, Stage Progression</title>
+  <rect width="1024" height="1024" fill="#252525"/>
+  <g transform="translate(159.2889 159.2889) scale(7.054222)">
+    <rect x="13" y="28" width="14" height="44" rx="7" fill="#E895B0"/>
+    <rect x="33" y="14" width="14" height="72" rx="7" fill="#E895B0"/>
+    <rect x="53" y="22" width="14" height="56" rx="7" fill="#E895B0"/>
+    <rect x="73" y="35" width="14" height="30" rx="7" fill="#865D6A"/>
+  </g>
+</svg>

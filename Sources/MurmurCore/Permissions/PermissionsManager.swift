@@ -161,12 +161,14 @@ public final class PermissionsManager {
         lastScreenRecording = screenRecordingGranted
     }
 
+    /// Through `MicrophoneAuthorization`, not `AVCaptureDevice` alone: the capture status does
+    /// not see a switch turned on in System Settings while Murmur runs, which would leave
+    /// dictation refusing a microphone the user has already allowed until a relaunch.
     private static func microphoneStatus() -> Status {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: return .granted
+        switch MicrophoneAuthorization.current() {
+        case .granted: return .granted
         case .notDetermined: return .notDetermined
         case .denied, .restricted: return .denied
-        @unknown default: return .denied
         }
     }
 
