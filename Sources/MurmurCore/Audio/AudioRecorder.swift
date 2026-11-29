@@ -79,14 +79,40 @@ public final class AudioRecorder {
         guard !isRunning else { return }
         accumulator.prepare(forSeconds: maxDuration)
 
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+        guard MicrophoneAuthorization.current() == .granted else {
             murmurLog(.debug, Log.audio, "audio", "skipping engine pre-warm until microphone access is granted")
             return
         }
 
+        prepareEngineIfUsable(reason: "pre-warm")
+    }
+
+    /// `AVAudioEngine.prepare()`, but only when it cannot raise.
+    ///
+    /// `prepare()` reports a bad graph by raising an Objective-C exception, which Swift cannot
+    /// catch. Two shapes of bad graph are real here:
+    ///
+    /// - **No nodes yet.** The engine's input node is created lazily, on first access. Preparing an
+    ///   engine nothing has touched raises "required condition is false: inputNode != nullptr ||
+    ///   outputNode != nullptr". That is exactly the state right after the user allows the
+    ///   microphone in onboarding — this engine was built before there was permission to touch
+    ///   the device — and the raise from inside a SwiftUI update is what left onboarding stuck
+    ///   on the microphone step. So the input node is touched first, which creates it.
+    /// - **No device.** An input node with a zero sample rate or no channels (no microphone,
+    ///   or access just revoked) also fails to initialise. Skipped; `start()` reports it properly.
+    private func prepareEngineIfUsable(reason: String) {
+        let format = engine.inputNode.inputFormat(forBus: 0)
+        guard Self.canPrepare(sampleRate: format.sampleRate, channels: format.channelCount) else {
+            murmurLog(.debug, Log.audio, "audio", "\(reason): skipped, input reports \(format)")
+            return
+        }
         engine.prepare()
-        murmurLog(.debug, Log.audio, "audio",
-                  "engine pre-warmed; input format \(engine.inputNode.inputFormat(forBus: 0))")
+        murmurLog(.debug, Log.audio, "audio", "\(reason): engine prepared; input format \(format)")
+    }
+
+    /// Whether an input format is one `prepare()` can initialise. Pure, for the tests.
+    nonisolated static func canPrepare(sampleRate: Double, channels: AVAudioChannelCount) -> Bool {
+        sampleRate > 0 && channels > 0
     }
 
     // MARK: - Recording
@@ -208,7 +234,10 @@ public final class AudioRecorder {
     private func handleConfigurationChange() {
         murmurLog(.info, Log.audio, "audio", "audio device configuration changed")
         guard isRunning else {
-            engine.prepare()
+            // Same hazard as pre-warm: a device change before the first recording (or before
+            // permission) reaches an engine with no nodes, and a bare `prepare()` would raise.
+            guard MicrophoneAuthorization.current() == .granted else { return }
+            prepareEngineIfUsable(reason: "device change")
             return
         }
         // Keep whatever we already captured, then restart cleanly on the new device.

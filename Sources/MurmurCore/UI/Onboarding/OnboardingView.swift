@@ -85,13 +85,29 @@ struct OnboardingView: View {
             // Back from System Settings: read again. Reading never prompts.
             flow.applicationDidBecomeActive()
             state.engine.permissions.refresh()
+            murmurLog(.debug, Log.permissions, "onboarding", "recheck (app active): microphone \(flow.microphone.rawValue)")
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            // Clicking back into the window is not always an activation for an accessory app.
+            flow.windowDidBecomeKey()
+            murmurLog(.debug, Log.permissions, "onboarding", "recheck (window key): microphone \(flow.microphone.rawValue)")
+        }
+        // The permissions poll (1 Hz while this window is open) sees a switch flipped in System
+        // Settings even while Murmur stays in the background beside it.
+        .onChange(of: state.engine.permissions.microphone) { _, _ in flow.refreshMicrophone() }
         .onChange(of: flow.step) { _, _ in updateHotkeyCapture() }
-        .onChange(of: flow.microphone) { _, access in
-            state.engine.permissions.refresh()
-            // The audio engine does not touch the microphone until it may; warm it now so the
-            // first dictation is as fast as every one after it.
-            if access == .granted { state.engine.recorder.prewarm() }
+        .onChange(of: flow.microphone) { old, access in
+            murmurLog(.info, Log.permissions, "onboarding", "microphone \(old.rawValue) -> \(access.rawValue)")
+            // Out of the view update, deliberately. Both of these reach into AppKit and
+            // AVFoundation, and AVAudioEngine reports a bad graph by raising an Objective-C
+            // exception; raised from inside SwiftUI's update, AppKit swallows it halfway through
+            // that update — which is how this step got stuck after "Allow" (see `prewarm()`).
+            Task { @MainActor in
+                state.engine.permissions.refresh()
+                // The audio engine does not touch the microphone until it may; warm it now so the
+                // first dictation is as fast as every one after it.
+                if access == .granted { state.engine.recorder.prewarm() }
+            }
         }
     }
 
@@ -158,7 +174,7 @@ struct OnboardingView: View {
             primary(actions.primary.title, hint: hint(for: actions.primary)) {
                 Task { await flow.perform(actions.primary) }
             }
-            .disabled(flow.isAskingForMicrophone)
+            .disabled(!flow.isMicrophonePrimaryEnabled)
 
         case .accessibility, .inputMonitoring:
             let permission: PermissionsManager.Permission = flow.step == .accessibility ? .accessibility : .inputMonitoring
@@ -319,7 +335,13 @@ struct OnboardingView: View {
                     systemImage: "mic.slash",
                     text: "System Settings › Privacy & Security › Microphone. Turn on Murmur, then come back here."
                 )
-                bodyText("Murmur checks again when you come back.")
+                bodyText("Murmur notices as soon as you turn it on. You don't need to restart Murmur.")
+                if !state.engine.permissions.duplicateCopies.isEmpty {
+                    PastelPanel(needsYou: true) {
+                        PastelChip(text: "More than one copy", systemImage: "exclamationmark.circle")
+                        detailText("System Settings lists every copy of Murmur under the same name, so it's easy to turn on the wrong one. This copy is \(Bundle.main.bundleURL.path).")
+                    }
+                }
 
             case .restricted:
                 stepTitle("The microphone is restricted on this Mac")
