@@ -59,8 +59,12 @@ struct OnboardingView: View {
         .foregroundStyle(PastelCards.textPrimary)
         .background(DarkWindowAppearance())
         .environment(\.colorScheme, .dark)
+        // Back from System Settings, by any route, every permission is read again. See the
+        // modifier for why there are three routes.
+        .rechecksPermissionsOnReturn(state.engine.permissions, source: "onboarding") {
+            flow.refreshMicrophone()
+        }
         .onAppear {
-            state.engine.permissions.startPolling()
             flow.refreshMicrophone()
             updateHotkeyCapture()
             #if DEBUG
@@ -78,23 +82,19 @@ struct OnboardingView: View {
             #endif
         }
         .onDisappear {
-            state.engine.permissions.stopPolling()
             state.engine.hotkeys.isCapturingForTest = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            // Back from System Settings: read again. Reading never prompts.
-            flow.applicationDidBecomeActive()
-            state.engine.permissions.refresh()
-            murmurLog(.debug, Log.permissions, "onboarding", "recheck (app active): microphone \(flow.microphone.rawValue)")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            // Clicking back into the window is not always an activation for an accessory app.
-            flow.windowDidBecomeKey()
-            murmurLog(.debug, Log.permissions, "onboarding", "recheck (window key): microphone \(flow.microphone.rawValue)")
         }
         // The permissions poll (1 Hz while this window is open) sees a switch flipped in System
         // Settings even while Murmur stays in the background beside it.
         .onChange(of: state.engine.permissions.microphone) { _, _ in flow.refreshMicrophone() }
+        // Accessibility or Input Monitoring just turned on: try rebuilding the event tap in place,
+        // which often works without a relaunch. Continue is already showing either way.
+        .onChange(of: state.engine.permissions.accessibility) { _, now in
+            if now.isGranted { Task { @MainActor in _ = state.engine.startHotkeys() } }
+        }
+        .onChange(of: state.engine.permissions.inputMonitoring) { _, now in
+            if now.isGranted { Task { @MainActor in _ = state.engine.startHotkeys() } }
+        }
         .onChange(of: flow.step) { _, _ in updateHotkeyCapture() }
         .onChange(of: flow.microphone) { old, access in
             murmurLog(.info, Log.permissions, "onboarding", "microphone \(old.rawValue) -> \(access.rawValue)")
@@ -358,7 +358,7 @@ struct OnboardingView: View {
 
     private func permissionStep(_ permission: PermissionsManager.Permission) -> some View {
         let status = state.engine.permissions.status(for: permission)
-        let paneName = permission == .accessibility ? "Accessibility" : "Input Monitoring"
+        let paneName = permission.pane.systemSettingsName()
         return VStack(alignment: .leading, spacing: 18) {
             stepTitle(permission.title)
             PastelChip(text: permissionChip(status).0, systemImage: permissionChip(status).1)
@@ -367,17 +367,22 @@ struct OnboardingView: View {
             if !status.isGranted {
                 PastelInstructionCard(
                     systemImage: permission == .accessibility ? "keyboard" : "command",
-                    text: "System Settings › Privacy & Security › \(paneName). Turn on Murmur, then choose Relaunch Murmur. macOS applies this permission when Murmur starts."
+                    text: "System Settings › Privacy & Security › \(paneName). Turn on Murmur, then come back here. If your hotkey still doesn’t respond, choose Quit & Reopen Murmur: macOS applies this permission when Murmur starts."
                 )
 
                 HStack(spacing: 10) {
+                    PastelButton(PermissionAction.takeMeThere.title) {
+                        state.engine.permissions.openSettings(for: permission)
+                    }
+                    .pastelButton(.secondary)
+                    .accessibilityHint("Opens Privacy & Security, \(paneName), in System Settings")
                     PastelButton("Check Again") {
                         state.engine.permissions.refresh()
                         // Rebuilding the tap in place sometimes works without a relaunch.
                         _ = state.engine.startHotkeys()
                     }
                     .pastelButton(.secondary)
-                    PastelButton("Relaunch Murmur") { state.engine.permissions.relaunch() }
+                    PastelButton(PermissionAction.quitAndReopen.title) { state.engine.permissions.relaunch() }
                         .pastelButton(.secondary)
                 }
 
@@ -393,7 +398,7 @@ struct OnboardingView: View {
                         detailText("macOS often doesn't add Murmur to this list by itself. You add it by hand once.")
                         detailText("1. In System Settings, click + under the list.")
                         detailText("2. Press ⇧⌘G in the file picker and paste the path below, or drag Murmur in from Finder.")
-                        detailText("3. Turn on the switch next to Murmur, then choose Relaunch Murmur.")
+                        detailText("3. Turn on the switch next to Murmur, then choose Quit & Reopen Murmur.")
                         HStack(spacing: 8) {
                             Text(state.engine.permissions.appPath)
                                 .font(PastelCards.mono)
@@ -543,25 +548,38 @@ struct OnboardingView: View {
     // MARK: Recording classes
 
     private var classRecordingStep: some View {
-        let granted = state.engine.permissions.screenRecordingGranted
+        let permissions = state.engine.permissions
+        let condition = permissions.condition(of: .screenRecording)
+        let paneName = PrivacyPane.screenRecording.systemSettingsName()
         return VStack(alignment: .leading, spacing: 18) {
             stepTitle("Recording classes")
-            PastelChip(text: granted ? "Allowed" : "Not allowed", systemImage: granted ? "checkmark" : "circle.dashed")
+            PastelChip(text: condition.statusText, systemImage: screenRecordingChipSymbol(condition))
             lead("To record a class, Murmur needs Screen Recording, because the lecturer's voice comes out of your speakers, not into your microphone.")
-            bodyText("It's optional. Dictation works without it, and you can turn it on later from Permissions & Setup in the menu bar.")
+            bodyText("It's optional. Dictation works without it, and you can turn it on later from Permissions & Setup in the menu bar or in Settings.")
 
-            if !granted {
+            switch condition {
+            case .allowed, .restricted, .notAsked:
+                EmptyView()
+
+            case .notAllowed:
                 HStack(spacing: 10) {
-                    PastelButton("Allow Screen Recording") { _ = state.engine.permissions.requestScreenRecording() }
+                    PastelButton("Allow Screen Recording") { _ = permissions.requestScreenRecording() }
                         .pastelButton(.secondary)
-                    PastelButton("Open System Settings") { state.engine.permissions.openScreenRecordingSettings() }
+                    PastelButton(PermissionAction.takeMeThere.title) { permissions.openScreenRecordingSettings() }
                         .pastelButton(.secondary)
+                        .accessibilityHint("Opens Privacy & Security, \(paneName), in System Settings")
                 }
                 PastelInstructionCard(
                     systemImage: "rectangle.dashed.badge.record",
-                    text: "macOS applies this permission when Murmur starts. After you turn it on, relaunch Murmur."
+                    text: "System Settings › Privacy & Security › \(paneName). Turn on Murmur, then come back here. macOS applies this permission when Murmur starts, so Murmur will offer to quit and reopen."
                 )
-                PastelButton("Relaunch Murmur") { state.engine.permissions.relaunch() }
+
+            case .needsRestart:
+                PastelInstructionCard(
+                    systemImage: "arrow.clockwise",
+                    text: "Screen Recording is on, but macOS applies it when Murmur starts. Quit and reopen Murmur before you record a class."
+                )
+                PastelButton(PermissionAction.quitAndReopen.title) { permissions.relaunch() }
                     .pastelButton(.secondary)
             }
         }
@@ -614,6 +632,15 @@ struct OnboardingView: View {
         case .notDetermined: return ("Not asked yet", "circle.dashed")
         case .denied: return ("Off", "mic.slash")
         case .restricted: return ("Restricted", "lock")
+        }
+    }
+
+    private func screenRecordingChipSymbol(_ condition: PermissionCondition) -> String {
+        switch condition {
+        case .allowed: return "checkmark"
+        case .needsRestart: return "arrow.clockwise"
+        case .restricted: return "lock"
+        case .notAsked, .notAllowed: return "circle.dashed"
         }
     }
 

@@ -50,14 +50,14 @@ public enum MicrophoneStepAction: Equatable, Sendable {
     case openSystemSettings
     /// Move on to the next step.
     case continueSetup
-    /// Move on without the microphone. Offered beside Open System Settings, so a denied user is
+    /// Move on without the microphone. Offered beside Take me there, so a denied user is
     /// never trapped on this step.
     case continueWithout
 
     public var title: String {
         switch self {
         case .askSystem: return "Allow Microphone"
-        case .openSystemSettings: return "Open System Settings"
+        case .openSystemSettings: return "Take me there"
         case .continueSetup: return "Continue"
         case .continueWithout: return "Continue Without It"
         }

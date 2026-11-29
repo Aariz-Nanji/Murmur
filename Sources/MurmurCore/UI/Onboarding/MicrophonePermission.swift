@@ -38,9 +38,9 @@ public protocol MicrophonePermissionProviding: AnyObject {
     func openSystemSettings()
 }
 
-/// The deep link for the Microphone pane. Stable across macOS 13–26.
+/// The deep link for the Microphone pane. The URLs live in `SystemSettingsLink`.
 public enum MicrophoneSettingsLink {
-    public static let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
+    public static var url: URL { SystemSettingsLink.url(for: .microphone) }
 }
 
 /// The one read of "may Murmur use the microphone right now?", for every part of the app.
@@ -113,7 +113,7 @@ public final class SystemMicrophonePermission: MicrophonePermissionProviding {
 
     public func openSystemSettings() {
         murmurLog(.info, Log.permissions, "onboarding", "opening System Settings › Microphone")
-        NSWorkspace.shared.open(MicrophoneSettingsLink.url)
+        SystemSettingsLink.open(.microphone)
     }
 
     nonisolated static func map(_ status: AVAuthorizationStatus) -> MicrophoneAccess {

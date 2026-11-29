@@ -13,6 +13,7 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             DictationSettingsTab(state: state)
                 .tabItem { Label("Dictation", systemImage: "mic") }
+            PermissionsSettingsTab(state: state).tabItem { Label("Permissions", systemImage: "hand.raised") }
             ModelSettingsTab(state: state)
                 .tabItem { Label("Model", systemImage: "brain") }
             AccountSettingsTab(state: state)

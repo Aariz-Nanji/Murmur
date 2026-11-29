@@ -160,6 +160,9 @@ struct PastelButton: View {
         Button(title, action: action)
             .buttonStyle(PastelButtonStyle(kind: kind))
             .modifier(PastelFocusRing(title: title, onSpace: action))
+            // `.focusable()` in the ring hides the button's own title from the accessibility tree,
+            // which left VoiceOver (and System Events) reading every onboarding button as "button".
+            .accessibilityLabel(title)
     }
 }
 

@@ -84,7 +84,7 @@ enum OnboardingDebugDriver {
 
         if flow.microphone == .denied {
             await press(36, "\r")
-            expect(.microphone, "Return (Open System Settings) on denied Microphone")
+            expect(.microphone, "Return (Take me there) on denied Microphone")
             snap("k05-microphone-denied-focus")
             log("walk: focus starts on \(focusedTitle ?? "nothing")")
             var order: [String] = []
