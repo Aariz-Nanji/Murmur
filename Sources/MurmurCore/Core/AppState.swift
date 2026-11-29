@@ -119,12 +119,15 @@ public final class AppState {
     }
 
     public func start() {
-        applyActivationPolicy()
-        engine.start()
-        meetingWatcher.start()
         if OnboardingFlow.shouldPresentAtLaunch(hasCompletedOnboarding: settings.hasCompletedOnboarding) {
             isShowingOnboarding = true
         }
+        // Onboarding is decided first so the launch policy already counts it: the delegate opens
+        // that window straight after this, and settling `.accessory` here only to flip to
+        // `.regular` a moment later is the race that left first launch with no Dock icon.
+        applyActivationPolicy(openWindows: isShowingOnboarding ? [.onboarding] : nil)
+        engine.start()
+        meetingWatcher.start()
         recoverMeetings()
     }
 
@@ -383,18 +386,27 @@ public final class AppState {
     /// **The one place that decides.** `showInDock` is a floor: the app is `.regular` if the user
     /// asked for a Dock icon *or* any Murmur window is open (`LibraryActivation`), and `.accessory`
     /// otherwise. Callers that know a window is closing pass the open set themselves.
+    ///
+    /// **Only an actual change touches `NSApp`.** Re-setting `.regular` while a window is up can
+    /// reshuffle window order and focus, and this is asked on every window open and close. The
+    /// recording HUD and the meeting offer never call this: they are non-activating panels.
+    /// Activation after a switch to `.regular` is `WindowPresenter.show()`'s, so that a launch
+    /// with "Show in Dock" on does not steal focus.
     public func applyActivationPolicy(openWindows: Set<MurmurWindow>? = nil) {
         let open = openWindows ?? WindowPresenter.openSet()
         let policy = LibraryActivation.policy(forOpen: open, showInDock: settings.showInDock)
-        switch policy {
-        case .regular:
-            NSApp.setActivationPolicy(.regular)
-            // The Dock tile is created now, not at launch; hand it the chosen icon again rather
-            // than trust it to pick up one set while Murmur was menu-bar only.
-            if !settings.appIcon.isDefault { AppIconDock.apply(settings.appIcon) }
-        case .accessory: NSApp.setActivationPolicy(.accessory)
+        let target: NSApplication.ActivationPolicy = policy == .regular ? .regular : .accessory
+        let label = policy == .regular ? "regular (Dock icon)" : "accessory (menu bar only)"
+        let windows = open.map(\.rawValue).sorted().joined(separator: ",")
+        guard NSApp.activationPolicy() != target else {
+            murmurLog(.debug, Log.app, "app", "activation policy unchanged: \(label) [open: \(windows)]")
+            return
         }
-        murmurLog(.info, Log.app, "app", "activation policy: \(policy == .regular ? "regular (Dock icon)" : "accessory (menu bar only)")")
+        NSApp.setActivationPolicy(target)
+        // The Dock tile is created now, not at launch; hand it the chosen icon again rather
+        // than trust it to pick up one set while Murmur was menu-bar only.
+        if policy == .regular, !settings.appIcon.isDefault { AppIconDock.apply(settings.appIcon) }
+        murmurLog(.info, Log.app, "app", "activation policy: \(label) [open: \(windows); showInDock: \(settings.showInDock)]")
     }
 
     // MARK: - Architecture check (PRD §2)

@@ -4,9 +4,10 @@ import SwiftUI
 
 /// Murmur's entry point.
 ///
-/// There is no main window and no dock icon: `LSUIElement` in Info.plist makes the process an
-/// "accessory" app, so the only permanent UI is the menu bar item. The Settings and Onboarding
-/// scenes are opened on demand.
+/// `LSUIElement` in Info.plist launches the process as an "accessory" app, so the only permanent
+/// UI is the menu bar item. Murmur gains a Dock icon and a place in ⌘-Tab while any normal window
+/// (onboarding, Library, Settings) is open, or always if "Show Murmur in the Dock" is on — see
+/// `LibraryActivation`. The windows are opened on demand by `WindowPresenter`.
 public struct MurmurApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var state = AppState.shared
@@ -85,7 +86,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Clicking the Dock or Launchpad icon with nothing on screen brings a minimised window back,
-    /// or surfaces onboarding when there is none, rather than doing nothing.
+    /// or opens the Library (onboarding, if it is unfinished) when there is none, rather than
+    /// doing nothing. Reachable with no window at all when "Show Murmur in the Dock" is on.
     ///
     /// `hasVisibleWindows` does not count a minimised window, and since the Library gives Murmur a
     /// Dock icon, "minimise it, click the Dock to get it back" is the ordinary way to reach this —
@@ -93,7 +95,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `LibraryActivation.windowToReopen`, where both test runners reach it.
     public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if let window = LibraryActivation.windowToReopen(
-            hasVisibleWindows: hasVisibleWindows, minimised: WindowPresenter.minimisedWindows()
+            hasVisibleWindows: hasVisibleWindows, minimised: WindowPresenter.minimisedWindows(),
+            hasCompletedOnboarding: AppState.shared.settings.hasCompletedOnboarding
         ) {
             WindowPresenter.presenter(for: window).show()
         }

@@ -58,6 +58,62 @@ final class LibraryActivationTests: XCTestCase {
         XCTAssertEqual(LibraryActivation.policy(forOpen: [], showInDock: false), .accessory)
     }
 
+    /// **The whole table.** Every subset of normal windows, with the toggle off and on. Regular
+    /// exactly when the toggle is on or the subset is non-empty; nothing else matters.
+    func testEveryCombinationOfWindowsAndTheToggle() {
+        for count in 0...MurmurWindow.allCases.count {
+            for combination in combinations(of: MurmurWindow.allCases, taking: count) {
+                let open = Set(combination)
+                for showInDock in [false, true] {
+                    let expected: ActivationPolicy =
+                        showInDock || !open.isEmpty ? .regular : .accessory
+                    XCTAssertEqual(
+                        LibraryActivation.policy(forOpen: open, showInDock: showInDock), expected,
+                        "\(combination.map(\.rawValue)) showInDock=\(showInDock)"
+                    )
+                }
+            }
+        }
+    }
+
+    /// Onboarding and Settings on their own earn the Dock icon — the bug was that only the
+    /// Library ever asked. First launch is onboarding alone, with the toggle at its default (off).
+    func testOnboardingOrSettingsAloneIsRegularWithTheToggleOff() {
+        XCTAssertEqual(LibraryActivation.policy(forOpen: [.onboarding], showInDock: false), .regular)
+        XCTAssertEqual(LibraryActivation.policy(forOpen: [.settings], showInDock: false), .regular)
+    }
+
+    /// The recording HUD and the meeting offer are non-activating panels: alone, or together, they
+    /// never give Murmur a Dock icon, and alongside a window they change nothing.
+    func testPanelsNeverEarnADockIcon() {
+        let panels: [MurmurSurface] = [.recordingHUD, .meetingOffer]
+        XCTAssertFalse(MurmurSurface.recordingHUD.countsForDock)
+        XCTAssertFalse(MurmurSurface.meetingOffer.countsForDock)
+        for window in MurmurWindow.allCases {
+            XCTAssertTrue(MurmurSurface.window(window).countsForDock, window.rawValue)
+        }
+        for count in 0...panels.count {
+            for chosen in combinations(of: panels, taking: count) {
+                XCTAssertEqual(
+                    LibraryActivation.policy(forOnScreen: Set(chosen), showInDock: false),
+                    .accessory, "\(chosen)"
+                )
+                XCTAssertEqual(
+                    LibraryActivation.policy(forOnScreen: Set(chosen), showInDock: true),
+                    .regular, "\(chosen) with the toggle on"
+                )
+                for window in MurmurWindow.allCases {
+                    XCTAssertEqual(
+                        LibraryActivation.policy(
+                            forOnScreen: Set(chosen + [.window(window)]), showInDock: false
+                        ),
+                        .regular, "\(chosen) + \(window.rawValue)"
+                    )
+                }
+            }
+        }
+    }
+
     /// The window being shown is not yet visible when the policy is applied, so it must be counted
     /// explicitly or a Library opened alone (showInDock off) stays `.accessory`.
     func testTheWindowBeingOpenedCountsAsOpenBeforeItIsVisible() {
@@ -99,11 +155,28 @@ final class LibraryActivationTests: XCTestCase {
 
     // MARK: - Clicking the Dock icon
 
-    /// With nothing visible and nothing minimised, a Dock or Launchpad click shows onboarding, as
-    /// it did before the Library existed.
-    func testAReopenWithNothingOpenShowsOnboarding() {
+    /// With nothing visible and nothing minimised (reachable when "Show in Dock" is on), a Dock or
+    /// Launchpad click opens the Library — the app's main window.
+    func testAReopenWithNothingOpenShowsTheLibrary() {
         XCTAssertEqual(
             LibraryActivation.windowToReopen(hasVisibleWindows: false, minimised: []),
+            .library
+        )
+        XCTAssertEqual(
+            LibraryActivation.windowToReopen(
+                hasVisibleWindows: false, minimised: [], hasCompletedOnboarding: true
+            ),
+            .library
+        )
+    }
+
+    /// Unless onboarding is unfinished: then the click resumes onboarding, since the Library has
+    /// nothing to show a Mac that is not set up yet.
+    func testAReopenWithNothingOpenBeforeOnboardingShowsOnboarding() {
+        XCTAssertEqual(
+            LibraryActivation.windowToReopen(
+                hasVisibleWindows: false, minimised: [], hasCompletedOnboarding: false
+            ),
             .onboarding
         )
     }

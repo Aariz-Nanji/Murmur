@@ -11,8 +11,8 @@ import SwiftUI
 /// Owning the `NSWindow` directly sidesteps that entirely — one code path that works from a
 /// menu item, from first launch, and from a Dock or Finder re-open.
 ///
-/// `NSObject` and `NSWindowDelegate` since the Library window arrived: the app has to know when a
-/// window closes, because that is when it decides whether it still deserves a Dock icon.
+/// `NSObject` and `NSWindowDelegate`: the app has to know when a window opens or closes, because
+/// that is when it decides whether it deserves a Dock icon (`LibraryActivation`).
 @MainActor
 public final class WindowPresenter: NSObject, NSWindowDelegate {
 
@@ -49,7 +49,6 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         // note header and some body. Below this the window stops being a reading surface.
         minSize: CGSize(width: 1080, height: 640),
         autosaveName: "MurmurLibraryWindow",
-        activatesDock: true,
         pinsLightAppearance: true,
         onShow: {
             // Fetch on open — every open, which a `.task` on the view could not do: the view stays
@@ -78,13 +77,6 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
     private let isResizable: Bool
     private let minSize: CGSize?
     private let autosaveName: String?
-    /// Whether opening this window should give Murmur a Dock icon.
-    ///
-    /// True only for the Library, and that is what keeps FR-6 intact for everything else: opening
-    /// Settings on its own behaves exactly as it did before this window existed. The *rule* in
-    /// `LibraryActivation` is total over the set of open windows — so Settings left open keeps the
-    /// icon — but nothing asks it until the Library has opened once or some window has closed.
-    private let activatesDock: Bool
     /// Whether the window is drawn in the light appearance whatever the system's is.
     ///
     /// True only for the Library, which is light-surface only in v1 (the spec's "Dark mode: not
@@ -106,7 +98,6 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         isResizable: Bool = false,
         minSize: CGSize? = nil,
         autosaveName: String? = nil,
-        activatesDock: Bool = false,
         pinsLightAppearance: Bool = false,
         onShow: (@MainActor () -> Void)? = nil,
         @ViewBuilder content: @escaping @MainActor () -> Content
@@ -117,7 +108,6 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         self.isResizable = isResizable
         self.minSize = minSize
         self.autosaveName = autosaveName
-        self.activatesDock = activatesDock
         self.pinsLightAppearance = pinsLightAppearance
         self.onShow = onShow
         self.content = { AnyView(content()) }
@@ -125,10 +115,13 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
     }
 
     public func show() {
-        // Before the window appears, not after: switching activation policy with a window already
-        // on screen can leave it behind the app that was in front, which reads as "the menu item
-        // did nothing" — the exact failure this whole class exists to avoid.
-        if activatesDock { Self.applyActivationPolicy(excluding: nil, opening: identity) }
+        // Every normal window gives Murmur a Dock icon and a place in ⌘-Tab while it is open —
+        // onboarding and Settings as much as the Library (journeys J2: "the Dock icon goes unless
+        // Settings or onboarding is open"). Before the window appears, not after: switching
+        // activation policy with a window already on screen can leave it behind the app that was
+        // in front. `activateAndShow` then activates, so the window comes to the front under the
+        // new policy.
+        Self.applyActivationPolicy(excluding: nil, opening: identity)
 
         if let window {
             activateAndShow(window)
@@ -197,6 +190,8 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
     private func activateAndShow(_ window: NSWindow) {
         // An accessory app has to activate itself first, or its window opens behind whatever
         // the user was already looking at — which reads as "the menu item did nothing".
+        // After the policy switch in `show()`, never before it: an app activated as `.accessory`
+        // and turned `.regular` afterwards gets its Dock tile but can leave the window behind.
         NSApp.activate(ignoringOtherApps: true)
         // A minimised window is brought back from the Dock explicitly rather than trusting
         // `makeKeyAndOrderFront` to do it: a Dock-icon click now routes here for a minimised
