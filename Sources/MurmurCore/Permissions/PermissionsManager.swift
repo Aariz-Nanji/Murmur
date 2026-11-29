@@ -63,17 +63,18 @@ public final class PermissionsManager {
             }
         }
 
-        /// Deep link into the exact System Settings pane. These URLs are stable across
-        /// macOS 13–26 even though the Settings app was rewritten in between.
-        public var settingsURL: URL? {
+        /// The System Settings pane for this permission.
+        public var pane: PrivacyPane {
             switch self {
-            case .microphone:
-                return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-            case .accessibility:
-                return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-            case .inputMonitoring:
-                return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+            case .microphone: return .microphone
+            case .accessibility: return .accessibility
+            case .inputMonitoring: return .inputMonitoring
             }
+        }
+
+        /// Deep link into the exact System Settings pane. The URLs live in `SystemSettingsLink`.
+        public var settingsURL: URL? {
+            SystemSettingsLink.url(for: pane)
         }
 
         /// Whether granting this permission needs the app relaunched before it takes effect.
@@ -91,6 +92,8 @@ public final class PermissionsManager {
     }
 
     public private(set) var microphone: Status = .notDetermined
+    /// The microphone with restricted kept apart from denied, for the permission rows.
+    public private(set) var microphoneAccess: MicrophoneAccess = .notDetermined
     public private(set) var accessibility: Status = .notDetermined
     public private(set) var inputMonitoring: Status = .notDetermined
 
@@ -104,16 +107,30 @@ public final class PermissionsManager {
     /// So it is a separate flag, checked at the moment a meeting recording is offered.
     public private(set) var screenRecordingGranted = false
 
+    /// Screen Recording as it was when this process started. macOS decides what a process may
+    /// capture when it starts, so a grant that arrives later is real but not yet in effect.
+    @ObservationIgnored private var screenRecordingAtLaunch = false
+
+    /// Granted in System Settings while Murmur was running: on, but not until Murmur restarts.
+    public var screenRecordingNeedsRelaunch: Bool {
+        screenRecordingGranted && !screenRecordingAtLaunch
+    }
+
     /// Set once we observe a permission flip from denied → granted while running, meaning the
     /// event tap probably needs to be rebuilt or the app relaunched.
     public private(set) var needsRelaunch = false
 
     private var pollTimer: Timer?
+    /// How many permission views are open. Onboarding and Settings can both be on screen, and
+    /// closing one must not stop the poll the other relies on.
+    private var pollClients = 0
     private var lastAccessibility: Status = .notDetermined
     private var lastInputMonitoring: Status = .notDetermined
     private var lastScreenRecording = false
 
     public init() {
+        // Before the first read, so that read is not mistaken for a grant arriving mid-session.
+        screenRecordingAtLaunch = CGPreflightScreenCaptureAccess()
         refresh()
         lastAccessibility = accessibility
         lastInputMonitoring = inputMonitoring
@@ -140,12 +157,28 @@ public final class PermissionsManager {
 
     /// Re-read every permission from the system. Cheap; safe to call often.
     public func refresh() {
-        microphone = Self.microphoneStatus()
-        accessibility = AXIsProcessTrusted() ? .granted : .denied
-        inputMonitoring = Self.inputMonitoringStatus()
+        let before = (microphoneAccess, accessibility, inputMonitoring, screenRecordingGranted)
+        // Written only when changed, so observers see real transitions and the 1 Hz poll does not
+        // redraw every permission view each second.
+        let mic = MicrophoneAuthorization.current()
+        if mic != microphoneAccess { microphoneAccess = mic }
+        let micStatus = Self.status(mic)
+        if micStatus != microphone { microphone = micStatus }
+        let ax: Status = AXIsProcessTrusted() ? .granted : .denied
+        if ax != accessibility { accessibility = ax }
+        let im = Self.inputMonitoringStatus()
+        if im != inputMonitoring { inputMonitoring = im }
         // Preflight only — the request variant below shows a prompt, and `refresh()` runs on a
         // timer while the permissions UI is open, so checking must stay side-effect free.
-        screenRecordingGranted = CGPreflightScreenCaptureAccess()
+        let screen = CGPreflightScreenCaptureAccess()
+        if screen != screenRecordingGranted { screenRecordingGranted = screen }
+
+        if before != (microphoneAccess, accessibility, inputMonitoring, screenRecordingGranted) {
+            murmurLog(.info, Log.permissions, "permissions",
+                      "state: microphone \(microphoneAccess.rawValue), accessibility \(accessibility), "
+                      + "inputMonitoring \(inputMonitoring), screenRecording \(screenRecordingGranted)"
+                      + (screenRecordingNeedsRelaunch ? " (needs relaunch)" : ""))
+        }
 
         // A grant that appears while we're running means our event tap was created without it.
         if lastAccessibility != .granted && accessibility == .granted { needsRelaunch = true }
@@ -164,8 +197,8 @@ public final class PermissionsManager {
     /// Through `MicrophoneAuthorization`, not `AVCaptureDevice` alone: the capture status does
     /// not see a switch turned on in System Settings while Murmur runs, which would leave
     /// dictation refusing a microphone the user has already allowed until a relaunch.
-    private static func microphoneStatus() -> Status {
-        switch MicrophoneAuthorization.current() {
+    private static func status(_ access: MicrophoneAccess) -> Status {
+        switch access {
         case .granted: return .granted
         case .notDetermined: return .notDetermined
         case .denied, .restricted: return .denied
@@ -194,7 +227,7 @@ public final class PermissionsManager {
             if microphone == .notDetermined {
                 _ = await AVCaptureDevice.requestAccess(for: .audio)
             } else if microphone == .denied {
-                openSettings(for: .microphone)
+                openSettings(for: PrivacyPane.microphone)
             }
 
         case .accessibility:
@@ -208,7 +241,7 @@ public final class PermissionsManager {
                 // treat as concurrency-safe. Its value is API and has never changed.
                 let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
                 _ = AXIsProcessTrustedWithOptions(options)
-                openSettings(for: .accessibility)
+                openSettings(for: PrivacyPane.accessibility)
             }
 
         case .inputMonitoring:
@@ -223,7 +256,7 @@ public final class PermissionsManager {
                     try? await Task.sleep(for: .milliseconds(1200))
                     refresh()
                     if inputMonitoring != .granted {
-                        openSettings(for: .inputMonitoring)
+                        openSettings(for: PrivacyPane.inputMonitoring)
                     }
                 }
             }
@@ -262,12 +295,10 @@ public final class PermissionsManager {
         return screenRecordingGranted
     }
 
-    /// The same deep-link form as `Permission.settingsURL`, kept beside its sibling flag rather
-    /// than in that enum for the reason `screenRecordingGranted` explains.
+    /// Kept beside its sibling flag rather than in `Permission` for the reason
+    /// `screenRecordingGranted` explains. The URL is `SystemSettingsLink`'s.
     public func openScreenRecordingSettings() {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") else { return }
-        murmurLog(.info, Log.permissions, "permissions", "opening settings pane for screenRecording")
-        NSWorkspace.shared.open(url)
+        openSettings(for: .screenRecording)
     }
 
     /// Other copies of Murmur installed on this Mac.
@@ -296,7 +327,7 @@ public final class PermissionsManager {
         // "ScreenCapture" is tccutil's name for Screen Recording. Included because it is subject
         // to the same ad-hoc-signature staleness as the other three — a ticked box pointing at a
         // signature no longer in use.
-        for service in ["Microphone", "Accessibility", "ListenEvent", "ScreenCapture"] {
+        for service in PrivacyPane.allCases.map(\.tccService) {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
             process.arguments = ["reset", service, identifier]
@@ -331,41 +362,152 @@ public final class PermissionsManager {
     }
 
     public func openSettings(for permission: Permission) {
-        guard let url = permission.settingsURL else { return }
-        murmurLog(.info, Log.permissions, "permissions", "opening settings pane for \(permission.rawValue)")
-        NSWorkspace.shared.open(url)
+        openSettings(for: permission.pane)
+    }
+
+    public func openSettings(for pane: PrivacyPane) {
+        murmurLog(.info, Log.permissions, "permissions", "opening settings pane for \(pane.rawValue)")
+        SystemSettingsLink.open(pane)
+    }
+
+    // MARK: - Permission rows
+
+    /// Carry out a permission row's button. "Take me there" only navigates: it never shows a
+    /// prompt, so nothing can pop up over the pane the user was sent to.
+    public func perform(_ action: PermissionAction, for pane: PrivacyPane) async {
+        murmurLog(.info, Log.permissions, "permissions", "\(action.title) for \(pane.rawValue)")
+        switch action {
+        case .takeMeThere:
+            openSettings(for: pane)
+        case .askSystem:
+            switch pane {
+            case .microphone: await request(.microphone)
+            case .accessibility: await request(.accessibility)
+            case .inputMonitoring: await request(.inputMonitoring)
+            case .screenRecording: requestScreenRecording()
+            }
+        case .quitAndReopen:
+            relaunch()
+        }
     }
 
     // MARK: - Polling
 
     /// Watch for changes while a permissions UI is on screen, so the user can flip a switch in
     /// System Settings and see Murmur notice without clicking "Recheck".
+    ///
+    /// Needed on top of the app-active and window-key rechecks: `AXIsProcessTrusted` and
+    /// `IOHIDCheckAccess` change the moment the switch flips, while Murmur is still in the
+    /// background behind System Settings, with no notification at all. Counted, so each
+    /// `startPolling()` needs its own `stopPolling()`.
     public func startPolling(interval: TimeInterval = 1.0) {
-        stopPolling()
+        pollClients += 1
+        guard pollTimer == nil else { return }
         pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
     }
 
     public func stopPolling() {
+        pollClients = max(0, pollClients - 1)
+        guard pollClients == 0 else { return }
         pollTimer?.invalidate()
         pollTimer = nil
     }
 
+    var isPolling: Bool { pollTimer != nil }
+
     // MARK: - Relaunch
 
-    /// Relaunch the app in place. Used after Accessibility / Input Monitoring are granted,
-    /// because a live process keeps the access level it had when its event tap was created.
+    /// Quit and start this copy of Murmur again. Used after Accessibility, Input Monitoring or
+    /// Screen Recording are granted, because a live process keeps the access it started with.
+    ///
+    /// The new copy is started by a small helper that waits for this process to be gone, rather
+    /// than alongside it: two copies with one bundle identifier briefly fight over the hotkey tap
+    /// and the menu bar item, and only a fresh process gets the new grant anyway. If quitting is
+    /// cancelled, the helper gives up after `relaunchWaitLimit` seconds instead of opening a
+    /// second copy whenever Murmur does eventually quit.
     public func relaunch() {
         let url = Bundle.main.bundleURL
-        murmurLog(.info, Log.permissions, "permissions", "relaunching \(url.path)")
+        let pid = ProcessInfo.processInfo.processIdentifier
+        murmurLog(.info, Log.permissions, "permissions", "relaunching \(url.path) (pid \(pid))")
 
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in
-            Task { @MainActor in
-                NSApplication.shared.terminate(nil)
+        let helper = Process()
+        helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+        helper.arguments = Self.relaunchArguments(pid: pid, appPath: url.path)
+        do {
+            try helper.run()
+        } catch {
+            murmurLog(.error, Log.permissions, "permissions",
+                      "relaunch helper failed: \(error.localizedDescription); reopening alongside")
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in }
+        }
+        NSApplication.shared.terminate(nil)
+    }
+
+    nonisolated static let relaunchWaitLimit = 30
+
+    /// `/bin/sh` arguments: wait while `pid` lives (0.2 s ticks, up to `relaunchWaitLimit`
+    /// seconds), then open `appPath`.
+    nonisolated static func relaunchArguments(pid: Int32, appPath: String) -> [String] {
+        let script = """
+            i=0
+            while kill -0 "$1" 2>/dev/null; do
+              i=$((i + 1))
+              [ "$i" -ge "$3" ] && exit 1
+              sleep 0.2
+            done
+            exec /usr/bin/open "$2"
+            """
+        return ["-c", script, "murmur-relaunch", String(pid), appPath, String(relaunchWaitLimit * 5)]
+    }
+}
+
+extension PermissionsManager: PermissionStateProviding {
+    public func condition(of pane: PrivacyPane) -> PermissionCondition {
+        Self.condition(
+            of: pane,
+            microphone: microphoneAccess,
+            accessibility: accessibility,
+            inputMonitoring: inputMonitoring,
+            screenRecording: screenRecordingGranted,
+            screenRecordingNeedsRelaunch: screenRecordingNeedsRelaunch
+        )
+    }
+
+    /// What macOS reports, mapped to a row's condition. Pure, for the tests.
+    nonisolated static func condition(
+        of pane: PrivacyPane,
+        microphone: MicrophoneAccess,
+        accessibility: Status,
+        inputMonitoring: Status,
+        screenRecording: Bool,
+        screenRecordingNeedsRelaunch: Bool
+    ) -> PermissionCondition {
+        func from(_ status: Status) -> PermissionCondition {
+            switch status {
+            case .granted: return .allowed
+            case .notDetermined: return .notAsked
+            case .denied: return .notAllowed
             }
+        }
+        switch pane {
+        case .microphone:
+            switch microphone {
+            case .granted: return .allowed
+            case .notDetermined: return .notAsked
+            case .denied: return .notAllowed
+            case .restricted: return .restricted
+            }
+        case .accessibility:
+            return from(accessibility)
+        case .inputMonitoring:
+            return from(inputMonitoring)
+        case .screenRecording:
+            if !screenRecording { return .notAllowed }
+            return screenRecordingNeedsRelaunch ? .needsRestart : .allowed
         }
     }
 }
