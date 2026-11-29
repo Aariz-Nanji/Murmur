@@ -119,6 +119,164 @@ struct DonePill: View {
     }
 }
 
+// MARK: - Pushed pages (boards S1–S3, F1)
+
+/// "‹ Lectures", "‹ Settings": a `control` pill, 52pt, radius 14 — the D back control on a page
+/// pushed onto the library's stack.
+struct BackPill: View {
+
+    let title: String
+    let action: () -> Void
+
+    @Environment(\.murmurTheme) private var theme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                Text(title)
+                    .murmurText(.button)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(theme.palette.ink)
+            .padding(.leading, 16)
+            .padding(.trailing, 20)
+            .frame(minHeight: PastelMetrics.controlSize)
+            .background(
+                theme.palette.control,
+                in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressedFill())
+        .accessibilityLabel("Back to \(title)")
+    }
+}
+
+/// A pushed page's top: the back pill (and an optional control opposite), then the title — 38pt
+/// regular for a top-level page ("Settings", "Folders"), 30pt bold for a detail page.
+struct PageHeading<Trailing: View>: View {
+
+    let back: String
+    let title: String
+    var isTopLevel = true
+    let onBack: () -> Void
+    @ViewBuilder var trailing: () -> Trailing
+
+    @Environment(\.murmurTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                BackPill(title: back, action: onBack)
+                Spacer(minLength: 8)
+                trailing()
+            }
+            .padding(.horizontal, theme.metrics.gutter)
+
+            Text(title)
+                .murmurText(isTopLevel ? .libraryTitle : .detailTitle)
+                .foregroundStyle(theme.palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, theme.metrics.gutter + 4)
+                .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.top, 6)
+    }
+}
+
+extension PageHeading where Trailing == EmptyView {
+    init(back: String, title: String, isTopLevel: Bool = true, onBack: @escaping () -> Void) {
+        self.init(back: back, title: title, isTopLevel: isTopLevel, onBack: onBack) { EmptyView() }
+    }
+}
+
+/// A settings row: the title, a quiet value, and a chevron when it opens a page. 52pt minimum.
+///
+/// The value is `quiet` (#A3A3A3), which holds 5.86:1 on `raised` — never `faint`, which fails
+/// there (DESIGN.md › Text greys on charcoal).
+struct SettingsRow: View {
+
+    let title: String
+    var value: String?
+    var showsChevron = true
+    let action: () -> Void
+
+    @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        Button(action: action) {
+            label
+                .padding(.vertical, 14)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value ?? "")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    @ViewBuilder
+    private var label: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        HStack(spacing: 12) {
+            layout {
+                Text(title)
+                    .murmurText(.row)
+                    .foregroundStyle(theme.palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                if let value {
+                    Text(value)
+                        .murmurText(.row)
+                        .foregroundStyle(theme.palette.inkQuiet)
+                        .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.palette.inkQuiet)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
+/// The hairline between two rows in a group, inset to the text.
+struct RowDivider: View {
+
+    @Environment(\.murmurTheme) private var theme
+
+    var body: some View {
+        Rectangle()
+            .fill(theme.palette.hairline)
+            .frame(height: 1)
+            .padding(.leading, 16)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A row pressed: the row lightens a step rather than fading.
+struct RowPress: ButtonStyle {
+
+    @Environment(\.murmurTheme) private var theme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? theme.palette.control : Color.clear)
+    }
+}
+
 // MARK: - Grouped rows
 
 /// The label above a group: 15pt in `faint` on charcoal.
@@ -156,6 +314,8 @@ struct GroupSurface<Content: View>: View {
             RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
                 .fill(theme.palette.groundRaised)
         )
+        // So a pressed row's wash keeps the group's corners.
+        .clipShape(RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous))
         .padding(.horizontal, theme.metrics.gutter)
     }
 }

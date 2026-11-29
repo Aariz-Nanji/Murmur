@@ -13,6 +13,51 @@ final class FolderSubjectTests: XCTestCase {
         )
     }
 
+    // MARK: - LectureNoteShape
+
+    /// Copied by hand from `SUBJECT_TEMPLATES` and the general branch of `noteSchemaFor`.
+    func testSubjectKeysMatchTheServerTemplates() {
+        XCTAssertEqual(LectureNoteShape.subjectKeys(for: nil), ["keyPoints", "definitions", "examQuestions"])
+        XCTAssertEqual(LectureNoteShape.subjectKeys(for: .maths), ["results", "workedExamples", "watchOut", "examQuestions"])
+        XCTAssertEqual(LectureNoteShape.subjectKeys(for: .science), ["equations", "definitions", "workedExamples", "misconceptions"])
+        XCTAssertEqual(LectureNoteShape.subjectKeys(for: .history), ["chronology", "causeEffect", "interpretations", "figures"])
+        XCTAssertEqual(LectureNoteShape.subjectKeys(for: .english), ["quotations", "themes", "techniques", "essayAngles"])
+        XCTAssertEqual(LectureNoteShape.subjectKeys(for: .economics), ["diagrams", "definitions", "reasoningChains", "realExamples"])
+        XCTAssertEqual(LectureNoteShape.subjectKeys(for: .computerScience), ["algorithms", "codeSnippets", "complexity", "tradeOffs"])
+    }
+
+    /// Every key the preview names has written words, so no derived heading reaches the editor.
+    func testEveryShapeKeyHasAWrittenHeading() {
+        for subject in [nil] + FolderSubject.allCases.map(Optional.some) {
+            for key in LectureNoteShape.sectionKeys(for: subject) {
+                XCTAssertTrue(SectionCatalogue.isKnown(key), "\(key) for \(subject?.rawValue ?? "none")")
+            }
+        }
+    }
+
+    /// Spine first, the subject's sections in reading order, and what was set.
+    func testSectionKeysAreInReadingOrder() {
+        XCTAssertEqual(
+            LectureNoteShape.sectionKeys(for: .science),
+            ["summary", "outline", "actionItems", "equations", "definitions", "workedExamples", "misconceptions"]
+        )
+        XCTAssertEqual(
+            LectureNoteShape.sectionKeys(for: nil),
+            ["summary", "keyPoints", "outline", "actionItems", "definitions", "examQuestions"]
+        )
+    }
+
+    func testSubjectPhraseReadsAsOneSentence() {
+        XCTAssertEqual(
+            LectureNoteShape.subjectPhrase(for: .science),
+            "Equations, definitions, worked examples and misconceptions"
+        )
+        XCTAssertEqual(
+            LectureNoteShape.subjectPhrase(for: nil),
+            "Key points, definitions and practice questions"
+        )
+    }
+
     func testComputerScienceKeepsItsUnderscoreOnTheWire() {
         XCTAssertEqual(FolderSubject.computerScience.rawValue, "computer_science")
         XCTAssertEqual(FolderSubject(rawValue: "computer_science"), .computerScience)

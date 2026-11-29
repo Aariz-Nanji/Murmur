@@ -8,10 +8,11 @@ import SwiftUI
 /// of entries, each either a bare string or a record of a few labelled strings. Twenty
 /// hand-written views would be twenty places for a new section to be forgotten, and the
 /// forgetting would be silent.
+///
+/// D · Pastel Cards (board 07): a bare string is a bulleted line on charcoal; a record is a filled
+/// card in the lecture's folder pastel, ink on it.
 struct SubjectSectionView: View {
     let section: SubjectSection
-
-    @Environment(\.murmurTheme) private var theme
 
     var body: some View {
         NoteSection(SectionCatalogue.heading(for: section.key)) {
@@ -23,17 +24,11 @@ struct SubjectSectionView: View {
                 // when a third shape is added.
                 switch section.items[index] {
                 case .text(let line):
-                    Text(line)
-                        .murmurText(.body)
-                        .foregroundStyle(theme.palette.inkDark)
-                        .fixedSize(horizontal: false, vertical: true)
+                    NoteBullet(line)
                 case .record(let fields):
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(fields.indices, id: \.self) { field in
-                            row(fields[field], asTitle: field == 0 && titlesItsFirstField)
-                        }
-                    }
-                    .padding(.vertical, 2)
+                    NoteRecordCard(fields: fields.indices.map { field in
+                        card(fields[field], asTitle: field == 0 && titlesItsFirstField)
+                    })
                 }
             }
         }
@@ -52,30 +47,15 @@ struct SubjectSectionView: View {
     /// is the reason this view exists, so it keeps the label in exactly that case.
     private var titlesItsFirstField: Bool { SectionCatalogue.isKnown(section.key) }
 
-    /// A record's title field carries the weight and the rest read as detail under it; see
-    /// `titlesItsFirstField` for when a record is allowed one.
-    ///
-    /// Every value is allowed to wrap onto as many lines as it has: a list of steps or evidence
-    /// arrives joined with newlines, and a fixed one-line height would show only its first.
-    @ViewBuilder
-    private func row(_ field: SubjectField, asTitle: Bool) -> some View {
+    /// A record's title field carries the weight and the rest read as detail under it, each with
+    /// its label. Every value wraps onto as many lines as it has: a list of steps arrives joined
+    /// with newlines.
+    private func card(_ field: SubjectField, asTitle: Bool) -> NoteRecordCard.Field {
         if asTitle {
-            Text(field.value)
-                .murmurText(.rowSelected)
-                .foregroundStyle(theme.palette.inkDark)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                // `derivedHeading`, not `heading`: this is a field label, not a section key, and
-                // asking the catalogue for a section it does not have would work only by accident.
-                Text(SectionCatalogue.derivedHeading(for: field.label))
-                    .murmurText(.micro)
-                    .foregroundStyle(theme.palette.inkDarkMuted)
-                Text(field.value)
-                    .murmurText(.body)
-                    .foregroundStyle(theme.palette.inkDark)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            return NoteRecordCard.Field(label: nil, value: field.value, isTitle: true)
         }
+        // `derivedHeading`, not `heading`: this is a field label, not a section key, and asking
+        // the catalogue for a section it does not have would work only by accident.
+        return NoteRecordCard.Field(label: SectionCatalogue.derivedHeading(for: field.label), value: field.value)
     }
 }

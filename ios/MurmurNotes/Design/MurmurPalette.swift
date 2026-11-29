@@ -68,17 +68,6 @@ struct MurmurPalette: Equatable {
     /// The ink ring a recording dot carries on a pastel or on white.
     let recordingRing: Color
 
-    // MARK: - The light surface the note screen still sits on
-
-    // Dark-only is the design, but the note screen pins a light appearance and is outside this
-    // pass (it moves to D with the rest of the reserved screens). Its tokens stay light until then.
-    let paper: Color
-    let paperRaised: Color
-    /// Primary text on a light surface, and the ink on every pastel.
-    let inkDark: Color
-    let inkDarkMuted: Color
-    let hairlineLight: Color
-
     // MARK: - Action
 
     /// Primary action: white. A primary button is a white fill with an ink label.
@@ -157,13 +146,6 @@ extension MurmurPalette {
         inkOnCardSecondary: PastelText.onCardSecondary.color,
         stagePending: PastelNeutral.stagePending.color,
         recordingRing: PastelRecording.ring.color,
-
-        paper: PastelNeutral.white.color,
-        paperRaised: PastelText.body.color,
-        inkDark: PastelText.onCard.color,
-        // On white: 6.48:1. Grey, not a warm brown, so it reads as the same system.
-        inkDarkMuted: Color(.sRGB, red: 0x5E / 255, green: 0x5E / 255, blue: 0x5E / 255, opacity: 1),
-        hairlineLight: PastelText.secondary.color,
 
         accent: PastelNeutral.white.color,
         accentPressed: PastelText.secondary.color,

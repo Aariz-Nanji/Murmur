@@ -198,9 +198,6 @@ struct LibraryView: View {
                 settle: { await settle(after: $0) }
             )
         }
-        .sheet(isPresented: $isShowingSettings) {
-            SettingsView()
-        }
         .fullScreenCover(isPresented: $isSearching) {
             SearchView(
                 folders: folders,
@@ -247,8 +244,15 @@ struct LibraryView: View {
             floatingControls
         }
         // The screen draws its own header, so the system bar would be a second, empty one above
-        // it. Only the library's — the detail screen pushed from here keeps its back button.
+        // it. Every screen pushed from here draws its own D back control as well.
         .toolbar(.hidden, for: .navigationBar)
+        // Pushed rather than presented, as on board S1: "‹ Lectures" back, and its own pages
+        // (Folders, Lock Screen & widgets, Marks…) push on from it. Folders are handed down with
+        // `settle(after:)` so a change made in Settings › Folders goes through the one place that
+        // decides what the library owes — see `FoldersView`.
+        .navigationDestination(isPresented: $isShowingSettings) {
+            SettingsView(folders: folders, settle: { await settle(after: $0) })
+        }
         .refreshable { await refresh() }
         .task { await refresh() }
         // The other half of the missing signal. `NoteJobDriver` and `SyncQueue` publish when
@@ -525,12 +529,8 @@ struct LibraryView: View {
                         filter = .folder(folder.id)
                     }
                 }
-                // The way into folder management, at the end of the row it is about. Stays until
-                // Settings › Folders exists (it arrives with the Settings redesign).
-                FilterChip(title: "Edit…", tint: nil, isSelected: false) {
-                    isManagingFolders = true
-                }
-                .accessibilityLabel("Edit folders")
+                // Folders are made and edited in Settings › Folders (board F1); the move sheet's
+                // "New folder…" still opens the editor straight from here.
             }
             .padding(.leading, PastelMetrics.titleMargin)
             .padding(.trailing, PastelMetrics.screenMargin)
