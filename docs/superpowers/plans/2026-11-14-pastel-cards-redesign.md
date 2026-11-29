@@ -39,7 +39,7 @@ Phase 0, Phase S and Phase 1 Tasks 7–20 can start without these. Each decision
 | # | Question | Options | Blocks |
 |---|---|---|---|
 | Q1 | Who holds the Developer ID Application certificate for the Mac app? Only "Apple Development" and "Murmur Local Signing" identities exist on this machine. | (a) Create one on the existing paid team `8G3H3PA9XJ` (the iOS team); (b) a different team; (c) postpone signing, ship ad-hoc for now | Task 22 |
-| Q2 | How does the Mac app update itself? | (a) Sparkle 2 with an appcast hosted with the website; (b) no auto-update in v1, the website shows the latest version; (c) Sparkle with GitHub Releases as the host | Task 23 |
+| Q2 | How does the Mac app update itself? **Decided 2026-11-28: (c) Sparkle 2 with GitHub Releases as the host; which repo hosts the feed is pending** (make `Murmur-App` public, or a public releases-only repo). Built on `feature/mac-sparkle-updater`; see WORKLOG decision 29 | (a) Sparkle 2 with an appcast hosted with the website; (b) no auto-update in v1, the website shows the latest version; (c) Sparkle with GitHub Releases as the host | Task 23 |
 | Q3 | Mac download artefact | (a) DMG; (b) ZIP (already produced by `make zip`); (c) both | Task 22, website download button |
 | Q4 | Subscription billing and accounts | (a) App Store in-app subscription on iPhone, and a separate web checkout (Stripe or Paddle) for the Mac; (b) one web subscription unlocking both, with accounts; (c) iPhone-only purchase, Mac free for now | Website pricing, the "No account" privacy card, any paywall UI |
 | Q5 | Where the website code lives | (a) new `web/` directory in this repo; (b) inside the existing `backend/` Next.js app as public pages; (c) a separate repository | Phase 4 |
@@ -2845,6 +2845,8 @@ git commit -m "build(mac): Developer ID signing, notarisation and a downloadable
 ```
 
 ### Task 23: Updates (needs Q2)
+
+> **Status 2026-11-28:** built on `feature/mac-sparkle-updater` as Q2 (c). The notes below are the original plan. What shipped differs: Sparkle 2.10.1; XPC services left out; `Scripts/make-appcast.sh` with `sign_update` instead of `generate_appcast`; Check for Updates in the app menu and the menu-bar menu. See WORKLOG "Sparkle updater".
 
 If Q2 is (a) or (c): add Sparkle 2 as a SwiftPM dependency of `MurmurCore` (`https://github.com/sparkle-project/Sparkle`, `.upToNextMajor(from: "2.6.0")`), copy `Sparkle.framework` into `Contents/Frameworks` in `bundle.sh` (the existing frameworks loop already does this for SwiftPM dynamic products; confirm), add `SUFeedURL` and `SUPublicEDKey` to `Resources/Info.plist`, add "Check for Updates…" to the popover's More menu and Settings › General, generate the EdDSA key once with Sparkle's `generate_keys` (private key stays in the keychain, never in the repo), and publish `appcast.xml` from `make release` with `generate_appcast build/`. Test: a pure `UpdateChannel` value is not worth a unit test; acceptance is [EYES-ON] — install version N, publish N+1 to the appcast, "Check for Updates…" offers and installs it, and the app relaunches signed and notarised. If Q2 is (b), skip this task and add the version and download link to the website download panel only.
 
