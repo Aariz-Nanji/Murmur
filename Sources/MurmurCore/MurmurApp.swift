@@ -52,6 +52,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         murmurLog(.info, Log.app, "app",
                   "Murmur \(Bundle.main.shortVersion) launched on macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
 
+        // Before anything can open a window and give Murmur a Dock tile. Default needs nothing:
+        // the bundle's icon is already the one shown.
+        let appIcon = AppState.shared.settings.appIcon
+        if !appIcon.isDefault { AppIconDock.apply(appIcon) }
+
         AppState.shared.start()
 
         // Exports advance only while Murmur is open, so one left going at quit carries on now

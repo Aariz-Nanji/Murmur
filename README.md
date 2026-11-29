@@ -210,9 +210,10 @@ Full architecture is in `MURMUR_PRD.md`.
 ## Building without Xcode
 
 Murmur builds with SwiftPM and the Command Line Tools alone — no Xcode, no project file. The
-`.app` bundle is assembled and ad-hoc signed by `Scripts/bundle.sh`, and the icon is generated
-from code by `Scripts/make-icon.swift`, so there are no binary assets in the repo and nothing to
-compile with `actool`.
+`.app` bundle is assembled and ad-hoc signed by `Scripts/bundle.sh`, and the icon (Icon 4, "Four
+Stages") is generated from code by `Scripts/make-icon.sh`, so the Mac side has no binary icon
+assets and nothing to compile with `actool`. The same generator writes the iPhone app's icon sets
+(`Scripts/make-icon.sh ios`) and SVG masters (`docs/design/app-icon/`).
 
 If you do have Xcode and prefer it, `swift build` works there too; open the folder as a Swift
 package.

@@ -30,6 +30,7 @@ public final class AppSettings {
         static let requireSameTarget = "requireSameTarget"
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let showInDock = "showInDock"
+        static let appIcon = "appIcon"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -107,6 +108,22 @@ public final class AppSettings {
     public var showInDock: Bool {
         get { defaults.bool(forKey: Key.showInDock) }
         set { defaults.set(newValue, forKey: Key.showInDock) }
+    }
+
+    /// The Dock icon while Murmur runs (Settings › General › App icon).
+    ///
+    /// Stored as `AppIconVariant.rawValue`. Nothing stored, or a value this build does not know,
+    /// reads as the default, so a domain written by an older or newer build never fails to load.
+    /// Applied by `AppIconDock`; the bundle's own icon is never touched.
+    public var appIcon: AppIconVariant {
+        get { defaults.string(forKey: Key.appIcon).flatMap(AppIconVariant.init(rawValue:)) ?? .default }
+        set {
+            if newValue.isDefault {
+                defaults.removeObject(forKey: Key.appIcon)
+            } else {
+                defaults.set(newValue.rawValue, forKey: Key.appIcon)
+            }
+        }
     }
 
     public var hudPosition: HUDPosition {
