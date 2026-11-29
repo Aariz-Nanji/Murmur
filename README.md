@@ -68,6 +68,72 @@ That's the whole thing — `make run` resolves dependencies, builds, assembles a
 | `make reset-permissions` | Revoke all TCC grants, to re-test onboarding |
 | `make clean` | Remove build products |
 
+### Updates
+
+Release builds update themselves with [Sparkle 2](https://sparkle-project.org). Murmur checks
+once a day (Settings › General › Updates turns this off), and **Check for Updates…** is in the
+menu-bar menu and the app menu. 0.1.0 shipped without the updater, so anyone on 0.1.0 installs
+the first updater build (0.1.1 or later) by hand once; from then on updates arrive by themselves.
+
+An update keeps the same bundle identifier and the same Developer ID team, so the designated
+requirement is unchanged. macOS ties Microphone, Accessibility and Input Monitoring to that
+requirement, so permissions carry over. Settings (UserDefaults) and `~/Library/Application
+Support/Murmur` are not touched.
+
+**What Sparkle trusts.** Each build carries an EdDSA public key (`SUPublicEDKey`). Sparkle
+installs an update when its EdDSA signature verifies against that key **or** the new app's
+Apple code signature meets the old app's designated requirement. Either one is enough, which is
+how Sparkle lets you rotate one of them at a time. It also means the EdDSA private key is as
+sensitive as the Developer ID certificate: keep it in the keychain and back it up offline.
+
+**Feed hosting: decision pending.** The feed URL is one build-time setting,
+`MURMUR_APPCAST_URL`, which `Scripts/bundle.sh` writes into `SUFeedURL`. The default is option
+(a) below. **It does not work yet**, because `aariz-nanji-vizible/Murmur-App` is private and
+unauthenticated downloads of its release assets return 404.
+
+- **(a) Make `Murmur-App` public.** Feed:
+  `https://github.com/aariz-nanji-vizible/Murmur-App/releases/latest/download/appcast.xml`.
+  Each Mac release attaches `appcast.xml` and the DMG, and the enclosure is the DMG's asset URL.
+  `releases/latest` is whichever release GitHub marks latest, so an iOS-only release must not
+  be marked latest, or it must carry the appcast too.
+- **(b) A separate public repo for releases only**, for example `aariz-nanji-vizible/murmur-releases`,
+  holding `appcast.xml` and the DMGs as release assets. Source stays private. Build with
+  `MURMUR_APPCAST_URL=https://github.com/aariz-nanji-vizible/murmur-releases/releases/latest/download/appcast.xml`,
+  and `MURMUR_DOWNLOAD_URL` / `MURMUR_RELEASE_NOTES_URL` pointing at that repo.
+
+Changing the feed later needs an update served from the *old* feed that carries the new URL, so
+pick before the first updater build ships.
+
+**Keys (once, on the release Mac).** The production key is yours. Nothing in this repo creates
+it.
+
+```sh
+BIN=.build/artifacts/sparkle/Sparkle/bin      # after `swift package resolve`
+$BIN/generate_keys --account murmur           # stores the private key in the login keychain
+$BIN/generate_keys --account murmur -p        # prints the public key again at any time
+$BIN/generate_keys --account murmur -x ~/murmur-sparkle-private.key   # offline backup; keep it safe
+```
+
+Put the public key in `Resources/SparklePublicKey.txt` and commit it. It is public. Or pass it
+as `MURMUR_SPARKLE_PUBLIC_KEY`. `make release` refuses to build without one, because a release
+with no key can never be updated.
+
+**Each release.**
+
+```sh
+MURMUR_VERSION=0.1.2 MURMUR_BUILD=3 \
+MURMUR_SIGN_IDENTITY="Developer ID Application: Ameer Ali (8G3H3PA9XJ)" make release
+```
+
+`MURMUR_BUILD` must be higher than the previous release's, because it is what Sparkle compares.
+The script notarizes and staples the DMG, then signs the final DMG with the keychain key
+(`MURMUR_SPARKLE_KEY_FILE` uses a key file instead) and writes `build/release/appcast.xml`. The
+appcast has `sparkle:version` (the build), `sparkle:shortVersionString`,
+`sparkle:minimumSystemVersion`, the release-notes link, and the enclosure URL, length and
+`sparkle:edSignature`. Create the GitHub release `v<version>` and attach both files. The
+appcast's enclosure URL must match the DMG's asset URL exactly. Don't edit the DMG after
+signing, because the signature covers its exact bytes.
+
 ---
 
 ## Permissions

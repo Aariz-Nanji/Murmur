@@ -18,12 +18,22 @@
 	<string>Murmur</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
+	<!-- Defaults only. Scripts/bundle.sh overrides both from MURMUR_VERSION and MURMUR_BUILD.
+	     CFBundleVersion is what Sparkle compares, so it must go up with every release. -->
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>0.1.1</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<!-- Sparkle. SUFeedURL and SUPublicEDKey are written by Scripts/bundle.sh at build time
+	     (MURMUR_APPCAST_URL, MURMUR_SPARKLE_PUBLIC_KEY); a build without a key has no updater.
+	     Automatic checks are on without asking, once a day, and the user can turn them off in
+	     Settings › General › Updates. -->
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 	<!-- Menu-bar-only app: no Dock icon, no window in the app switcher (FR-6). -->
 	<key>LSUIElement</key>
 	<true/>

@@ -11,6 +11,7 @@ import SwiftUI
 public struct MurmurApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var state = AppState.shared
+    @State private var updater = AppUpdater.shared  // created here so Sparkle starts at launch
 
     public init() {}
 
@@ -24,6 +25,7 @@ public struct MurmurApp: App {
         // In the app's File menu while the Library has given Murmur one. Opens the same export
         // sheet as Settings → Drive, on the Library window.
         .commands {
+            CommandGroup(after: .appInfo) { CheckForUpdatesButton(updater: updater) }
             CommandGroup(after: .importExport) {
                 Button(DriveExportText.exportAllMenuCommand) {
                     DriveSettingsModel.shared.librarySheet = .exportAll

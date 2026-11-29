@@ -53,6 +53,8 @@ struct MenuBarView: View {
         }
         .keyboardShortcut(",", modifiers: .command)
 
+        CheckForUpdatesButton()
+
         Button("Permissions & Setup…") {
             OnboardingPresenter.show()
         }

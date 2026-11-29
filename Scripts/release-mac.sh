@@ -11,22 +11,33 @@
 #                          with `xcrun notarytool store-credentials murmur-notary ...`.
 #   MURMUR_UNIVERSAL       1 (default) builds arm64 + x86_64; 0 builds the host arch only.
 #   MURMUR_RELEASE_DIR     where the DMG and logs go (default: build/release).
+#   MURMUR_VERSION         marketing version, e.g. 0.1.2 (default: Resources/Info.plist's).
+#   MURMUR_BUILD           build number; must go up every release, because it is what Sparkle
+#                          compares (default: Resources/Info.plist's).
+#   MURMUR_APPCAST_URL     the update feed baked into the app (see Scripts/bundle.sh).
+#   MURMUR_SPARKLE_PUBLIC_KEY  or Resources/SparklePublicKey.txt: the EdDSA public key. Required.
+#   Appcast settings (MURMUR_SPARKLE_ACCOUNT, MURMUR_SPARKLE_KEY_FILE, MURMUR_DOWNLOAD_URL,
+#   MURMUR_RELEASE_NOTES_URL) pass through to Scripts/make-appcast.sh.
 #
 # Flags:
 #   --skip-notarize        sign and package only (no notarytool, no stapler, no Gatekeeper
 #                          assessment, which would fail on an un-notarized build anyway).
+#   --no-appcast           do not sign the DMG for Sparkle or write appcast.xml.
 #
-# Steps: build universal -> sign app (nested code first) -> notarize + staple the app ->
-# DMG with the app and an Applications link -> sign, notarize, staple the DMG -> verify
-# (stapler, spctl on the DMG and on the app inside the mounted DMG) -> SHA-256.
+# Steps: build universal -> sign app (Sparkle's helpers, then the framework, then the app) ->
+# notarize + staple the app -> DMG with the app and an Applications link -> sign, notarize,
+# staple the DMG -> verify (stapler, spctl on the DMG and on the app inside the mounted DMG) ->
+# SHA-256 -> EdDSA-sign the final DMG and write appcast.xml beside it.
 
 set -euo pipefail
 
 SKIP_NOTARIZE=0
+APPCAST=1
 for arg in "$@"; do
   case "$arg" in
     --skip-notarize) SKIP_NOTARIZE=1 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-appcast) APPCAST=0 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "error: unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
@@ -56,7 +67,9 @@ if ! security find-identity -v -p codesigning | grep -qF "\"${MURMUR_SIGN_IDENTI
   exit 1
 fi
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)"
+VERSION="${MURMUR_VERSION:-$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)}"
+BUILD="${MURMUR_BUILD:-$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' Resources/Info.plist)}"
+export MURMUR_VERSION="$VERSION" MURMUR_BUILD="$BUILD"
 SUFFIX="$([[ "$MURMUR_UNIVERSAL" == "1" ]] && echo universal || uname -m)"
 DMG="${OUT}/${APP_NAME}-${VERSION}-${SUFFIX}.dmg"
 
@@ -85,7 +98,7 @@ notarize() {
   fi
 }
 
-step "Building ${APP_NAME} ${VERSION} (universal=${MURMUR_UNIVERSAL}), signed by ${MURMUR_SIGN_IDENTITY}"
+step "Building ${APP_NAME} ${VERSION} (${BUILD}) (universal=${MURMUR_UNIVERSAL}), signed by ${MURMUR_SIGN_IDENTITY}"
 make bundle
 
 EXE="${APP}/Contents/MacOS/${APP_NAME}"
@@ -97,6 +110,20 @@ if [[ "$MURMUR_UNIVERSAL" == "1" && ( "$ARCHS" != *x86_64* || "$ARCHS" != *arm64
 fi
 BUILT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "${APP}/Contents/Info.plist")"
 [[ "$BUILT_VERSION" == "$VERSION" ]] || { echo "error: bundle version ${BUILT_VERSION} != ${VERSION}" >&2; exit 1; }
+BUILT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "${APP}/Contents/Info.plist")"
+[[ "$BUILT_BUILD" == "$BUILD" ]] || { echo "error: bundle build ${BUILT_BUILD} != ${BUILD}" >&2; exit 1; }
+
+# A release without the updater's trust root can never be updated by Sparkle, so refuse to ship
+# one rather than strand everyone who installs it.
+FEED="$(/usr/libexec/PlistBuddy -c 'Print SUFeedURL' "${APP}/Contents/Info.plist" 2>/dev/null || true)"
+if ! /usr/libexec/PlistBuddy -c 'Print SUPublicEDKey' "${APP}/Contents/Info.plist" >/dev/null 2>&1; then
+  echo "error: no SUPublicEDKey. Set MURMUR_SPARKLE_PUBLIC_KEY or write Resources/SparklePublicKey.txt" >&2
+  echo "       (README -> Updates)." >&2
+  exit 1
+fi
+[[ -d "${APP}/Contents/Frameworks/Sparkle.framework" ]] \
+  || { echo "error: Sparkle.framework is not embedded" >&2; exit 1; }
+echo "    update feed: ${FEED}"
 
 # bundle.sh already signed with the identity; re-sign the outer app explicitly so this script
 # alone defines the release signature, then check it.
@@ -112,6 +139,25 @@ grep -q '^Timestamp=' "${OUT}/codesign-app.txt" \
   || { echo "error: no secure timestamp" >&2; exit 1; }
 grep -qF "Authority=${MURMUR_SIGN_IDENTITY}" "${OUT}/codesign-app.txt" \
   || { echo "error: unexpected signing authority" >&2; exit 1; }
+
+# bundle.sh signed the nested code inside out. Check that each piece of Sparkle carries the same
+# Developer ID, the hardened runtime and a secure timestamp: notarization requires them of every
+# executable in the bundle, not just the outer one.
+SPARKLE_B="${APP}/Contents/Frameworks/Sparkle.framework/Versions/B"
+for nested in "${SPARKLE_B}/XPCServices/Installer.xpc" "${SPARKLE_B}/XPCServices/Downloader.xpc" \
+              "${SPARKLE_B}/Autoupdate" "${SPARKLE_B}/Updater.app" \
+              "${APP}/Contents/Frameworks/Sparkle.framework"; do
+  [[ -e "$nested" ]] || continue
+  info="$(codesign -dvvv "$nested" 2>&1)"
+  if ! grep -qF "Authority=${MURMUR_SIGN_IDENTITY}" <<<"$info" \
+     || ! grep -q 'flags=0x10000(runtime)' <<<"$info" \
+     || ! grep -q '^Timestamp=' <<<"$info"; then
+    echo "error: ${nested#"${APP}/"} is not Developer ID signed with the hardened runtime and a timestamp" >&2
+    echo "$info" >&2
+    exit 1
+  fi
+  echo "    ok: ${nested#"${APP}/"}"
+done
 
 if [[ $SKIP_NOTARIZE -eq 0 ]]; then
   step "Notarizing the app"
@@ -157,7 +203,15 @@ if [[ $SKIP_NOTARIZE -eq 0 ]]; then
 fi
 
 shasum -a 256 "$DMG" | tee "${DMG}.sha256"
+
+# Last, because stapling rewrites the DMG and the EdDSA signature covers its exact bytes.
+if [[ $APPCAST -eq 1 ]]; then
+  step "Signing for Sparkle and writing the appcast"
+  Scripts/make-appcast.sh "$DMG" "${OUT}/appcast.xml"
+fi
+
 echo
 echo "Built ${DMG}"
+[[ $APPCAST -eq 1 ]] && echo "Appcast ${OUT}/appcast.xml"
 [[ $SKIP_NOTARIZE -eq 1 ]] && echo "(not notarized: --skip-notarize)"
 exit 0
