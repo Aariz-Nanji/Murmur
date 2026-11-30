@@ -42,11 +42,30 @@ final class RecordingLiveActivity {
     /// Whether a recording from a dead process is still showing on the Lock Screen.
     var hasLeftover: Bool { !leftoverIds.isEmpty }
 
+    /// The recording this activity is following after Stop, if it is in that phase.
+    ///
+    /// **One activity for the whole lecture, Record to Notes ready.** Stop does not end it; it turns
+    /// it into the after-Stop card ("Your recording · Saved · Transcribing on this iPhone"). That is
+    /// also the only way it can exist at all: a backgrounded app cannot *request* a Live Activity
+    /// outside an intent, but it can update one it already has.
+    private(set) var afterStopClientId: UUID?
+    private var afterStopPhase: AfterStopPhase?
+    /// Whether the note queue has been seen empty since this recording reached the server.
+    private var notesSettled: Bool?
+
     func follow(_ recorder: AudioRecorderService) {
         guard self.recorder !== recorder else { return }
         self.recorder = recorder
         if !recorder.isCapturing {
-            leftoverIds = Activity<RecordingActivityAttributes>.activities.map(\.id)
+            let all = Activity<RecordingActivityAttributes>.activities
+            // An after-Stop card left by a dead process is not a recording: counting it as one
+            // would make the next Action Button press "recover" instead of start. It is taken down;
+            // the recording it described is in the outbox and resumes from its checkpoint.
+            let afterStop = Set(all.filter { $0.content.state.status == .afterStop }.map(\.id))
+            if !afterStop.isEmpty {
+                Task.detached { await Self.end(where: { afterStop.contains($0) }) }
+            }
+            leftoverIds = all.map(\.id).filter { !afterStop.contains($0) }
             if hasLeftover {
                 Self.log.notice("found \(self.leftoverIds.count, privacy: .public) Live Activity left by a previous process")
             }
@@ -78,9 +97,22 @@ final class RecordingLiveActivity {
     /// Bring the Live Activity in line with the recorder, now.
     func sync() {
         guard let recorder, let session = recorder.session, session.isLive else {
-            end()
+            // Stopped (not discarded) with an activity up: follow the recording instead of ending.
+            if let session = recorder?.session, session.state == .finished, activity != nil {
+                if afterStopClientId != session.clientId { enterAfterStop(session.clientId) }
+                return
+            }
+            // A discard, or nothing to follow: down it comes, after-Stop card or not.
+            if recorder?.session?.state == .discarded || afterStopClientId == nil {
+                afterStopClientId = nil
+                afterStopPhase = nil
+                end()
+            }
             return
         }
+        // A new recording takes the activity back from an after-Stop card.
+        afterStopClientId = nil
+        afterStopPhase = nil
         let state = Self.content(for: session)
         if activity == nil {
             start(state)
@@ -109,6 +141,54 @@ final class RecordingLiveActivity {
         leftoverIds = []
         guard !ids.isEmpty else { return }
         Task.detached { await Self.end(where: { ids.contains($0) }) }
+    }
+
+    // MARK: - After Stop
+
+    private func enterAfterStop(_ clientId: UUID) {
+        afterStopClientId = clientId
+        afterStopPhase = nil
+        notesSettled = nil
+        show(.transcribing)
+    }
+
+    /// The note queue reported in. Only `queueEmpty` with nothing outstanding means this
+    /// recording's notes exist; anything else leaves the card on "Writing notes".
+    func noteQueueSettled(_ settled: Bool) {
+        guard afterStopClientId != nil, afterStopPhase == .writingNotes else { return }
+        notesSettled = settled
+    }
+
+    /// Show what has become of the stopped recording, from the outbox and whether a pass is going.
+    func showAfterStop(entry: QueuedCapture?, isTranscribing: Bool) {
+        guard afterStopClientId != nil else { return }
+        show(AfterStopPhase.of(entry: entry, isTranscribing: isTranscribing, notesSettled: notesSettled))
+    }
+
+    private func show(_ phase: AfterStopPhase) {
+        guard phase != afterStopPhase, let id = activity?.id else { return }
+        afterStopPhase = phase
+        let state = RecordingActivityAttributes.ContentState(
+            status: .afterStop,
+            elapsedSeconds: lastState?.elapsedSeconds ?? 0,
+            capturedAt: Date(),
+            marks: lastState?.marks,
+            headline: AfterStopPhase.privateTitle,
+            detail: phase.words
+        )
+        lastState = state
+        let content = ActivityContent(state: state, staleDate: nil)
+        Self.log.info("after Stop: \(phase.rawValue, privacy: .public)")
+        if phase == .notesReady {
+            // Done. Left on the Lock Screen for a while so it is seen, then gone by itself.
+            activity = nil
+            afterStopClientId = nil
+            Task.detached {
+                await Self.end(id: id, with: content, dismissal: .after(Date().addingTimeInterval(30 * 60)))
+            }
+        } else {
+            Task.detached { await Self.update(id: id, to: content) }
+        }
     }
 
     // MARK: -
@@ -167,6 +247,16 @@ final class RecordingLiveActivity {
     ) async {
         for activity in Activity<RecordingActivityAttributes>.activities where activity.id == id {
             await activity.update(content)
+        }
+    }
+
+    private nonisolated static func end(
+        id: String,
+        with content: ActivityContent<RecordingActivityAttributes.ContentState>,
+        dismissal: ActivityUIDismissalPolicy
+    ) async {
+        for activity in Activity<RecordingActivityAttributes>.activities where activity.id == id {
+            await activity.end(content, dismissalPolicy: dismissal)
         }
     }
 

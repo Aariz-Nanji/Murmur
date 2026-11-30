@@ -26,6 +26,8 @@ final class NoteQueueStatus {
 
     func record(_ nudge: NoteQueueNudge) {
         health.record(nudge)
+        // The Lock Screen's after-Stop card moves from "Writing notes" to "Notes ready" on this.
+        RecordingRemote.shared.noteQueueReported(nudge)
     }
 }
 
