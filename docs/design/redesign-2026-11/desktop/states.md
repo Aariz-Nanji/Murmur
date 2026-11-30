@@ -127,3 +127,56 @@ The library spec still excludes search and needs updating.
 - Every D Mac board now sets Google Sans Flex; about 190 text nodes had been `system-ui`.
 - Privacy copy: "Audio never leaves this Mac" replaced with "Transcribed on this Mac" (banned
   phrase, decision of 2026-11-14).
+
+## D · gap fill on 2026-11-30
+
+An audit of the shipped Mac UI (`origin/main` 9e6c8cc) against the D boards found that only
+onboarding ships in D, and that many states in this file had no D board. A new section on the
+"Desktop — macOS" page, from y 4400 down, adds 25 boards. Each board's notes say which strings are
+shipped (`*Text` types) and which are new.
+
+| # | Board | States drawn |
+|---|---|---|
+| 00 | Audit: surface × state | Gap matrix: has a D board / docs only / missing |
+| 01 | Popover: model downloading, offline, you must act, mic unavailable | "Getting the speech model" with a byte count; "Offline" (hollow ring, `#6B6B6B` rim); "Writing up 2" with one class needing "Get the speech model" (J5); recording with the mic gone |
+| 02 | Popover: update available, Check for Updates…, overflow menu | Update row ("Murmur 1.4 is available", Update…); gear menu with Settings…, Check for Updates…, Permissions…, Export All to Google Drive…, Open Log, Quit |
+| 03 | Meeting offer | Timing out ("Closes in 4 s"), no Screen Recording with **Take me there**, not enough room, start failed, not connected after Stop |
+| 04 | Recording HUD | Dictation: holding, hands-free ("tap to stop", 40pt Stop), Transcribing…, Didn't catch that, no microphone. Class: recording, paused (no call audio), Mac audio only, disk nearly full |
+| 05 | Card states | Notes ready, Making notes…, Transcribing here…, Waiting to upload, New version coming, New version failed, Notes did not generate, Transcript only, Selected, unknown status verbatim |
+| 06 | Library: first run | "No lectures yet.", no folders ("Make folders on your phone") |
+| 07 | Library: empty folder | "No lectures in Linear Algebra yet." |
+| 08 | Library: loading | Skeleton masonry, no headline |
+| 09 | Library: offline | Home grid with "You're offline." banner and Try again |
+| 10 | Library: can't reach Murmur | Folder list failed (sidebar) and list failed (pane), Retry |
+| 11 | Library: Mac not connected | `LibraryModel.notConnected` as a pane, Connect this Mac… |
+| 12 | Note: new version coming | "A new version is coming." banner with stages, "Already regenerating" |
+| 13 | Note: marks + Export to Drive | Marks section (3 marks, jump to transcript); Export toolbar button and single-lecture popover ("In Drive: Calculus", Include transcripts) |
+| 14 | Note: not synced yet | Syncing from iPhone, stage strip at Uploaded, Transcript disabled with its help text |
+| 15 | Note: couldn't open | Pane-level fetch failure with Retry; the column keeps its cards |
+| 16 | Settings: General | Launch at login, sound, **Show Murmur in the Dock**, App icon picker (eight colourways), Updates (Automatically check for updates, version, Check for Updates…) |
+| 17 | Settings: Permissions | Allowed / Not allowed / Needs restart rows, **Take me there**, **Quit & Reopen Murmur** |
+| 18 | Settings: This Mac (not connected) | Name, setup key, Connect this Mac, failed key |
+| 19 | Settings: This Mac (connected) | Status, name, what's waiting, Where it goes, Disconnect |
+| 20 | Settings: Drive (connected) | Account, default folder, Folders in Drive mapping table, export in progress, privacy footnote |
+| 21 | Settings › Drive: other states | "Google Drive export isn't set up on this server yet.", not connected, can't reach Drive |
+| 22 | Settings: Dictation, Speech model, Advanced | Hotkey, modes, limits; model downloading and failed; text insertion and diagnostics |
+| 23 | Drive export sheets | Export all, progress (37 of 214, named stages), finished, finished with failures, sidebar footer |
+| 24 | Search | Scoped to a folder with "Search all lectures"; server search failed with local matches |
+
+### Assumptions (Claude, unconfirmed)
+
+- The popover's gear opens a small native menu holding the shipped menu's extra items, including
+  Check for Updates…; the update row appears only after Sparkle's scheduled check finds a version.
+- Sparkle's own windows cover release notes, download and install; Murmur draws only the row, the
+  menu item and the Settings section.
+- A class recording can detect that the call went silent or the output changed, and says
+  "Paused · no call audio" with a hollow red ring. No such state exists in code yet.
+- Losing the microphone mid-class keeps recording Mac audio and says so.
+- A disk-nearly-full warning fires before writes fail, reusing the offer's minutes arithmetic.
+- The meeting offer's "Start failed" panel offers Try again.
+- Marks show on the Mac as a section after the outline, each jumping to the transcript.
+- The Drive "Finished" summary is a charcoal panel: pastels stay reserved for folders.
+- The meeting controls move from General to the Recording pane; General gains a "Murmur on this
+  Mac" group title.
+- `notConnectedBody` says "Settings → This Mac" once the Account tab is renamed.
+- App icon tiles are stand-ins drawn from the colourway names, not the Logo concepts artwork.
