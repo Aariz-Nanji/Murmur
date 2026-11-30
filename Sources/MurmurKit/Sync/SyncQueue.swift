@@ -25,6 +25,16 @@ public enum TranscriptionFailureReason: String, Codable, Equatable, Sendable {
     /// There is an entry and the audio it names is gone. Nothing can recover this one; the entry
     /// stays anyway, because it is the last record that the lecture happened.
     case audioMissing
+
+    /// The pass was stopped by something other than the user or the engine: iOS took the
+    /// background time back, or a new recording started and transcription gave way to it.
+    ///
+    /// **Not a failure, and the difference is what happens next.** Every other reason waits for a
+    /// person to tap something; this one is picked up again on its own — at the next foreground,
+    /// the next background processing window, or the next Stop — from its chunk checkpoint, so
+    /// nothing already transcribed is done twice. An older build that does not know this value
+    /// reads it as nil ("Not transcribed yet"), which is also true.
+    case interrupted
 }
 
 /// One capture waiting to reach the server, plus how badly it has been going.
@@ -188,6 +198,7 @@ public actor SyncQueue {
     private let now: @Sendable () -> Date
     private let activity: SyncActivity
     private let isAuthorised: @Sendable () -> Bool
+    private let protector: any FileProtecting
 
     /// - Parameter isAuthorised: whether this device may talk to the server **right now** —
     ///   whether it is still signed in.
@@ -214,7 +225,8 @@ public actor SyncQueue {
         policy: BackoffPolicy = .standard,
         now: @escaping @Sendable () -> Date = { Date() },
         activity: SyncActivity = .shared,
-        isAuthorised: @escaping @Sendable () -> Bool = { true }
+        isAuthorised: @escaping @Sendable () -> Bool = { true },
+        protector: any FileProtecting = PlatformFileProtection()
     ) {
         self.directory = directory
         self.client = client
@@ -222,8 +234,19 @@ public actor SyncQueue {
         self.now = now
         self.activity = activity
         self.isAuthorised = isAuthorised
+        self.protector = protector
+        let checkpoints = directory.appendingPathComponent(Self.checkpointsFolder, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: checkpoints, withIntermediateDirectories: true)
+        // The directories as well as the files: a new file inherits its directory's class on iOS.
+        // See `MurmurFileKind` for why this is stated rather than left to the default.
+        protector.protect(directory, as: MurmurFileKind.outboxEntry.requiredProtection)
+        protector.protect(checkpoints, as: MurmurFileKind.checkpoint.requiredProtection)
     }
+
+    /// A subdirectory, not a sibling `.json`: `pending()` lists this directory's `.json` files and
+    /// would otherwise try to decode every checkpoint as an outbox entry.
+    static let checkpointsFolder = "Checkpoints"
 
     // MARK: - Reading and writing
 
@@ -275,9 +298,57 @@ public actor SyncQueue {
 
     private func write(_ item: QueuedCapture) throws {
         let data = try CapturePayload.encoder.encode(item)
-        // `.atomic` so a crash mid-write cannot leave a half-written lecture that fails to
-        // decode on relaunch — which would look exactly like losing it.
-        try data.write(to: url(for: item.payload.clientId), options: .atomic)
+        // Temp file, fsync, rename — so a crash mid-write cannot leave a half-written lecture that
+        // fails to decode on relaunch, which would look exactly like losing it. And in a class
+        // readable with the phone locked, because a pass running in a pocket rewrites this entry
+        // when its transcript lands.
+        try DurableFile.write(
+            data, to: url(for: item.payload.clientId),
+            protection: MurmurFileKind.outboxEntry.requiredProtection, protector: protector
+        )
+    }
+
+    // MARK: - Checkpoints
+
+    private func checkpointURL(for id: UUID) -> URL {
+        directory
+            .appendingPathComponent(Self.checkpointsFolder, isDirectory: true)
+            .appendingPathComponent("\(id.uuidString.lowercased()).json")
+    }
+
+    /// How far a previous pass over this recording got, if one was interrupted.
+    public func checkpoint(for id: UUID) -> TranscriptCheckpoint? {
+        guard let data = try? Data(contentsOf: checkpointURL(for: id)) else { return nil }
+        return try? JSONDecoder().decode(TranscriptCheckpoint.self, from: data)
+    }
+
+    /// Save a pass's progress. Crash-safe: a kill mid-write leaves the previous checkpoint.
+    ///
+    /// Returns false, and writes nothing, when the entry is gone or no longer owes a transcript.
+    /// That is the discard guarantee held from this side: a pass that finishes a chunk a moment
+    /// after the user discarded the recording must not leave its text behind on disk.
+    @discardableResult
+    public func saveCheckpoint(_ checkpoint: TranscriptCheckpoint) -> Bool {
+        guard let entry = item(for: checkpoint.clientId), entry.needsTranscription else {
+            return false
+        }
+        do {
+            let data = try JSONEncoder().encode(checkpoint)
+            try DurableFile.write(
+                data, to: checkpointURL(for: checkpoint.clientId),
+                protection: MurmurFileKind.checkpoint.requiredProtection, protector: protector
+            )
+            return true
+        } catch {
+            // Losing a checkpoint costs re-transcribing some chunks on a resume, never a lecture,
+            // so this is logged and the pass carries on.
+            murmurLog(.error, Log.app, "sync", "checkpoint not saved: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    public func removeCheckpoint(_ id: UUID) {
+        try? FileManager.default.removeItem(at: checkpointURL(for: id))
     }
 
     /// Put a finished recording in the outbox, with where it is to be filed.
@@ -349,6 +420,9 @@ public actor SyncQueue {
         found.failureCount = 0
         found.lastAttemptAt = nil
         try write(found)
+        // After the write, not before: if the app dies between the two, the stale checkpoint is
+        // ignored (the entry no longer needs transcribing) rather than the transcript being lost.
+        removeCheckpoint(clientId)
         await activity.publish(.capturesChanged)
         return true
     }
@@ -377,8 +451,11 @@ public actor SyncQueue {
         return true
     }
 
+    /// Delete the entry **and its checkpoint**. The checkpoint holds text from the recording, so
+    /// leaving it would keep part of a transcript of a lecture the user discarded.
     public func remove(_ id: UUID) {
         try? FileManager.default.removeItem(at: url(for: id))
+        removeCheckpoint(id)
     }
 
     /// Un-park everything, for a "try again" button.

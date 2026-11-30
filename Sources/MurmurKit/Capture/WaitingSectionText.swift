@@ -174,6 +174,11 @@ public enum WaitingSectionText {
             return Status(label: "Its audio is no longer on \(device.noun)", needsAttention: true)
         case .transcriptionFailed:
             return Status(label: "Transcribing did not finish", needsAttention: true)
+        case .interrupted:
+            // Not attention: nothing is wrong and nothing needs a tap. It carries on from its
+            // checkpoint by itself — when the recording that pre-empted it stops, when the app
+            // is next opened, or in the next background window iOS grants.
+            return Status(label: "Transcribing paused · picks up where it left off", needsAttention: false)
         case nil:
             // Never attempted: the app was killed mid-transcription, or this recording was
             // adopted from a file left behind by a build that could lose one. Attention,
@@ -204,6 +209,9 @@ public enum WaitingSectionText {
         case .transcriptionFailed:
             return "Transcribing did not finish. The recording is saved on \(device.noun) and you "
                 + "can try again."
+        case .interrupted:
+            return "Transcribing paused part-way through. The recording is saved on \(device.noun), "
+                + "and it carries on from where it stopped without starting again."
         case nil:
             return "This recording has not been transcribed yet. It is saved on \(device.noun) "
                 + "and nothing about it has been lost."

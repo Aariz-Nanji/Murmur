@@ -98,6 +98,7 @@ public actor WhisperKitTranscriber: Transcriber {
             let config = WhisperKitConfig(
                 model: Self.modelVariant,
                 downloadBase: modelDirectory,
+                computeOptions: Self.computeOptions,
                 verbose: false,
                 logLevel: .error,
                 prewarm: false,
@@ -111,6 +112,26 @@ public actor WhisperKitTranscriber: Transcriber {
             murmurLog(.error, Log.asr, "asr", "WhisperKit load failed: \(error.localizedDescription)")
             throw TranscriptionError.engineFailed(error.localizedDescription)
         }
+    }
+
+    /// Which compute units the four Whisper models use.
+    ///
+    /// **On iPhone the mel spectrogram runs on the CPU, not WhisperKit's default of CPU-and-GPU.**
+    /// Transcription now runs with the phone locked, inside a `BGContinuedProcessingTask`, and iOS
+    /// does not let a backgrounded app use the GPU unless the task declared it — which needs the
+    /// `continued-processing.gpu` entitlement this app does not have. A GPU dispatch from the
+    /// background fails, and every chunk's second opinion with it. The mel front end is a small
+    /// FFT; on the CPU it costs a few milliseconds a chunk. The encoder and decoder stay on the
+    /// Neural Engine, which background work may use. Parakeet (FluidAudio) already defaults to
+    /// CPU-and-Neural-Engine, so with this nothing in a pass touches the GPU.
+    ///
+    /// The Mac keeps WhisperKit's defaults: it has no background restriction to satisfy.
+    private static var computeOptions: ModelComputeOptions? {
+        #if os(iOS)
+        return ModelComputeOptions(melCompute: .cpuOnly)
+        #else
+        return nil
+        #endif
     }
 
     /// One inference on silence, so the first real chunk does not pay for CoreML's lazy weight
