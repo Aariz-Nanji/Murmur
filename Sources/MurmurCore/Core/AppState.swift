@@ -39,6 +39,14 @@ public final class AppState {
     /// Whether a meeting recording is running, for the menu bar.
     public var isRecordingMeeting = false
 
+    /// Whether this Mac holds a device key, for the menu-bar icon.
+    ///
+    /// A stored copy because the answer is a Keychain read, which an icon redrawn on every state
+    /// change must not repeat. Assumed true until `start()` reads it, so nothing reads the
+    /// Keychain before launch has decided to; kept current by `connectedToServer()` and
+    /// `disconnectFromServer()`, the only two ways the key changes.
+    public private(set) var isMacConnected = true
+
     /// When the meeting now being recorded started, and which app it was in.
     ///
     /// Captured at the click rather than recomputed at Stop, because a class is named for when it
@@ -126,6 +134,7 @@ public final class AppState {
         // that window straight after this, and settling `.accessory` here only to flip to
         // `.regular` a moment later is the race that left first launch with no Dock icon.
         applyActivationPolicy(openWindows: isShowingOnboarding ? [.onboarding] : nil)
+        isMacConnected = MacEnrolment.isEnrolled
         engine.start()
         meetingWatcher.start()
         recoverMeetings()
@@ -317,6 +326,7 @@ public final class AppState {
     /// references. Adoption is exactly the mechanism for that, and connecting is the moment it
     /// becomes possible, so it runs here rather than only at the next launch.
     public func connectedToServer() {
+        isMacConnected = MacEnrolment.isEnrolled
         recoverMeetings()
     }
 
@@ -330,6 +340,7 @@ public final class AppState {
     /// screen so the window agrees.
     public func disconnectFromServer() {
         MacEnrolment.signOut()
+        isMacConnected = false
         syncCache.clear()
         waitingMeetings = []
         murmurLog(.info, Log.app, "app", "this Mac was disconnected from Murmur")
