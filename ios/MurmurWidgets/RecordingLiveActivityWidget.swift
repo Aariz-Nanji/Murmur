@@ -20,9 +20,15 @@ import WidgetKit
 struct RecordingLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RecordingActivityAttributes.self) { context in
-            LockScreenRecordingView(state: context.state)
-                .activityBackgroundTint(LiveActivityTokens.charcoal)
-                .activitySystemActionForegroundColor(LiveActivityTokens.white)
+            Group {
+                if context.state.status == .afterStop {
+                    LockScreenAfterStopView(state: context.state)
+                } else {
+                    LockScreenRecordingView(state: context.state)
+                }
+            }
+            .activityBackgroundTint(LiveActivityTokens.charcoal)
+            .activitySystemActionForegroundColor(LiveActivityTokens.white)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -30,26 +36,40 @@ struct RecordingLiveActivityWidget: Widget {
                         .padding(.leading, 4)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    RecordingTimer(state: context.state)
-                        .font(.title2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(LiveActivityTokens.white)
-                        .padding(.trailing, 4)
+                    if context.state.status != .afterStop {
+                        RecordingTimer(state: context.state)
+                            .font(.title2.monospacedDigit().weight(.medium))
+                            .foregroundStyle(LiveActivityTokens.white)
+                            .padding(.trailing, 4)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    HStack {
-                        MarksCount(state: context.state)
-                        Spacer()
-                        MarkButton(state: context.state)
+                    if context.state.status == .afterStop {
+                        AfterStopWords(state: context.state)
+                            .padding(.horizontal, 4)
+                    } else {
+                        HStack {
+                            MarksCount(state: context.state)
+                            Spacer()
+                            MarkButton(state: context.state)
+                        }
+                        .padding(.horizontal, 4)
                     }
-                    .padding(.horizontal, 4)
                 }
             } compactLeading: {
                 RecordingDot(status: context.state.status)
             } compactTrailing: {
-                RecordingTimer(state: context.state)
-                    .font(.caption.monospacedDigit().weight(.medium))
-                    .foregroundStyle(LiveActivityTokens.white)
-                    .frame(maxWidth: 52)
+                if context.state.status == .afterStop {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(LiveActivityTokens.white)
+                        .accessibilityLabel("Saved")
+                } else {
+                    RecordingTimer(state: context.state)
+                        .font(.caption.monospacedDigit().weight(.medium))
+                        .foregroundStyle(LiveActivityTokens.white)
+                        .frame(maxWidth: 52)
+                }
             } minimal: {
                 RecordingDot(status: context.state.status)
             }
@@ -97,6 +117,38 @@ private struct LockScreenRecordingView: View {
     }
 }
 
+/// After Stop (Design D, "After Stop"): "Your recording", then the state words —
+/// "Saved · Transcribing on this iPhone" → "Writing notes" → "Notes ready". State words only: no
+/// timer, no Mark, **no progress bar** (the system's own continued-processing UI carries progress
+/// on iOS 26; this card says what stage the lecture is at).
+private struct LockScreenAfterStopView: View {
+    let state: RecordingActivityAttributes.ContentState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            StatusChip(status: state.status)
+            AfterStopWords(state: state)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct AfterStopWords: View {
+    let state: RecordingActivityAttributes.ContentState
+
+    var body: some View {
+        Text(state.detail ?? "Saved")
+            .font(.headline.weight(.semibold))
+            .foregroundStyle(LiveActivityTokens.white)
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
 /// "Mark" — a white rounded control with an ink glyph, as the app's own Mark is drawn. Adds a
 /// mark at this moment, via the app. Disabled unless capturing, so a paused recording's Lock
 /// Screen does not offer something that would not land.
@@ -139,7 +191,7 @@ private struct MarksCount: View {
 }
 
 /// "● Recording" in the dark chip (radius 8). Paused or interrupted: a hollow white ring, because
-/// it is not recording, so it is not red.
+/// it is not recording, so it is not red. After Stop: the hollow ring and "Your recording".
 private struct StatusChip: View {
     let status: RecordingActivityAttributes.ContentState.Status
 
@@ -197,6 +249,8 @@ extension RecordingActivityAttributes.ContentState.Status {
         case .recording: "Recording"
         case .paused: "Paused"
         case .interrupted: "Interrupted"
+        // Private Lock Screen: never the lecture's name. Matches `AfterStopPhase.privateTitle`.
+        case .afterStop: "Your recording"
         }
     }
 }

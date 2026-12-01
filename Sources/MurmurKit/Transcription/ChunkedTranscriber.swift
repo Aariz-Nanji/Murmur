@@ -89,15 +89,56 @@ public struct ChunkedTranscriber: Sendable {
         _ samples: [Float],
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> TranscriptPayload {
+        try await transcribe(
+            samples, context: TranscriptionPassContext(clientId: UUID(), progress: { progress?($0) })
+        )
+    }
+
+    /// The same pass, checkpointed: resumable from where an earlier one stopped, and writing its
+    /// progress down after every chunk.
+    ///
+    /// **Resuming is skipping, not re-deriving.** A compatible checkpoint's segments are taken as
+    /// they are and its chunks are not transcribed again; the pass picks up at `nextChunk`. The
+    /// result is indistinguishable from a pass that was never interrupted, because the chunk plan
+    /// is a pure function of the sample count and the stride — the same audio cuts the same way
+    /// every time.
+    ///
+    /// The checkpoint is written **after** a chunk's result is folded in and **before** the next
+    /// chunk starts, so whatever stops the pass — a cancellation, a kill, a jetsam — costs at most
+    /// the one chunk that was in flight.
+    public func transcribe(
+        _ samples: [Float], context: TranscriptionPassContext
+    ) async throws -> TranscriptPayload {
         let ranges = ChunkPlan.chunks(sampleCount: samples.count, chunkSeconds: chunkSeconds)
         guard !ranges.isEmpty else {
             return TranscriptPayload(fullText: "", segments: [], engine: engineIdentifier)
         }
 
-        var segments: [TranscriptSegment] = []
-        segments.reserveCapacity(ranges.count)
+        var state = TranscriptCheckpoint(
+            clientId: context.clientId, engine: engineIdentifier, chunkSeconds: chunkSeconds,
+            sampleCount: samples.count, chunkCount: ranges.count
+        )
+        if let previous = context.resumingFrom {
+            if previous.isCompatible(
+                clientId: context.clientId, engine: engineIdentifier, chunkSeconds: chunkSeconds,
+                sampleCount: samples.count, chunkCount: ranges.count
+            ) {
+                state = previous
+                murmurLog(.info, Log.asr, "asr", String(
+                    format: "resuming at chunk %d/%d", state.nextChunk + 1, ranges.count
+                ))
+                context.progress(state.fraction)
+            } else {
+                // Different audio length, engine or stride: its chunk indices mean something else
+                // now. Starting again costs time; trusting it would splice two transcripts.
+                murmurLog(.info, Log.asr, "asr", "checkpoint does not match this pass; starting from zero")
+            }
+        }
 
-        for (index, range) in ranges.enumerated() {
+        for index in state.nextChunk..<ranges.count {
+            let range = ranges[index]
+            try Task.checkCancellation()
+            try await context.betweenChunks()
             try Task.checkCancellation()
 
             // **One chunk may fail. The lecture may not.**
@@ -117,7 +158,8 @@ public struct ChunkedTranscriber: Sendable {
             //
             // Cancellation is deliberately NOT swallowed. It is not a chunk failing; it is the
             // caller having asked for this to stop, and a `for` loop that catches it would keep
-            // grinding through eighty more chunks of a recording nobody is waiting for.
+            // grinding through eighty more chunks of a recording nobody is waiting for. Nor is the
+            // chunk it interrupted recorded as done: it was not, and the resume must redo it.
             let text: String
             do {
                 let chunk = Array(samples[range])
@@ -126,6 +168,7 @@ public struct ChunkedTranscriber: Sendable {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                if Task.isCancelled { throw CancellationError() }
                 murmurLog(.error, Log.asr, "asr", String(
                     format: "chunk %d/%d (%.1f–%.1f s) failed, skipping it: %@",
                     index + 1, ranges.count,
@@ -133,27 +176,28 @@ public struct ChunkedTranscriber: Sendable {
                     Double(range.upperBound) / AudioFormat.sampleRate,
                     error.localizedDescription
                 ))
-                progress?(Double(index + 1) / Double(ranges.count))
+                state.skip(chunk: index)
+                await context.checkpoint(state)
+                context.progress(state.fraction)
                 continue
             }
 
-            if !text.isEmpty {
-                segments.append(TranscriptSegment(
-                    text: text,
-                    startMs: millis(forSample: range.lowerBound),
-                    endMs: millis(forSample: range.upperBound)
-                ))
-            }
-
-            progress?(Double(index + 1) / Double(ranges.count))
+            state.complete(chunk: index, segment: text.isEmpty ? nil : TranscriptSegment(
+                text: text,
+                startMs: millis(forSample: range.lowerBound),
+                endMs: millis(forSample: range.upperBound)
+            ))
+            await context.checkpoint(state)
+            context.progress(state.fraction)
         }
 
         return TranscriptPayload(
-            fullText: segments.map(\.text).joined(separator: " "),
-            segments: segments,
+            fullText: state.segments.map(\.text).joined(separator: " "),
+            segments: state.segments,
             engine: engineIdentifier
         )
     }
+
 
     /// The string the backend stores in `transcripts.engine`.
     private var engineIdentifier: String {

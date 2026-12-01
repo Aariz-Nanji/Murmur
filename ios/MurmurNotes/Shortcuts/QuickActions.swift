@@ -133,6 +133,10 @@ final class MurmurAppDelegate: NSObject, UIApplicationDelegate {
         // callback registration is done, so a complaint here is a real one. See `MurmurFonts`.
         MurmurFonts.audit()
 
+        // Before launch finishes, as `BGTaskScheduler` requires for the resume task. Also settles
+        // the Data Protection class of everything a locked transcription pass touches.
+        BackgroundTranscription.shared.registerAtLaunch()
+
         if let item = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem,
            let intent = QuickActions.intent(from: item) {
             ShortcutInbox.shared.offer(intent)

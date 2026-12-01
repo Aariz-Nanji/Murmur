@@ -22,6 +22,9 @@ struct MurmurNotesApp: App {
                 Task { await DriveExportCenter.shared.resumeOnForeground() }
             case .background:
                 Task { await DriveExportCenter.shared.pause() }
+                // A pass left paused (or a recording never transcribed because the app was killed)
+                // gets a background processing window, so it can finish without the app reopening.
+                Task { await BackgroundTranscription.shared.scheduleResumeIfNeeded() }
             default:
                 break
             }

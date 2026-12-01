@@ -27,12 +27,29 @@ public protocol TranscriptionPipeline: Sendable {
         _ samples: [Float], progress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranscriptPayload
 
+    /// Turn samples into text, resuming from a checkpoint and writing one after every chunk.
+    ///
+    /// Defaulted to the plain pass above, so a pipeline that cannot checkpoint (the Mac's meeting
+    /// pipeline, the test doubles that predate this) keeps exactly its old behaviour: it ignores the
+    /// checkpoint and starts from zero, which is what every pass did before.
+    func transcribe(
+        _ samples: [Float], context: TranscriptionPassContext
+    ) async throws -> TranscriptPayload
+
     /// Release whatever the pass borrowed, however the pass ended.
     ///
     /// Called on the success path and on every error path, so it must be idempotent: the app's
     /// implementation shuts down the second engine, and shutting down a model that is already
     /// down has to cost nothing.
     func finishedPass() async
+}
+
+extension TranscriptionPipeline {
+    public func transcribe(
+        _ samples: [Float], context: TranscriptionPassContext
+    ) async throws -> TranscriptPayload {
+        try await transcribe(samples, progress: context.progress)
+    }
 }
 
 /// A transcription attempt that failed, and which step it failed at.
@@ -69,6 +86,9 @@ public struct TranscriptionAttemptFailure: LocalizedError {
                 + "recording is saved on this phone and you can try again."
         case .audioMissing:
             return "The audio for this recording is no longer on this phone."
+        case .interrupted:
+            return "Transcribing paused part-way through. The recording is saved on this phone "
+                + "and carries on from where it stopped."
         }
     }
 }
@@ -134,6 +154,31 @@ public actor CaptureFinisher {
     private let pipeline: any TranscriptionPipeline
     private let recordingsDirectory: URL
     private let adoption: Adoption
+    private let host: (any ContinuedTranscriptionHost)?
+    private let betweenChunks: @Sendable () async throws -> Void
+    private let now: @Sendable () -> Date
+
+    /// Why the pass in progress is being cancelled, set by whoever cancels it. See the type.
+    public nonisolated let stopSignal: TranscriptionStopSignal
+
+    /// A `resumeUnfinished` loop is running in this actor.
+    ///
+    /// The answer to "is a run already in progress?", which decides whether a Stop submits a new
+    /// background task or leaves the recording for the running loop to find (spec piece 5: serial,
+    /// never concurrent — two decodes of two lectures is ~700 MB of audio on top of the models).
+    private var runActive = false
+
+    /// Set when something was enqueued, or a resume was asked for, while the loop was suspended.
+    /// The loop checks it before ending, which closes the window between "the loop read an empty
+    /// outbox" and "the loop marked itself finished" in which a Stop would otherwise join a run
+    /// that was about to stop looking.
+    private var lookAgain = false
+
+    /// When a background task was last accepted and has not yet started its run. A Stop in that
+    /// window joins it rather than submitting a second; the window is bounded because a task the
+    /// system accepted and then never launched must not swallow every later Stop.
+    private var submittedAt: Date?
+    private static let submissionWindow: TimeInterval = 60
 
     /// Recordings this process is transcribing right now.
     ///
@@ -144,21 +189,54 @@ public actor CaptureFinisher {
     /// otherwise run the whole pass again.
     private var inFlight: Set<UUID> = []
 
+    /// - Parameters:
+    ///   - host: asks the system for time to transcribe with the screen off. Nil — the Mac, and
+    ///     every test that predates this — means transcribe inline, exactly as before.
+    ///   - betweenChunks: called before every chunk; where pacing (heat, Low Power Mode, a live
+    ///     recording) waits. See `TranscriptionPacing`.
+    ///   - stopSignal: shared with whoever cancels a run, so a cancellation carries its reason.
     public init(
         queue: SyncQueue,
         pipeline: any TranscriptionPipeline,
         recordingsDirectory: URL,
-        adopting adoption: Adoption = .lecture
+        adopting adoption: Adoption = .lecture,
+        host: (any ContinuedTranscriptionHost)? = nil,
+        betweenChunks: @escaping @Sendable () async throws -> Void = {},
+        stopSignal: TranscriptionStopSignal = TranscriptionStopSignal(),
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.queue = queue
         self.pipeline = pipeline
         self.recordingsDirectory = recordingsDirectory
         self.adoption = adoption
+        self.host = host
+        self.betweenChunks = betweenChunks
+        self.stopSignal = stopSignal
+        self.now = now
     }
 
     /// What this process is currently working on. Exposed so a caller assembling the "do not
     /// adopt these" set does not have to guess.
     public var transcribingNow: Set<UUID> { inFlight }
+
+    /// Whether a run is in progress or about to start. A screen uses it to decide whether to show
+    /// the pill; `finish` uses it to decide whether to submit.
+    public var isBusy: Bool { runActive || !inFlight.isEmpty || submissionPending }
+
+    private var submissionPending: Bool {
+        guard let submittedAt else { return false }
+        return now().timeIntervalSince(submittedAt) < Self.submissionWindow
+    }
+
+    /// The order a run works through the outbox: oldest recording first, so a lecture paused by a
+    /// newer one resumes before it, and a backlog clears in the order it was recorded. Ties broken
+    /// by id so the order is deterministic.
+    public static func runOrder(_ a: QueuedCapture, _ b: QueuedCapture) -> Bool {
+        if a.payload.startedAt != b.payload.startedAt {
+            return a.payload.startedAt < b.payload.startedAt
+        }
+        return a.payload.clientId.uuidString < b.payload.clientId.uuidString
+    }
 
     // MARK: - Stop
 
@@ -177,14 +255,88 @@ public actor CaptureFinisher {
     ///
     /// Throws whatever the pipeline threw, so the screen can still say what went wrong. The
     /// difference from before is what the throw now leaves behind.
+    ///
+    /// ### Three statements now, and the first one has not moved
+    ///
+    /// 1. The durable write. Still first, still before anything that can fail — **a background
+    ///    task is never what makes a recording durable.**
+    /// 2. If a run is already going, stop here: it re-reads the outbox and will find this one
+    ///    (serial, never concurrent). Otherwise ask the host to run in the background.
+    /// 3. Only if that was refused — or there is no host — transcribe inline, exactly as before.
+    ///    The user loses the screen-off benefit for this lecture and nothing else.
+    @discardableResult
     public func finish(
         _ payload: CapturePayload,
         filing: CaptureUpdate.Filing,
         audio: URL,
         progress: @escaping @Sendable (Double) -> Void
-    ) async throws {
+    ) async throws -> FinishRoute {
         try await queue.enqueueAwaitingTranscription(payload, filing: filing)
+
+        if runActive || submissionPending {
+            lookAgain = true
+            return .joinedRunningPass
+        }
+        if try await submitToHost() { return .submitted }
+        // `submitToHost` suspended; a run may have begun meanwhile (a tap, a launch handler).
+        if runActive {
+            lookAgain = true
+            return .joinedRunningPass
+        }
+
         try await transcribe(payload.clientId, audio: audio, progress: progress)
+        return .transcribedInline
+    }
+
+    /// Ask the host for a background run covering everything awaiting transcription. True when it
+    /// accepted. Never throws for a refusal — a refusal is the ordinary "transcribe it here" case;
+    /// it throws only if cancelled.
+    private func submitToHost(
+        including include: @Sendable (QueuedCapture) -> Bool = { _ in true }
+    ) async throws -> Bool {
+        guard let host else { return false }
+        let awaiting = await queue.awaitingTranscription()
+            .filter { include($0) && !inFlight.contains($0.payload.clientId) }
+            .sorted(by: Self.runOrder)
+        guard let first = awaiting.first else { return false }
+        let request = TranscriptionTaskRequest(
+            title: TranscriptionTaskPresentation.title(for: first),
+            subtitle: TranscriptionTaskPresentation.subtitle(position: 1, of: awaiting.count),
+            totalUnitCount: Int64(awaiting.count) * TranscriptionTaskPresentation.unitsPerRecording
+        )
+        do {
+            try await host.submit(request)
+            submittedAt = now()
+            return true
+        } catch {
+            try Task.checkCancellation()
+            murmurLog(.info, Log.asr, "asr",
+                      "background run not accepted (\(error.localizedDescription)); transcribing here")
+            return false
+        }
+    }
+
+    /// Start working through what is waiting — the "Finish transcribing" button, and an automatic
+    /// resume — by the same route a Stop takes: join a run if one is going, else ask the host,
+    /// else do it here. A tap followed by locking the phone gets the same outcome as a Stop
+    /// followed by locking it.
+    @discardableResult
+    public func startResume(
+        including include: @escaping @Sendable (QueuedCapture) -> Bool = { _ in true },
+        progress: @escaping @Sendable (UUID, Double) -> Void,
+        status: (@Sendable (TranscriptionRunStatus) -> Void)? = nil
+    ) async throws -> FinishRoute {
+        if runActive || submissionPending {
+            lookAgain = true
+            return .joinedRunningPass
+        }
+        if try await submitToHost(including: include) { return .submitted }
+        if runActive {
+            lookAgain = true
+            return .joinedRunningPass
+        }
+        try await resumeUnfinished(including: include, progress: progress, status: status)
+        return .transcribedInline
     }
 
     // MARK: - Picking up where it left off
@@ -205,10 +357,43 @@ public actor CaptureFinisher {
     /// `ChunkedTranscriber` made at the chunk level and fixed for the same reason.
     ///
     /// Progress is reported per recording so a screen can show which one it is on.
+    ///
+    /// ### A loop, not a snapshot
+    ///
+    /// It used to take one snapshot of `awaitingTranscription()` and walk it, so a recording
+    /// stopped *during* a run sat untranscribed until the next tap — the exact thing background
+    /// transcription exists to remove. It now re-reads the outbox after every recording and keeps
+    /// going while there is an entry **this call has not already attempted**. Tracking attempted
+    /// ids, rather than looping until the list is empty, is what makes it terminate: a parked
+    /// failure stays in `awaitingTranscription()` for ever by design, and "until empty" would re-run
+    /// a ninety-minute pass that just failed, on a loop, in the user's pocket.
+    ///
+    /// Stops at the first cancellation without touching the rest: an expired background task or a
+    /// pre-empting recording means *stop now*, and the recordings not yet reached keep whatever
+    /// state they had.
+    ///
+    /// - Parameters:
+    ///   - include: which entries this run is for. An automatic resume passes
+    ///     `TranscriptionResumePolicy.resumesAutomatically`; a tap passes everything.
+    ///   - status: position, total and fraction, for the system UI. The total only ever grows.
     public func resumeUnfinished(
-        progress: @escaping @Sendable (UUID, Double) -> Void
+        including include: @escaping @Sendable (QueuedCapture) -> Bool = { _ in true },
+        progress: @escaping @Sendable (UUID, Double) -> Void,
+        status: (@Sendable (TranscriptionRunStatus) -> Void)? = nil
     ) async throws {
+        // The task the host was asked for has started (this is its body), or a tap got here first.
+        submittedAt = nil
+        if runActive {
+            // One loop at a time. The running one will see whatever this call would have.
+            lookAgain = true
+            return
+        }
+        runActive = true
+        defer { runActive = false }
+
         var firstError: (any Error)?
+        var attempted: Set<UUID> = []
+        var total = 0
 
         /// Set the moment `prepare()` fails, and it stops the loop attempting anything else.
         ///
@@ -221,9 +406,21 @@ public actor CaptureFinisher {
         /// the one action that can change it.
         var speechModelUnavailable = false
 
-        for item in await queue.awaitingTranscription() {
+        while !Task.isCancelled {
+            lookAgain = false
+            let candidates = await queue.awaitingTranscription()
+                .filter { !attempted.contains($0.payload.clientId) }
+                .filter { !inFlight.contains($0.payload.clientId) }
+                .filter(include)
+                .sorted(by: Self.runOrder)
+            guard let item = candidates.first else {
+                // Something arrived while the read above was suspended. Look once more.
+                if lookAgain { continue }
+                break
+            }
             let id = item.payload.clientId
-            if inFlight.contains(id) { continue }
+            attempted.insert(id)
+            total = max(total, attempted.count + candidates.count - 1)
 
             if speechModelUnavailable {
                 await queue.markTranscriptionFailed(id, reason: .speechModelUnavailable)
@@ -240,8 +437,20 @@ public actor CaptureFinisher {
                 continue
             }
 
+            let title = TranscriptionTaskPresentation.title(for: item)
+            let position = attempted.count
+            let runTotal = total
+            let report: @Sendable (Double) -> Void = { fraction in
+                progress(id, fraction)
+                status?(TranscriptionRunStatus(
+                    clientId: id, title: title, position: position, total: runTotal,
+                    fraction: fraction
+                ))
+            }
+            report(0)
+
             do {
-                try await transcribe(id, audio: audio, progress: { progress(id, $0) })
+                try await transcribe(id, audio: audio, progress: report)
             } catch let attempt as TranscriptionAttemptFailure {
                 if attempt.reason == .speechModelUnavailable { speechModelUnavailable = true }
                 firstError = firstError ?? attempt
@@ -264,6 +473,8 @@ public actor CaptureFinisher {
         guard !inFlight.contains(clientId) else { return }
         inFlight.insert(clientId)
         defer { inFlight.remove(clientId) }
+        // A reason left over from a cancellation that never reached a pass must not label this one.
+        if !Task.isCancelled { stopSignal.clear() }
 
         do {
             // Each step is caught separately, and that is the whole of how a failure gets a
@@ -272,15 +483,35 @@ public actor CaptureFinisher {
             // that rots silently the first time either of them rewords something. Here the reason
             // is structural: whichever call is on the failing line is what went wrong.
             do { try await pipeline.prepare() }
-            catch { throw TranscriptionAttemptFailure(.speechModelUnavailable, error) }
+            catch {
+                // Cancelled while loading is a cancellation, not a missing model: labelling it
+                // `.speechModelUnavailable` would send the user to download something they have.
+                if Self.isCancellation(error) { throw CancellationError() }
+                throw TranscriptionAttemptFailure(.speechModelUnavailable, error)
+            }
+            try Task.checkCancellation()
 
             let samples: [Float]
             do { samples = try pipeline.decode(audio) }
             catch { throw TranscriptionAttemptFailure(.audioUnreadable, error) }
 
+            // Read fresh: whatever an earlier, interrupted pass got through. The pipeline checks
+            // it matches this audio before trusting it.
+            let resumingFrom = await queue.checkpoint(for: clientId)
+            let context = TranscriptionPassContext(
+                clientId: clientId,
+                resumingFrom: resumingFrom,
+                checkpoint: { [queue] checkpoint in await queue.saveCheckpoint(checkpoint) },
+                betweenChunks: betweenChunks,
+                progress: progress
+            )
+
             let transcript: TranscriptPayload
-            do { transcript = try await pipeline.transcribe(samples, progress: progress) }
-            catch { throw TranscriptionAttemptFailure(.transcriptionFailed, error) }
+            do { transcript = try await pipeline.transcribe(samples, context: context) }
+            catch {
+                if Self.isCancellation(error) { throw CancellationError() }
+                throw TranscriptionAttemptFailure(.transcriptionFailed, error)
+            }
 
             await pipeline.finishedPass()
 
@@ -295,12 +526,31 @@ public actor CaptureFinisher {
             // second engine is ~150 MB. Idempotent by contract, so the success path above having
             // already released is not a problem.
             await pipeline.finishedPass()
+
+            // A cancellation gets whatever reason its canceller gave: `.interrupted` for iOS
+            // taking the time back or a recording pre-empting the pass (which resume by
+            // themselves), `.transcriptionFailed` for a Stop in the system UI (which waits for
+            // "Finish transcribing"). Nobody saying is read as a failure — the old behaviour.
+            // The checkpoint written after the last finished chunk stays either way.
+            if Self.isCancellation(error) {
+                let reason = stopSignal.consume() ?? .transcriptionFailed
+                await queue.markTranscriptionFailed(clientId, reason: reason)
+                throw TranscriptionAttemptFailure(reason, CancellationError())
+            }
             let attempt = error as? TranscriptionAttemptFailure
             await queue.markTranscriptionFailed(
                 clientId, reason: attempt?.reason ?? .transcriptionFailed
             )
             throw error
         }
+    }
+
+    private static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if let attempt = error as? TranscriptionAttemptFailure {
+            return attempt.underlying is CancellationError
+        }
+        return Task.isCancelled
     }
 
     // MARK: - Recordings from before any of this existed

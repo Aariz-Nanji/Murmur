@@ -157,9 +157,10 @@ final class RecordingRemote: RecordingControlling {
         }
         do {
             if let link {
+                // No "busy transcribing" refusal any more: a recording pre-empts transcription
+                // (`BackgroundTranscription.preemptForRecording`), which resumes after.
                 switch link.start() {
                 case .started: break
-                case .busyTranscribing: throw RemoteError.busyTranscribing
                 case .failed: throw RemoteError.couldNotStart(nil)
                 }
             } else {
@@ -203,6 +204,26 @@ final class RecordingRemote: RecordingControlling {
         extraTime.end()
         Self.log.notice("recovered \(adopted.count, privacy: .public) recording(s) left by a previous process")
         Self.feedback(.success)
+    }
+
+    // MARK: - After Stop
+
+    /// Bring the Live Activity's after-Stop card up to date with the outbox. Cheap; called whenever
+    /// a run starts or ends, and when the note queue reports.
+    func refreshAfterStop() {
+        guard let id = liveActivity.afterStopClientId else { return }
+        let isTranscribing = BackgroundTranscription.shared.isWorking
+        Task {
+            let entry = await CaptureCoordinator.shared.entry(for: id)
+            liveActivity.showAfterStop(entry: entry, isTranscribing: isTranscribing)
+        }
+    }
+
+    func noteQueueReported(_ nudge: NoteQueueNudge) {
+        liveActivity.noteQueueSettled(
+            nudge.stoppedBecause == .queueEmpty && (nudge.outstanding ?? 0) == 0
+        )
+        refreshAfterStop()
     }
 
     // MARK: - Mark
@@ -253,16 +274,12 @@ final class RecordingRemote: RecordingControlling {
             )
         headlessPlan = nil
 
-        // Transcription takes minutes and the app is probably in the background with the
-        // microphone just released. Ask for the extra time iOS gives; if it runs out, the queue
-        // entry is already written and "Finish transcribing" picks the rest up.
-        let extraTime = BackgroundTime(named: "Murmur.finishRecording")
-        Task {
-            try? await CaptureCoordinator.shared.finish(
-                recording: url, session: session, plan: plan
-            ) { _ in }
-            extraTime.end()
-        }
+        // The same Stop the library runs: outbox first, then a background run if iOS will take
+        // one (it usually will not from the background — a continued-processing task is submitted
+        // on behalf of the foreground app), else inline under a background assertion. If the time
+        // runs out the pass pauses with its checkpoint and resumes later. See
+        // `BackgroundTranscription`.
+        BackgroundTranscription.shared.finish(recording: url, session: session, plan: plan)
     }
 
     private func waitForLibrary() async {
@@ -277,7 +294,7 @@ final class RecordingRemote: RecordingControlling {
     /// `@State`; when the view's state goes, so does the link, and commands fall back to headless.
     @MainActor
     final class Link {
-        enum StartResult { case started, busyTranscribing, failed }
+        enum StartResult { case started, failed }
 
         fileprivate var start: () -> StartResult = { .failed }
         fileprivate var stop: () -> Void = {}
@@ -346,7 +363,6 @@ final class RecordingRemote: RecordingControlling {
         case notSetUp
         case microphoneDenied
         case microphoneNotAskedYet
-        case busyTranscribing
         case liveActivitiesOff
         case couldNotStart(String?)
 
@@ -358,8 +374,6 @@ final class RecordingRemote: RecordingControlling {
                 return "Murmur can't record without the microphone. You can turn it on in Settings."
             case .microphoneNotAskedYet:
                 return "Open Murmur once and allow the microphone, then try again."
-            case .busyTranscribing:
-                return "Murmur is still transcribing your last recording. Try again in a moment."
             case .liveActivitiesOff:
                 return "To record from the Lock Screen, turn on Live Activities for Murmur in Settings, or open Murmur and tap Record."
             case .couldNotStart(let detail?):

@@ -22,10 +22,15 @@ struct LibraryView: View {
     @State private var remoteLink = RecordingRemote.Link()
     @State private var isRecording = false
     @State private var error: String?
-    /// Non-nil while a finished recording is being transcribed. Design §4 requires progress be
+    /// What is being transcribed on this phone, and how far along. Design §4 requires progress be
     /// shown: transcription of a 90-minute lecture takes a couple of minutes even at ~50× real
     /// time, and a Stop button that appears to do nothing for that long reads as a crash.
-    @State private var transcribingProgress: Double?
+    ///
+    /// Not view state any more: a pass now outlives the screen — it runs in a background task with
+    /// the phone locked, or is started by iOS with no library on screen at all — so the library
+    /// reads it from the one object that owns it.
+    private let transcription = BackgroundTranscription.shared
+    private var transcribingProgress: Double? { transcription.progress }
 
     /// Both halves of what the list shows, as one value — the recordings the server has and the
     /// ones still waiting on this phone.
@@ -293,7 +298,8 @@ struct LibraryView: View {
         .task {
             remoteLink.attach(
                 start: {
-                    guard transcribingProgress == nil else { return .busyTranscribing }
+                    // Recording beats transcribing: a pass in progress pauses (keeping its
+                    // checkpoint) rather than the Action Button being refused.
                     startRecording()
                     return recorder.isCapturing ? .started : .failed
                 },
@@ -680,19 +686,12 @@ struct LibraryView: View {
         }
     }
 
-    /// Transcribe what is left.
+    /// Transcribe what is left — through a background run when iOS will take one, so a tap
+    /// followed by locking the phone gets the same outcome as a Stop followed by locking it.
     private func finishTranscribing() async {
-        transcribingProgress = 0
-        do {
-            try await CaptureCoordinator.shared.resumeUnfinished { fraction in
-                Task { @MainActor in transcribingProgress = fraction }
-            }
-        } catch {
-            // Already durable and already visible, whatever this says. See
-            // `TranscriptionAttemptFailure` for why the message names the speech model.
-            self.error = error.localizedDescription
-        }
-        transcribingProgress = nil
+        // Already durable and already visible, whatever this says. See
+        // `TranscriptionAttemptFailure` for why the message names the speech model.
+        if let message = await transcription.finishTranscribing() { self.error = message }
         await reload()
     }
 
@@ -729,7 +728,8 @@ struct LibraryView: View {
                     // "Record into Physics" for VoiceOver; sighted users get the folder from the
                     // selected chip.
                     accessibilityLabel: recordButtonTitle,
-                    isDisabled: transcribingProgress != nil
+                    // Never disabled for transcription: starting a lecture pauses the pass.
+                    isDisabled: false
                 ) {
                     startRecording()
                 }
@@ -818,6 +818,10 @@ struct LibraryView: View {
         )
         await CaptureCoordinator.shared.drainPending()
         await reload(pushingQueue: true)
+        // A pass iOS interrupted — background time ran out, a recording pre-empted it, the app was
+        // killed — carries on from its checkpoint, if the model is here. Not awaited: it is
+        // minutes of work and the pill shows it.
+        Task { await transcription.resumeIfNeeded() }
     }
 
     /// Re-read, and change nothing.
@@ -1087,7 +1091,7 @@ struct LibraryView: View {
         // `recorder.isCapturing` and not `isRecording`: since the recording screen can be
         // minimised, `isRecording` means "the screen is up", and a quick action tapped over a
         // minimised lecture would have passed this guard and opened a second microphone.
-        guard !recorder.isCapturing, transcribingProgress == nil else {
+        guard !recorder.isCapturing else {
             shortcuts.discard()
             return
         }
@@ -1224,21 +1228,16 @@ struct LibraryView: View {
 
         guard let url, let session, let finished else { return }
 
-        transcribingProgress = 0
+        // Outbox first, then a background run (iOS 26: the system's progress UI, screen off) or an
+        // inline pass. See `BackgroundTranscription.finish`.
+        let stop = transcription.finish(recording: url, session: session, plan: finished)
         Task {
-            do {
-                try await CaptureCoordinator.shared.finish(
-                    recording: url, session: session, plan: finished
-                ) { fraction in
-                    Task { @MainActor in transcribingProgress = fraction }
-                }
-                await refresh()
-            } catch {
+            if let message = await stop.value {
                 // The audio file is still on disk and the capture keeps its clientId, so this is
                 // recoverable rather than a lost lecture (design §4).
-                self.error = error.localizedDescription
+                self.error = message
             }
-            transcribingProgress = nil
+            await refresh()
         }
     }
 }

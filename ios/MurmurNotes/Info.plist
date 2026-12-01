@@ -50,9 +50,19 @@
 			<string>com.aariznanji.murmurnotes.record</string>
 		</dict>
 	</array>
+	<!-- `audio` keeps the microphone alive while recording with the screen off. `processing`, with
+	     the identifiers below, is what lets transcription carry on after Stop: iOS 26's continued-
+	     processing task (`transcribe.*`, one suffix per submission) and the BGProcessingTask that
+	     resumes an interrupted pass on any iOS. Independent: neither substitutes for the other. -->
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>processing</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.aariznanji.murmurnotes.transcribe.*</string>
+		<string>com.aariznanji.murmurnotes.resume-transcription</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>

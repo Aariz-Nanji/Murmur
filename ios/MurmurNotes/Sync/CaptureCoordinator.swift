@@ -55,7 +55,12 @@ final class CaptureCoordinator {
         let built = CaptureFinisher(
             queue: queue,
             pipeline: SpeechPipeline(),
-            recordingsDirectory: AudioRecorderService.recordingsDirectory
+            recordingsDirectory: AudioRecorderService.recordingsDirectory,
+            // Screen-off transcription: iOS 26's continued-processing task when the system will
+            // run one, inline otherwise. See `BackgroundTranscription`.
+            host: ContinuedTaskHost(),
+            betweenChunks: { try await BackgroundTranscription.awaitClearance() },
+            stopSignal: BackgroundTranscription.shared.stopSignal
         )
         cachedFinisher = built
         return built
@@ -68,12 +73,13 @@ final class CaptureCoordinator {
     /// exist on the server until the line below has run and a drain has succeeded. Passing it as
     /// far as the `enqueue` — into the same atomic write as the transcript — is what makes it
     /// survive the app dying anywhere in between. See `QueuedCapture.filing`.
+    @discardableResult
     func finish(
         recording url: URL,
         session: RecordingSession,
         plan: CapturePlan,
         progress: @escaping @Sendable (Double) -> Void
-    ) async throws {
+    ) async throws -> FinishRoute {
         // Built with a placeholder transcript, because at this instant there is no transcript and
         // the whole point is not to wait for one before writing anything down. Everything else in
         // it is already known and is the thing worth saving: the id that makes a later sync an
@@ -94,13 +100,15 @@ final class CaptureCoordinator {
         // to put the recording. The audio is on disk, and `adoptOrphanedRecordings` is what picks
         // it up once a key exists — which is the strongest available answer, and is new: before
         // this, the recording was simply lost.
-        guard let finisher else { return }
+        guard let finisher else { return .transcribedInline }
 
-        // The durable write is the first statement inside `finish`; the fallible work is the
-        // second. See `CaptureFinisher`.
-        try await finisher.finish(
+        // The durable write is the first statement inside `finish`; submitting a background run
+        // is the second; the fallible work is the third. See `CaptureFinisher`.
+        let route = try await finisher.finish(
             payload, filing: plan.filing, audio: url, progress: progress
         )
+        // A submitted or joined run drains and nudges when it ends; see `BackgroundTranscription`.
+        guard route == .transcribedInline else { return route }
         await drainPending()
 
         // Then push the note queue. The server does start a job when the transcript lands, but its
@@ -111,6 +119,7 @@ final class CaptureCoordinator {
         // Not awaited, and deliberately outside the caller's error path: a lecture that synced
         // fine must not report an error because a nudge did not land.
         NoteQueueNudger.shared.nudge()
+        return route
     }
 
     // MARK: - Picking up what was left unfinished
@@ -129,11 +138,31 @@ final class CaptureCoordinator {
     /// bookmarks and duration, so this fills in the one missing field. A recording whose
     /// transcript landed and whose *upload* failed is untouched by this — it is not awaiting a
     /// transcript — so retrying an upload never re-transcribes ninety minutes of audio.
-    func resumeUnfinished(progress: @escaping @Sendable (Double) -> Void) async throws {
+    ///
+    /// **One exception now, and it is narrow:** a recording whose pass iOS *interrupted* (or a
+    /// recording pre-empted), or that was never attempted because the app was killed, is resumed
+    /// automatically — but only when the speech model is already on this phone, which is what
+    /// removes the reason above: an automatic resume can never start a download. See
+    /// `TranscriptionResumePolicy`.
+    @discardableResult
+    func startResume(
+        including include: @escaping @Sendable (QueuedCapture) -> Bool,
+        status: @escaping @Sendable (TranscriptionRunStatus) -> Void
+    ) async throws -> FinishRoute {
+        guard let finisher else { return .transcribedInline }
+        return try await finisher.startResume(
+            including: include, progress: { _, _ in }, status: status
+        )
+    }
+
+    /// The body of a background run: everything awaiting transcription that `include` admits,
+    /// oldest first, re-reading the outbox after each so a recording stopped mid-run is reached.
+    func runUnfinished(
+        including include: @escaping @Sendable (QueuedCapture) -> Bool,
+        status: @escaping @Sendable (TranscriptionRunStatus) -> Void
+    ) async throws {
         guard let finisher else { return }
-        defer { Task { await drainPending() } }
-        try await finisher.resumeUnfinished { _, fraction in progress(fraction) }
-        NoteQueueNudger.shared.nudge()
+        try await finisher.resumeUnfinished(including: include, progress: { _, _ in }, status: status)
     }
 
     /// Adopt any audio on this phone that no queue entry knows about.
@@ -200,6 +229,11 @@ final class CaptureCoordinator {
     /// the server yet.
     func pendingUploads() async -> [QueuedCapture] {
         await queue?.unsent() ?? []
+    }
+
+    /// One recording's outbox entry, or nil once it has left — which only a successful sync does.
+    func entry(for clientId: UUID) async -> QueuedCapture? {
+        await queue?.pending().first { $0.payload.clientId == clientId }
     }
 
     /// Un-park everything and try it immediately — the "try again" button's action.
@@ -405,6 +439,15 @@ private struct SpeechPipeline: TranscriptionPipeline {
     ) async throws -> TranscriptPayload {
         try await ChunkedTranscriber(transcriber: SpeechEngine.dual)
             .transcribe(samples, progress: progress)
+    }
+
+    /// The checkpointed pass: resumes from where an interrupted one stopped and writes its
+    /// progress beside the outbox entry after every thirty seconds of audio.
+    func transcribe(
+        _ samples: [Float], context: TranscriptionPassContext
+    ) async throws -> TranscriptPayload {
+        try await ChunkedTranscriber(transcriber: SpeechEngine.dual)
+            .transcribe(samples, context: context)
     }
 
     /// **Hand back the second engine the moment the pass is over, including when it fails.**
