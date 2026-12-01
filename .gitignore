@@ -27,3 +27,28 @@ DerivedData/
 # Xcode user state
 xcuserdata/
 *.xcuserstate
+
+# Secrets and signing material. Never commit any of these; real values live in the keychain,
+# the Vercel dashboard or `vercel env pull`.
+.env
+.env.*
+!.env.example
+*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile
+*.pem
+*-private.key
+*.keychain
+*.keychain-db
+
+# Tooling state
+.claude/
+.swiftpm/
+.superpowers/
+.impeccable/
+.vercel/
+.agents/
+node_modules/
