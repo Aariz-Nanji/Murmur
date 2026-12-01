@@ -1,17 +1,104 @@
 # Murmur
 
-**Free, local-first voice dictation for macOS.** Hold a key, talk, and your words appear in
-whatever app you're using. No account, no API key, no subscription, no network.
+Murmur is an AI notetaker for students. You press record on your iPhone at the start of a lecture,
+put the phone in your pocket, and press stop at the end. The phone turns the recording into a
+transcript by itself, with no upload and no internet connection needed, and a small backend then
+writes structured notes from that transcript. If you file the lecture under a subject, the notes
+follow that subject: a maths lecture gets results, worked examples and likely exam questions, and
+a history lecture gets a timeline, causes and effects, and the people involved.
 
-Murmur is an open-source alternative to Wispr Flow and superwhisper. Speech is transcribed
-on-device by [Parakeet TDT v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) running on
-the Apple Neural Engine, so it's fast, private, and works on a plane.
+It's built for the student who sits through hours of lectures a week and would rather listen than
+type. Tap **Mark** when the lecturer says "this will be on the exam" and that moment is pinned in
+the notes with the quote around it. Lectures go into folders, one per course, and can be searched
+and exported to Google Drive for revision in tools like NotebookLM.
 
-Requires **macOS 14 or later** on **Apple Silicon** (M1 or newer). MIT licensed.
+<p align="center">
+  <img src="docs/screenshots/library.png" width="250" alt="The lecture library: recent lectures as colour-coded cards, one still having its notes written">
+  &nbsp;
+  <img src="docs/screenshots/recording.png" width="250" alt="Recording a lecture: a running timer, a waveform, and two marks added so far">
+  &nbsp;
+  <img src="docs/screenshots/lecture-notes.png" width="250" alt="A lecture's notes: a summary, and the two moments the student marked, quoted from the transcript">
+</p>
+
+<p align="center"><sub>Library, recording, and a lecture's notes. The screenshots use the app's built-in demo data.</sub></p>
 
 ---
 
-## What it does
+## What the iPhone app does
+
+- **Records a whole lecture, screen off.** Recording keeps going with the phone locked. You can
+  start and stop it with the Action Button or a Control Center control, and add marks from the
+  Live Activity. The audio is saved to the phone as it records, so a crash doesn't cost you the
+  lecture.
+- **Transcribes on the phone.** Speech recognition runs on the device with
+  [Parakeet TDT v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (via FluidAudio) on the
+  Neural Engine, with Whisper (`base.en`, via WhisperKit) as a second engine. On iOS 26 the
+  transcription can carry on after you stop and lock the phone.
+- **Syncs the transcript, not the audio.** Only the text goes to the backend. Captures queue up
+  locally and sync when there's a connection, so recording in a basement lecture hall with no
+  signal is fine.
+- **Writes notes per subject.** The backend turns each transcript into a summary, an outline,
+  action items and, for a subject folder, a subject-specific template (maths, science, history,
+  English, economics or computer science). If note generation fails, the transcript stays and you
+  can regenerate the notes later. A regeneration adds a new version rather than overwriting the
+  old one.
+- **Marks.** Bookmark a moment while recording, optionally labelled (for example "exam"). The notes
+  show each mark with the words spoken around it.
+- **Folders, search and Drive export.** File lectures by course, search titles and summaries, and
+  export notes to Google Drive.
+
+## How the pieces fit
+
+| Part | Where | What it is |
+|---|---|---|
+| iPhone app | `ios/MurmurNotes` | SwiftUI app (iOS 17+, iPhone). Recording, on-device transcription, library, notes. |
+| Widgets | `ios/MurmurWidgets` | The recording Live Activity and the Control Center / Action Button control. |
+| Shared Swift code | `Sources/MurmurKit` | Transcription engines, capture models, the offline outbox and sync, shared by the iPhone and Mac apps. |
+| Backend | `backend/` | Next.js API on Vercel with Postgres (Drizzle). Stores transcripts, generates notes with an LLM, runs the Drive export. See [backend/README.md](backend/README.md). |
+| Mac app | `Sources/Murmur`, `Sources/MurmurCore` | The companion app: dictation, plus recording online classes. See [below](#macos-companion-app-dictation-and-class-capture). |
+
+## Building the iPhone app
+
+You need Xcode 26 and an Apple Silicon Mac.
+
+```sh
+git clone https://github.com/Aariz-Nanji/Murmur-App.git
+cd Murmur-App
+open ios/MurmurNotes.xcodeproj      # scheme: MurmurNotes
+```
+
+From the command line, name a simulator explicitly. A generic "any simulator" destination fails
+because one native dependency ships for arm64 only.
+
+```sh
+xcodebuild -project ios/MurmurNotes.xcodeproj -scheme MurmurNotesTests \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test   # iPhone app tests
+swift test                                                         # MurmurKit and Mac tests
+```
+
+Debug builds include a design gallery that shows the real screens with sample data and no server:
+launch with `-MurmurGallery` for the list, or `-MurmurGallery library` (or `recording`,
+`detailNotes`, and so on) for a single screen. That's how the screenshots above were taken.
+
+The backend has its own setup and test instructions in [backend/README.md](backend/README.md).
+
+---
+
+# macOS companion app: dictation and class capture
+
+The Mac app came first, and it's still the one you'd use every day at a desk. It lives in the menu
+bar and does two things. **Dictation:** hold a key, talk, and your words appear in whatever app
+you're using, with no account, no API key and no network. **Class capture:** when an online class
+starts in Teams or Zoom, it offers to record it, captures the call audio plus your microphone, and
+sends the transcript into the same library as your iPhone lectures.
+
+Dictation is a free, open-source alternative to Wispr Flow and superwhisper. Speech is transcribed
+on-device by Parakeet TDT v3 on the Apple Neural Engine, so it's fast and works on a plane.
+
+Requires **macOS 14 or later** on **Apple Silicon** (M1 or newer).
+
+
+### What dictation does
 
 - **Hold to talk.** Hold Right ⌘ anywhere in macOS, speak, release. The text is inserted at
   your cursor in the app you were already typing in.
@@ -24,9 +111,9 @@ Requires **macOS 14 or later** on **Apple Silicon** (M1 or newer). MIT licensed.
 
 ---
 
-## Install
+### Install
 
-### From a release
+#### From a release
 
 1. Download `Murmur.zip`, unzip it, and drag `Murmur.app` to `/Applications`.
 2. **Right-click the app → Open**, then click Open in the dialog.
@@ -44,11 +131,11 @@ Requires **macOS 14 or later** on **Apple Silicon** (M1 or newer). MIT licensed.
 
 3. Murmur appears in the menu bar and walks you through setup.
 
-### From source
+#### From source
 
 ```sh
-git clone https://github.com/aariz-nanji/murmur.git
-cd murmur
+git clone https://github.com/Aariz-Nanji/Murmur-App.git
+cd Murmur-App
 make run
 ```
 
@@ -68,7 +155,7 @@ That's the whole thing — `make run` resolves dependencies, builds, assembles a
 | `make reset-permissions` | Revoke all TCC grants, to re-test onboarding |
 | `make clean` | Remove build products |
 
-### Updates
+#### Updates
 
 Release builds update themselves with [Sparkle 2](https://sparkle-project.org). Murmur checks
 once a day (Settings › General › Updates turns this off), and **Check for Updates…** is in the
@@ -86,9 +173,9 @@ Apple code signature meets the old app's designated requirement. Either one is e
 how Sparkle lets you rotate one of them at a time. It also means the EdDSA private key is as
 sensitive as the Developer ID certificate: keep it in the keychain and back it up offline.
 
-**Feed hosting: a public releases-only repo.** The source repo (`Aariz-Nanji/Murmur-App`) stays
-private, and private release assets return 404 to anyone not signed in. So the DMGs and the feed
-live in a separate public repo, [`Aariz-Nanji/murmur-releases`](https://github.com/Aariz-Nanji/murmur-releases),
+**Feed hosting: a public releases-only repo.** The source repo (`Aariz-Nanji/Murmur-App`) was
+private when this was set up, and private release assets return 404 to anyone not signed in. So
+the DMGs and the feed live in a separate public repo, [`Aariz-Nanji/murmur-releases`](https://github.com/Aariz-Nanji/murmur-releases),
 which holds no source code. The defaults point there:
 
 - Feed (`SUFeedURL`, written by `Scripts/bundle.sh`):
@@ -138,7 +225,7 @@ signing, because the signature covers its exact bytes.
 
 ---
 
-## Permissions
+### Permissions
 
 Murmur needs three separate macOS permissions. They are granted independently, and each one
 fails in its own way. The onboarding window walks through all three with a button that opens
@@ -150,14 +237,14 @@ the exact settings pane for each — you shouldn't have to go hunting.
 | **Accessibility** | To type text into other apps, and to detect password fields | Privacy & Security → Accessibility |
 | **Input Monitoring** | To notice your hotkey when Murmur isn't the front app | Privacy & Security → Input Monitoring |
 
-### Why you may have to relaunch
+#### Why you may have to relaunch
 
 macOS checks Accessibility and Input Monitoring at the moment a process creates its keyboard
 event tap. Granting them to an already-running app doesn't retroactively bless it. Murmur tries
 to rebuild the tap in place first, and offers a **Relaunch Murmur** button when that isn't
 enough.
 
-### Resetting permissions
+#### Resetting permissions
 
 If Murmur ends up in a confused state — usually after rebuilding from source, which changes the
 code signature and makes macOS treat it as a different app:
@@ -172,9 +259,9 @@ or just `make reset-permissions`. Then relaunch and walk through onboarding agai
 
 ---
 
-## Troubleshooting
+### Troubleshooting
 
-### The hotkey does nothing
+#### The hotkey does nothing
 
 Open **Permissions & Setup** from the menu bar and go to the last step. It shows, live, whether
 Murmur is receiving key presses and releases. That single screen distinguishes the two
@@ -191,7 +278,7 @@ isn't granted.
 **If presses are received but nothing is inserted:** that's Accessibility, not the hotkey. Check
 the Accessibility step in onboarding.
 
-### It worked, then it stopped
+#### It worked, then it stopped
 
 macOS disables event taps when a callback takes too long, and after some sleep/wake and screen
 lock transitions. Murmur listens for those events and re-enables itself, plus polls every 50 ms
@@ -199,18 +286,18 @@ as a backstop. If it ever does get stuck, Settings → Dictation shows a live "E
 Listening / Not listening" indicator, and quitting and relaunching always fixes it. Please file
 an issue with your log if you hit this — it shouldn't happen.
 
-### Pasting comes out empty
+#### Pasting comes out empty
 
 Some apps (Slack and VS Code especially) are slow to read the clipboard after receiving ⌘V.
 Raise **Settings → Advanced → Clipboard restore delay** from 150 ms to 250–300 ms.
 
-### Nothing is transcribed / "Didn't catch that"
+#### Nothing is transcribed / "Didn't catch that"
 
 Check that the right microphone is selected in System Settings → Sound → Input. Then run
 **Settings → Advanced → Run Diagnostics**, which reports the input device Murmur is actually
 using, along with every other piece of state worth knowing.
 
-### Filing an issue
+#### Filing an issue
 
 Run **Settings → Advanced → Run Diagnostics**, click Copy, and paste that into the issue. Attach
 the log file too — **Open Log** in the menu bar reveals it. Logs are plain text, kept for 7
@@ -218,7 +305,7 @@ days, and contain no transcribed text.
 
 ---
 
-## Privacy: what exists, where, and for how long
+### Privacy: what exists, where, and for how long
 
 Murmur is built so this section can be short.
 
@@ -239,7 +326,7 @@ Murmur is built so this section can be short.
 
 ---
 
-## How it works
+### How it works
 
 ```
 Right ⌘ held
@@ -271,11 +358,9 @@ A few details that turned out to matter:
   copying an image and then dictating doesn't destroy your clipboard. The restore is skipped if
   you copied something new during the paste window.
 
-Full architecture is in `MURMUR_PRD.md`.
-
 ---
 
-## Building without Xcode
+### Building without Xcode
 
 Murmur builds with SwiftPM and the Command Line Tools alone — no Xcode, no project file. The
 `.app` bundle is assembled and ad-hoc signed by `Scripts/bundle.sh`, and the icon (Icon 4, "Four
@@ -292,7 +377,7 @@ package.
 
 ---
 
-## Decisions
+### Decisions
 
 Deviations from the original PRD, and why.
 
@@ -308,10 +393,9 @@ custom-combination recorder. That's one UI control, and it's about 20 lines with
 `NSEvent` monitor (`ShortcutRecorder` in `SettingsView.swift`). Skipping it avoids a package
 whose resource bundle would have to be copied into the app bundle by hand.
 
-**WhisperKit is not compiled in.** The PRD names it as a swappable alternative behind the
-`Transcriber` protocol, and notes it should be optional if it adds meaningful build weight. It
-does. The protocol seam is in place and `TranscriptionEngine.whisperKit` exists; adding it is a
-package dependency and one new file implementing `Transcriber`.
+**Dictation uses Parakeet only.** The PRD names WhisperKit as a swappable alternative behind the
+`Transcriber` protocol. WhisperKit is now a dependency of the shared `MurmurKit` package, where it
+runs as the second engine for recorded lectures; dictation keeps Parakeet for speed.
 
 **FluidAudio 0.15.x, not 0.12.4.** The PRD's version predates several ASR API changes. 0.15.5
 was current at build time and is what the code targets. Pinned `.upToNextMinor` because this is
@@ -324,7 +408,7 @@ description check covers the cases that matter.
 
 ---
 
-## Status
+### Status
 
 MVP milestones from the PRD. "Built" means the code exists and compiles clean under Swift 6
 strict concurrency. "Verified" means the PRD's acceptance test was actually run on hardware —
@@ -341,7 +425,7 @@ not reasoned about.
 | **M6** HUD & polish — all states, Settings, launch at login | ✅ | ❌ needs a dictation to run |
 | **M7** Ship — ad-hoc signed bundle, this README | ✅ | bundle builds, signs and verifies; second-machine install untested |
 
-### Known issues
+#### Known issues
 
 - **A button press in onboarding crashed once** (`EXC_BREAKPOINT` inside SwiftUI's own
   main-actor assertion, no Murmur frames on the stack). Not reproduced since; a headless probe
@@ -358,9 +442,11 @@ app-aware formatting.
 
 ---
 
+---
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
 
-Murmur was written with reference to the approach taken by
+The Mac dictation app was written with reference to the approach taken by
 [VoiceInk](https://github.com/Beingpax/VoiceInk), which is GPL-3.0. No code was copied.
