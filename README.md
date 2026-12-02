@@ -62,8 +62,8 @@ and exported to Google Drive for revision in tools like NotebookLM.
 You need Xcode 26 and an Apple Silicon Mac.
 
 ```sh
-git clone https://github.com/Aariz-Nanji/Murmur-App.git
-cd Murmur-App
+git clone https://github.com/Aariz-Nanji/Murmur.git
+cd Murmur
 open ios/MurmurNotes.xcodeproj      # scheme: MurmurNotes
 ```
 
@@ -134,8 +134,8 @@ Requires **macOS 14 or later** on **Apple Silicon** (M1 or newer).
 #### From source
 
 ```sh
-git clone https://github.com/Aariz-Nanji/Murmur-App.git
-cd Murmur-App
+git clone https://github.com/Aariz-Nanji/Murmur.git
+cd Murmur
 make run
 ```
 
@@ -173,7 +173,7 @@ Apple code signature meets the old app's designated requirement. Either one is e
 how Sparkle lets you rotate one of them at a time. It also means the EdDSA private key is as
 sensitive as the Developer ID certificate: keep it in the keychain and back it up offline.
 
-**Feed hosting: a public releases-only repo.** The source repo (`Aariz-Nanji/Murmur-App`) was
+**Feed hosting: a public releases-only repo.** The source repo (`Aariz-Nanji/Murmur`) was
 private when this was set up, and private release assets return 404 to anyone not signed in. So
 the DMGs and the feed live in a separate public repo, [`Aariz-Nanji/murmur-releases`](https://github.com/Aariz-Nanji/murmur-releases),
 which holds no source code. The defaults point there:
