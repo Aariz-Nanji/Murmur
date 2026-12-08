@@ -484,3 +484,20 @@ The simulator run on 2026-11-24 covered the rest (see section 9). These need a r
 
 ### 2026-11-30
 - iOS screen-off transcription on `feature/ios-locked-transcription` (change log "iOS: transcribing with the screen off"; device checks in section 8). Not merged.
+
+### 2026-12-08
+- Verified iOS screen-off transcription (merged as `5109f50`) on branch `verify/ios-locked-transcription` (local, not pushed, not merged). Verdict: works with caveats; the iOS 26 continued-processing path and real lock behaviour are still unproven without a phone.
+- **Bug found and fixed** (`5f02c15` kit, `62d1472` ios): when the inline pass's background time ran out (~30 s after lock; every iOS before 26, and iOS 26 when the continued task is refused), the pass paused correctly, then the run's tidy-up nudged the note queue, which began a new `beginBackgroundTask` after the expiration handlers had fired. Nothing ended it and runningboardd terminated the app about 5 s later (`0x2182BAD2`, "Timed-out waiting for process to invalidate assertion"). Nothing was lost (entry and checkpoint on disk; the next launch resumed), but the app was killed on every such pass. The 2026-11-30 run shows the same cold start after expiry and did not notice. Fix: `BackgroundTimePolicy.mayBeginWork` (MurmurKit; in the background, only with 8 s or more left) gates `NoteQueueNudger.nudge` and `BackgroundTranscription.resumeIfNeeded`; `resumeIfNeeded` also waits for a cancelled pass that is still unwinding.
+- Tests: `swift test` 1004/0 (was 1002; 2 new in `LockedTranscriptionTests`); `MurmurNotesTests` 27/0; iOS app builds.
+- Simulator (clone of "Murmur ActionButton", iOS 27.2, deleted afterwards; keychain reset; uncommitted local patch pointing the app at `http://127.0.0.1:9` with a fake key, so nothing reached production; scratch XCUITest runner outside the repo; speech synthesised with `say`, 17.75 min = 36 chunks). `BGTaskScheduler` is unavailable in the simulator, so every run used the inline fallback.
+  - Lock mid-pass: paused as `.interrupted` at 5/36 after ~27 s, "background time is up (3.8 s left); not starting new background work", same pid suspended; unlock → "resuming at chunk 6/36" → 36/36 segments, checkpoint deleted.
+  - Kill at 4/36 → entry kept, no reason → relaunch "resuming at chunk 5/36" → 36/36, same text as the other runs (no duplicate or missing chunk).
+  - Real Record (135 s, silent: no microphone input) → Stop → entry on disk at once → lock immediately → 5/5 chunks done while locked in ~15 s, "Stop handled: transcribedInline".
+  - Record during a pass: paused at 4/36; Stop → the new recording transcribed, then the older one resumed at 5/36 and finished. Inline order is new-then-old, not oldest first.
+  - Offline: transcripts wait in the outbox, not re-transcribed, audio kept.
+- **Open risks, not changed** (Claude, unconfirmed):
+  1. iOS 26: a system expiry of the continued task reads as "Transcribing did not finish" and waits for a tap (spec deviation 6). On a 90-minute lecture that may be common; consider `.interrupted` for expiries.
+  2. `ChunkedTranscriber` skips a chunk whose engine call throws, and the checkpoint records the skip. If inference ever fails repeatedly with the phone locked, the transcript uploads with holes (or empty) and the audio is deleted after sync. Predates this feature. Suggest failing the pass after a few consecutive failures. Device check: no "failed, skipping it" lines in the log after a locked pass.
+  3. At the end of a successful iOS 26 background run the nudge may be skipped (if `backgroundTimeRemaining` is under 8 s there), so notes can wait for the next open. Unknown until tried on a phone.
+  4. `BackgroundTranscription.finish` replaces `inlineTask` without checking for one still unwinding; only reachable with a recording shorter than a chunk's inference or a pass stuck in model load.
+  5. Stop from the Lock Screen with a full disk: the enqueue error is not shown anywhere; the audio stays and is adopted on a later refresh.
