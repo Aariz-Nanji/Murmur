@@ -762,4 +762,94 @@ final class LibraryModelTests: XCTestCase {
         XCTAssertEqual(model.folders.failure, LibraryModel.notConnected)
         XCTAssertEqual(model.captures.failure, LibraryModel.notConnected)
     }
+
+    // MARK: - Design D: Unfiled, and a card's colour
+
+    /// D's sidebar lists Unfiled between `All lectures` and the folders. It is a slice of the
+    /// library like any folder, so it asks the server for exactly that slice.
+    func testSelectingUnfiledAsksForTheUnfiledSlice() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(folders: [Self.mathFolder], captures: [Self.summary("cap_1", folderId: nil)])
+        let model = LibraryModel(reader: { fake })
+        await model.load()
+
+        await model.select(.unfiled)
+
+        let filters = await fake.requestedFilters
+        XCTAssertEqual(filters.last, .unfiled)
+        XCTAssertEqual(model.selection, .unfiled)
+        XCTAssertEqual(model.listHeading, ListHeading(title: "Unfiled", count: nil))
+    }
+
+    /// The Unfiled row is lilac's tint (`.none`) and has no count: no call returns one. It is its
+    /// own property so `sidebarRows` stays `All lectures` plus what the server sent.
+    func testTheUnfiledRowHasTheUnfiledTintAndNoCount() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(folders: [Self.mathFolder])
+        let model = LibraryModel(reader: { fake })
+        await model.load()
+
+        XCTAssertEqual(model.unfiledRow.title, "Unfiled")
+        XCTAssertEqual(model.unfiledRow.tint, FolderTint.none)
+        XCTAssertNil(model.unfiledRow.count)
+        XCTAssertEqual(model.unfiledRow.selection, .unfiled)
+        XCTAssertEqual(model.sidebarRows.map(\.id), ["all", "f_math"])
+    }
+
+    /// The Folder Owns the Colour Rule: a card is drawn in its folder's stored tint, the derived
+    /// one when nothing was chosen, and the unfiled tint when it has no folder.
+    func testACardTakesItsFoldersTint() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(folders: [Self.mathFolder, Self.physicsFolder])
+        let model = LibraryModel(reader: { fake })
+        await model.load()
+
+        XCTAssertEqual(model.folderTint(for: "f_math"), .clay)
+        XCTAssertEqual(model.folderTint(for: "f_phys"), FolderTint.derived(from: "f_phys"))
+        XCTAssertEqual(model.folderTint(for: nil), FolderTint.none)
+    }
+
+    /// Before the folder list arrives (or after it failed) a filed lecture still gets a folder
+    /// colour, never the unfiled one: the derived tint is what an unchosen folder shows anyway.
+    func testACardWhoseFolderIsUnknownIsNotDrawnAsUnfiled() async {
+        let fake = FakeLibraryReader()
+        await fake.fail(folders: APIError.server(503))
+        let model = LibraryModel(reader: { fake })
+        await model.load()
+
+        XCTAssertEqual(model.folderTint(for: "f_math"), FolderTint.derived(from: "f_math"))
+        XCTAssertNotEqual(model.folderTint(for: "f_math"), FolderTint.none)
+    }
+
+    /// The model's own sentence for an unregistered Mac is what the views recognise it by.
+    func testNotConnectedIsRecognisedFromTheModelsOwnSentence() {
+        XCTAssertTrue(LibraryModel.isNotConnected(LibraryModel.notConnected))
+        XCTAssertFalse(LibraryModel.isNotConnected("Could not reach the server: timed out"))
+        XCTAssertFalse(LibraryModel.isNotConnected(nil))
+    }
+
+    /// Regenerate says what is already happening: a version on its way from this window, or one
+    /// the server is already writing.
+    func testAVersionOnItsWayIsRunning() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(captures: [Self.summary("cap_1")], details: [Self.detail("cap_1")])
+        let model = LibraryModel(reader: { fake })
+        await model.load()
+        await model.select(captureId: "cap_1")
+        XCTAssertFalse(model.isWritingNotes)
+
+        await model.regenerate()
+
+        XCTAssertTrue(model.isWritingNotes)
+    }
+
+    func testALectureTheServerIsStillWritingUpIsRunning() async {
+        let fake = FakeLibraryReader()
+        await fake.seed(details: [Self.detail("cap_1", status: "generating")])
+        let model = LibraryModel(reader: { fake })
+
+        await model.select(captureId: "cap_1")
+
+        XCTAssertTrue(model.isWritingNotes)
+    }
 }

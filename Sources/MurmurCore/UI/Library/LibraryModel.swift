@@ -37,6 +37,8 @@ public enum Load<Value: Equatable & Sendable>: Equatable, Sendable {
 /// users would never have anything in is a row that only has to be explained.
 public enum LibrarySelection: Equatable, Hashable, Sendable {
     case all
+    /// Lectures in no folder. Design D lists it under `All lectures`.
+    case unfiled
     case folder(String)
 
     /// The wire filter. `.all` maps to `.all`, whose `queryValue` is **nil** — the parameter is
@@ -45,6 +47,7 @@ public enum LibrarySelection: Equatable, Hashable, Sendable {
     public var filter: FolderFilter {
         switch self {
         case .all: return .all
+        case .unfiled: return .unfiled
         case .folder(let id): return .folder(id)
         }
     }
@@ -459,6 +462,18 @@ public final class LibraryModel {
         return rows
     }
 
+    /// The `Unfiled` row Design D draws between `All lectures` and the folders.
+    ///
+    /// Its own property rather than a member of `sidebarRows`, which stays `All lectures` plus
+    /// what the server sent. `.none` is the unfiled tint (lilac in D), and there is no count
+    /// because no call returns one.
+    public var unfiledRow: SidebarRow {
+        SidebarRow(
+            id: "unfiled", title: LibraryStateText.unfiled, tint: FolderTint.none, count: nil,
+            selection: .unfiled
+        )
+    }
+
     /// The lecture list's heading.
     ///
     /// A folder's count is the server's `captureCount` and is honest; `All lectures` has none, for
@@ -469,6 +484,9 @@ public final class LibraryModel {
         switch selection {
         case .all:
             return ListHeading(title: "All lectures", count: nil)
+        case .unfiled:
+            // No count: no call returns the number of unfiled lectures.
+            return ListHeading(title: LibraryStateText.unfiled, count: nil)
         case .folder(let id):
             let folder = folders.value?.first { $0.id == id }
             return ListHeading(title: folder?.name ?? "Lectures", count: folder?.captureCount)
@@ -513,6 +531,35 @@ public final class LibraryModel {
     public func folderName(for folderId: String?) -> String? {
         guard let folderId else { return nil }
         return folders.value?.first { $0.id == folderId }?.name
+    }
+
+    /// The tint a lecture's card is drawn in: its folder's, and nothing else decides it.
+    ///
+    /// The folder's `displayTint` when the folder list has it. When the list has not arrived or
+    /// failed, the tint derived from the id, which is what an unchosen folder shows anyway; never
+    /// the unfiled tint for a lecture that is filed. `.none` only for a lecture with no folder.
+    public func folderTint(for folderId: String?) -> FolderTint {
+        guard let folderId, !folderId.isEmpty else { return .none }
+        return folders.value?.first { $0.id == folderId }?.displayTint
+            ?? FolderTint.forFolder(id: folderId)
+    }
+
+    /// Whether a failure is this Mac never having been registered, as opposed to the network.
+    ///
+    /// The load states carry a sentence, not a cause, and this model writes that sentence itself,
+    /// so comparing against it is exact.
+    public static func isNotConnected(_ failure: String?) -> Bool {
+        failure == notConnected
+    }
+
+    /// Whether a set of notes is being written for the open lecture right now: one this window
+    /// asked for, or one the server reports. What the Regenerate button's title reads.
+    public var isWritingNotes: Bool {
+        switch regeneration {
+        case .requesting, .queued, .alreadyRunning: return true
+        case .idle, .failed: break
+        }
+        return detail.value?.status == "generating"
     }
 
     /// A sentence to show, from an error.
