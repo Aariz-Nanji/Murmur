@@ -8,7 +8,7 @@ import SwiftUI
 
 /// Four equal segments, 5pt tall: done in the pastel, the current one in the pastel mixed into
 /// charcoal, pending grey. Named stages only; no percentage exists to draw.
-struct StageStripView: View {
+struct LectureStageStrip: View {
     let strip: StageStrip
     let tint: FolderTint
 
@@ -71,7 +71,7 @@ struct LectureStateChip: View {
 
 /// The 40pt rounded-square control with a white glyph. Always carries a help string, which is
 /// also what VoiceOver reads.
-struct RoundedControl: View {
+struct LibraryIconButton: View {
     let systemImage: String
     let help: String
     let action: () -> Void

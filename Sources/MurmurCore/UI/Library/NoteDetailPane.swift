@@ -93,7 +93,7 @@ struct ReadingPane<ExportControl: View>: View {
 
             exportControl().fixedSize()
 
-            RoundedControl(systemImage: "xmark", help: "Close this lecture", action: onClose)
+            LibraryIconButton(systemImage: "xmark", help: "Close this lecture", action: onClose)
                 .keyboardShortcut(.cancelAction)
         }
     }
@@ -262,7 +262,7 @@ struct ReadingPane<ExportControl: View>: View {
                 Text(verbatim: strip.words)
                     .libraryText(LibraryType.progressTitle)
                     .foregroundStyle(LibraryPalette.fill(tint))
-                StageStripView(strip: strip, tint: tint)
+                LectureStageStrip(strip: strip, tint: tint)
                 HStack(spacing: LibraryMetrics.stageGap) {
                     ForEach(PipelineStage.allCases, id: \.rawValue) { stage in
                         Text(verbatim: stage.label)

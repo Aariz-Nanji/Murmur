@@ -101,6 +101,7 @@ public struct LibraryWindow: View {
         .background(LibraryPalette.charcoal)
         .ignoresSafeArea()
         .background(DarkWindowAppearance())
+        .background(TitlebarAboveContent())
         .preferredColorScheme(.dark)
         // Picks up an export that was going when Murmur quit: exports advance only while the app
         // is open.
@@ -200,5 +201,34 @@ public struct LibraryWindow: View {
     private func openFolderSheet(_ kind: FolderSheet.Kind, _ folderId: String) {
         guard let folder = model.folders.value?.first(where: { $0.id == folderId }) else { return }
         folderSheet = FolderSheet(kind: kind, folder: folder)
+    }
+}
+
+/// Keeps the window's own titlebar (the traffic lights) in front of the Library's content.
+///
+/// The Library draws under a transparent titlebar (`.fullSizeContentView`). With the content
+/// installed through `contentViewController`, AppKit leaves the hosting view *after* the titlebar
+/// container in the frame view's subviews, so the charcoal panes paint over the close, minimise
+/// and zoom buttons: present, enabled, and invisible. Re-sorting the frame's subviews puts the
+/// titlebar last, which is where a full-size content window normally has it. Sorting is public
+/// API and moves nothing if the order is already right.
+private struct TitlebarAboveContent: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // After this pass: the content view is still being installed while this runs.
+            DispatchQueue.main.async { [weak self] in
+                guard let frame = self?.window?.contentView?.superview else { return }
+                frame.sortSubviews({ first, second, _ in
+                    let firstIsTitlebar = first.className.contains("Titlebar")
+                    let secondIsTitlebar = second.className.contains("Titlebar")
+                    if firstIsTitlebar == secondIsTitlebar { return .orderedSame }
+                    return firstIsTitlebar ? .orderedDescending : .orderedAscending
+                }, context: nil)
+            }
+        }
     }
 }

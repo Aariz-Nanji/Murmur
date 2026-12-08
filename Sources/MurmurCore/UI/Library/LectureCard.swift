@@ -170,7 +170,7 @@ struct LectureCardView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, size == .narrow ? 6 : 8)
 
-        StageStripView(strip: strip, tint: content.tint)
+        LectureStageStrip(strip: strip, tint: content.tint)
             .padding(.top, size == .narrow ? 10 : 14)
 
         // Two lines, as on a filled card: one line truncates the folder at card width.
