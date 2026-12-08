@@ -96,6 +96,7 @@ SOURCES=(
   Sources/MurmurCore/Sync/MeetingTranscriptionPipeline.swift
   Sources/MurmurCore/UI/Library/LibraryActivation.swift
   Sources/MurmurCore/UI/Library/LibraryModel.swift
+  Sources/MurmurCore/UI/MenuBarIcon.swift
   Sources/MurmurCore/UI/Onboarding/MicrophonePermission.swift
   Sources/MurmurCore/UI/Onboarding/OnboardingFlow.swift
 )
