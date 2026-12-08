@@ -41,7 +41,7 @@
 	<string>MIT licensed. Copyright © 2026 Aariz Nanji.</string>
 	<!-- Shown verbatim in the system microphone prompt. Must be a human sentence. -->
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Murmur uses the microphone in two ways: while you hold your dictation key, and — only after you tap Record on a meeting offer — for the length of a class you choose to record, so your own questions are in the transcript. Speech is transcribed on this Mac.</string>
+	<string>Murmur uses the microphone while you hold your dictation key, and for a class you choose to record after you click Record or Start recording, so your own questions are in the transcript. Speech is transcribed on this Mac.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<!-- Registers everything in Contents/Resources/Fonts at launch, which is the macOS
