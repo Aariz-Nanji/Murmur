@@ -26,6 +26,8 @@ public struct MurmurApp: App {
             Image(nsImage: MenuBarIconArt.image(icon.frame))
                 .accessibilityLabel(icon.frame.state.accessibilityLabel)
         }
+        // A window, not a menu: the popover draws cards, stages and a timer (Design D).
+        .menuBarExtraStyle(.window)
         // In the app's File menu while the Library has given Murmur one. Opens the same export
         // sheet as Settings → Drive, on the Library window.
         .commands {
@@ -63,6 +65,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // the bundle's icon is already the one shown.
         let appIcon = AppState.shared.settings.appIcon
         if !appIcon.isDefault { AppIconDock.apply(appIcon) }
+
+        #if DEBUG
+        // Draws every menu-bar surface and state to PNGs and quits, starting nothing else.
+        if DesignSnapshots.runIfAsked() { return }
+        #endif
 
         // A second copy of Murmur beside the installed one, for checking the status item: no
         // hotkeys, meeting watcher, model, outbox or Keychain, since all of those are shared by
