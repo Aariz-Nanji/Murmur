@@ -401,4 +401,75 @@ final class LibrarySnapshotTests: XCTestCase {
         _ = try directory()
         try await draw("20-minimum-size", model: try await open("c_gen"), size: CGSize(width: 1160, height: 600))
     }
+
+    // MARK: - Titlebar
+
+    /// The Library draws under a transparent titlebar, and `TitlebarAboveContent` re-sorts the
+    /// frame so the traffic lights are in front of the panes. This asks AppKit's own hit-testing,
+    /// which is what routes a click, two things about that arrangement: a click on a traffic
+    /// light reaches it, and a click on the reading pane's toolbar, whose upper part lies inside
+    /// the titlebar's strip, still reaches the content rather than the titlebar.
+    ///
+    /// It pins what the re-sort must not break. It does not reproduce the bug the re-sort fixes:
+    /// a window built here already has its titlebar last, and this passes with the re-sort
+    /// removed. The covered traffic lights were only ever seen in the running app.
+    ///
+    /// Not gated on the snapshot directory: it writes nothing and shows nothing on screen.
+    func testTheTrafficLightsAreInFrontAndTheToolbarUnderTheTitlebarStillTakesClicks() async throws {
+        let size = CGSize(width: 1280, height: 800)
+        let model = try await open("c_1")
+        let drive = DriveSettingsModel(api: { nil }, library: { nil }, authenticate: { _, _ in nil })
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.contentViewController = NSHostingController(
+            rootView: LibraryWindow(model: model, drive: drive, waiting: { [] }, refreshWaiting: {})
+        )
+        window.setContentSize(size)
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderFrontRegardless()
+        defer {
+            window.orderOut(nil)
+            window.close()
+        }
+        try await Task.sleep(for: .milliseconds(900))
+
+        let frame = try XCTUnwrap(window.contentView?.superview)
+        let content = try XCTUnwrap(window.contentView)
+
+        // Order: the titlebar container is after the content among the frame's subviews.
+        let contentIndex = try XCTUnwrap(frame.subviews.firstIndex(of: content))
+        let titlebarIndex = try XCTUnwrap(frame.subviews.lastIndex { $0.className.contains("Titlebar") })
+        XCTAssertGreaterThan(titlebarIndex, contentIndex, "the content is drawn over the titlebar")
+
+        // Each traffic light takes its own click.
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            let button = try XCTUnwrap(window.standardWindowButton(kind))
+            let centre = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: frame)
+            let hit = try XCTUnwrap(frame.hitTest(centre))
+            XCTAssertTrue(hit === button || hit.isDescendant(of: button), "\(kind.rawValue) is covered by \(hit.className)")
+        }
+
+        // The reading pane's toolbar is a 64pt row at the top of the window, so the upper part of
+        // each control is inside the titlebar's strip. 16pt down is inside both.
+        let titlebarHeight = frame.bounds.height - window.contentLayoutRect.height
+        XCTAssertGreaterThan(titlebarHeight, 16, "the probe below is no longer inside the titlebar strip")
+        let probes: [(String, CGFloat)] = [
+            ("Close this lecture", size.width - LibraryMetrics.readingMargin - 20),
+            ("Note | Transcript", LibraryMetrics.sidebarWidth + LibraryMetrics.cardColumnWidth + LibraryMetrics.readingMargin + 30),
+        ]
+        for (name, x) in probes {
+            let point = NSPoint(x: x, y: frame.bounds.height - 16)
+            let hit = try XCTUnwrap(frame.hitTest(point), name)
+            XCTAssertTrue(
+                hit === content || hit.isDescendant(of: content),
+                "a click on \(name), 16pt from the top, lands on \(hit.className) instead of the Library's content"
+            )
+        }
+    }
 }
