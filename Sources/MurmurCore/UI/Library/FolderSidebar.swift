@@ -2,12 +2,15 @@ import MurmurKit
 import SwiftUI
 
 /// The left pane in Design D: the wordmark, `All lectures`, `Unfiled`, then every folder with its
-/// pastel swatch and count, on the flat `#1C1C1C` sidebar ground.
+/// pastel swatch and count, on the flat `#1C1C1C` sidebar ground, and the status card at its foot.
 ///
 /// Hand-drawn rows rather than a `List(.sidebar)`: D's sidebar is a flat tone with a `#3B3B3B`
 /// rounded selection, and the system sidebar's vibrant material and accent-coloured selection
 /// cannot be turned into that. Each row is a button, so it is reachable by Tab, read by VoiceOver
 /// with its count and selected state, and the arrow keys move between rows.
+///
+/// Measures are the boards': 232 wide, 12 of inset with 8 more inside a row (text starts at 20),
+/// rows 34 tall and 4 apart, 22 between the groups, a 28pt count lane.
 ///
 /// Every server string (folder names, the failure sentence) is drawn with `Text(verbatim:)`: a
 /// folder is named by a person and must not be read as markdown.
@@ -19,6 +22,9 @@ struct FolderSidebar: View {
     /// Only for its `.loading` and `.failed` cases: the rows arrive already built.
     let state: Load<[Folder]>
     let selection: LibrarySelection
+    /// What is wrong with the connection, or nil when the library is reachable. The status card
+    /// says it in a word.
+    var connection: LibraryStateText.Failure.Kind? = nil
     let onSelect: (LibrarySelection) -> Void
     let onRetry: () -> Void
     /// "Exporting to Drive · 37 of 214" while an export is moving, or nil.
@@ -31,18 +37,25 @@ struct FolderSidebar: View {
 
     @FocusState private var focusedRow: String?
 
+    /// 13/18 semibold and 12/17: the rimmed card that stands in for a folder list that did not
+    /// load. 13/19 for the line under an empty list.
+    private static let cardTitle = PastelTextStyle(13, 18, weight: 600)
+    private static let cardBody = PastelTextStyle(12, 17)
+    private static let emptyLine = PastelTextStyle(13, 19)
+    private static let statusDetail = PastelTextStyle(12, 16)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             wordmark
             ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 4) {
                     if let all = rows.first { row(all) }
                     row(unfiledRow)
 
                     Text(verbatim: LibraryStateText.foldersHeading)
                         .pastelText(PastelType.sidebarHeading)
                         .foregroundStyle(LibraryPalette.textQuiet)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, LibraryMetrics.sidebarRowInset)
                         .padding(.top, 18)
                         .padding(.bottom, 6)
                         .accessibilityAddTraits(.isHeader)
@@ -52,28 +65,28 @@ struct FolderSidebar: View {
                     }
                     folderListState
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, LibraryMetrics.sidebarInset)
                 .padding(.bottom, 12)
             }
             if let exportFooter {
                 footer(exportFooter)
             }
-            privacyCard
+            statusCard
         }
         .frame(width: LibraryMetrics.sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(LibraryPalette.sidebar)
     }
 
-    /// 52 above, so the wordmark clears the traffic lights: the titlebar is transparent and the
+    /// 54 above, so the wordmark clears the traffic lights: the titlebar is transparent and the
     /// content runs under it.
     private var wordmark: some View {
         Text(verbatim: "Murmur")
             .pastelText(PastelType.wordmark)
             .foregroundStyle(LibraryPalette.textPrimary)
-            .padding(.top, 52)
-            .padding(.bottom, 18)
-            .padding(.horizontal, 20)
+            .padding(.top, 54)
+            .padding(.bottom, 22)
+            .padding(.horizontal, LibraryMetrics.sidebarInset + LibraryMetrics.sidebarRowInset)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -137,7 +150,7 @@ struct FolderSidebar: View {
         switch state {
         case .idle, .loading:
             if rows.count <= 1 {
-                VStack(spacing: 2) {
+                VStack(spacing: 4) {
                     ForEach(0..<3, id: \.self) { _ in
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(LibraryPalette.raised)
@@ -152,78 +165,116 @@ struct FolderSidebar: View {
         case .loaded(let folders):
             if folders.isEmpty {
                 Text(verbatim: LibraryStateText.noFolders)
-                    .pastelText(PastelType.statusLine)
-                    .foregroundStyle(LibraryPalette.textQuiet)
+                    .pastelText(Self.emptyLine)
+                    .foregroundStyle(LibraryPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 2)
+                    .padding(.horizontal, LibraryMetrics.sidebarRowInset)
             }
         }
     }
 
-    /// Named, with a way to try again. A Mac in a lecture hall is often offline, so this is a
-    /// common path, and the two rows above it still work.
+    /// Named, with a way to try again, on a `#2F2F2F` card with the neutral rim. A Mac in a
+    /// lecture hall is often offline, so this is a common path, and the two rows above it still
+    /// work.
     private func folderListFailure(_ failure: String) -> some View {
-        let words = LibraryStateText.failure(
+        let words = LibraryStateText.foldersFailure(
             message: failure, isNotConnected: LibraryModel.isNotConnected(failure))
-        return VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: words.kind == .unreachable ? "Folders didn't load. \(words.body)" : words.title)
-                .pastelText(PastelType.statusLine)
-                .foregroundStyle(LibraryPalette.textQuiet)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: words.title)
+                .pastelText(Self.cardTitle)
+                .foregroundStyle(LibraryPalette.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            if words.kind != .notConnected {
-                PastelButton(LibraryStateText.retryAction, action: onRetry).pastelButton(.secondary)
+            Text(verbatim: words.body)
+                .pastelText(Self.cardBody)
+                .foregroundStyle(LibraryPalette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if words.showsRetry {
+                PastelButton(LibraryStateText.retryShort, action: onRetry).pastelButton(.secondary)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 2)
-    }
-
-    // MARK: - Privacy card
-
-    /// What happens to a recording today, in `PrivacyCopy`'s words and no others: the short line
-    /// on the card, the whole data flow in its tooltip and to VoiceOver. A description, never a
-    /// promise.
-    private var privacyCard: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "lock")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(LibraryPalette.textTertiary)
-                .accessibilityHidden(true)
-            Text(verbatim: PrivacyCopy.statusLine(on: .mac))
-                .pastelText(PastelType.statusLine)
-                .foregroundStyle(LibraryPalette.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
                 .fill(LibraryPalette.raised)
         )
-        .padding(.horizontal, 10)
-        .padding(.bottom, 10)
+        .overlay(
+            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                .strokeBorder(LibraryPalette.neutralRim, lineWidth: LibraryMetrics.outlineWidth)
+        )
+        .padding(.top, 2)
+    }
+
+    // MARK: - Status card
+
+    /// "Ready" over what happens to a recording today, in `PrivacyCopy`'s words and no others, or
+    /// what is wrong with the connection over where classes wait meanwhile. The whole data flow
+    /// is in the tooltip and read to VoiceOver. A description, never a promise.
+    private var statusCard: some View {
+        let status = LibraryStateText.sidebarStatus(
+            connection, privacyLine: PrivacyCopy.statusLine(on: .mac))
+        return HStack(alignment: .center, spacing: 10) {
+            Group {
+                if status.isReady {
+                    Circle().fill(LibraryPalette.fill(.sage))
+                } else {
+                    // Hollow and white, not a warning hue: the word beside it says what is wrong.
+                    Circle().strokeBorder(LibraryPalette.textPrimary, lineWidth: 1.5)
+                }
+            }
+            .frame(width: 8, height: 8)
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: status.title)
+                    .pastelText(PastelType.sidebarHeading)
+                    .foregroundStyle(LibraryPalette.textPrimary)
+                    .lineLimit(1)
+                Text(verbatim: status.detail)
+                    .pastelText(Self.statusDetail)
+                    .foregroundStyle(LibraryPalette.textQuiet)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                .fill(LibraryPalette.raised)
+        )
+        .padding(.horizontal, LibraryMetrics.sidebarInset)
+        .padding(.bottom, 16)
         .help(PrivacyCopy.whereItGoes(on: .mac))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(PrivacyCopy.whereItGoes(on: .mac))
+        .accessibilityLabel("\(status.title). \(status.detail) \(PrivacyCopy.whereItGoes(on: .mac))")
     }
 
     // MARK: - Drive export footer
 
     /// A button, so it is reachable by keyboard and VoiceOver reads it as something to press.
+    /// Stacked over the status card while an export runs.
     private func footer(_ text: String) -> some View {
         Button(action: onExportFooter) {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.mini)
-                Text(verbatim: text)
-                    .pastelText(PastelType.statusLine)
-                    .foregroundStyle(LibraryPalette.textTertiary)
-                    .lineLimit(1)
+            HStack(spacing: 10) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(LibraryPalette.textPrimary)
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: text)
+                        .pastelText(PastelType.sidebarHeading)
+                        .foregroundStyle(LibraryPalette.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Text(verbatim: "Click to show progress")
+                        .pastelText(Self.statusDetail)
+                        .foregroundStyle(LibraryPalette.textQuiet)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(10)
             .background(
                 RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
                     .fill(LibraryPalette.raised)
@@ -231,7 +282,7 @@ struct FolderSidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, LibraryMetrics.sidebarInset)
         .padding(.top, 10)
         .padding(.bottom, 8)
         .accessibilityLabel(text)
@@ -239,7 +290,7 @@ struct FolderSidebar: View {
     }
 }
 
-/// One sidebar row, 34pt tall: an 18pt icon lane, the name, and the count in a fixed 36pt lane so
+/// One sidebar row, 34pt tall: an 18pt icon lane, the name, and the count in a fixed 28pt lane so
 /// the counts form one right-hand column whatever the name's length.
 private struct SidebarRowButton: View {
     let row: SidebarRow
@@ -261,15 +312,16 @@ private struct SidebarRowButton: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Reserved whether or not there is a count. Wide enough for four digits. Tertiary
-                // on the selected row: quiet fails on the `#3B3B3B` selection.
+                // Reserved whether or not there is a count. Tertiary on the selected row: quiet
+                // fails on the `#3B3B3B` selection.
                 Text(verbatim: row.count.map { String($0) } ?? "")
                     .pastelText(PastelType.sidebarCount)
                     .foregroundStyle(isSelected ? LibraryPalette.textTertiary : LibraryPalette.textQuiet)
                     .lineLimit(1)
-                    .frame(width: 36, alignment: .trailing)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: LibraryMetrics.sidebarCountLane, alignment: .trailing)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, LibraryMetrics.sidebarRowInset)
             .frame(height: LibraryMetrics.sidebarRow)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous).fill(background)
@@ -292,8 +344,8 @@ private struct SidebarRowButton: View {
         return isHovering ? LibraryPalette.raised : .clear
     }
 
-    /// A 12pt swatch at radius 3 in the folder's pastel (lilac for Unfiled). `All lectures` is a
-    /// view of the library, not a folder, so it takes a glyph instead of a colour.
+    /// A 12pt swatch at radius 4 in the folder's pastel (lilac for Unfiled). `All lectures` is a
+    /// view of the library, not a folder, so it takes the masonry glyph instead of a colour.
     @ViewBuilder
     private var marker: some View {
         if let tint = row.tint {
@@ -301,9 +353,26 @@ private struct SidebarRowButton: View {
                 .fill(LibraryPalette.fill(tint))
                 .frame(width: LibraryMetrics.swatch, height: LibraryMetrics.swatch)
         } else {
-            Image(systemName: "square.grid.2x2")
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(isSelected ? LibraryPalette.textPrimary : LibraryPalette.textTertiary)
+            MasonryGlyph()
+                .stroke(LibraryPalette.textPrimary, lineWidth: 1.4)
+                .frame(width: 16, height: 16)
         }
+    }
+}
+
+/// The `All lectures` glyph: four rounded cells in two uneven columns, the grid in miniature.
+/// Drawn on the board's 16pt square.
+private struct MasonryGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let unit = min(rect.width, rect.height) / 16
+        func cell(_ x: CGFloat, _ y: CGFloat, _ height: CGFloat) -> CGRect {
+            CGRect(
+                x: rect.minX + x * unit, y: rect.minY + y * unit, width: 5.5 * unit, height: height * unit)
+        }
+        var path = Path()
+        for frame in [cell(1.5, 1.5, 7), cell(9, 1.5, 4), cell(1.5, 10.5, 4), cell(9, 7.5, 7)] {
+            path.addRoundedRect(in: frame, cornerSize: CGSize(width: 1.5 * unit, height: 1.5 * unit))
+        }
+        return path
     }
 }

@@ -61,6 +61,7 @@ public struct LibraryWindow: View {
                 unfiledRow: model.unfiledRow,
                 state: model.folders,
                 selection: model.selection,
+                connection: connection,
                 onSelect: select,
                 onRetry: { Task { await model.reloadFolders() } },
                 exportFooter: drive.sidebarFooter,
@@ -80,8 +81,10 @@ public struct LibraryWindow: View {
                     folderName: { model.folderName(for: $0) },
                     folderTint: { model.folderTint(for: $0) },
                     onOpen: open,
+                    onReadTranscript: openTranscript,
                     onRetry: { Task { await model.reloadCaptures() } },
-                    onConnect: connect
+                    onConnect: connect,
+                    onShowAll: { select(.all) }
                 )
             } else {
                 CardColumn(
@@ -135,6 +138,7 @@ public struct LibraryWindow: View {
             canRegenerate: model.canRegenerate,
             isWritingNotes: model.isWritingNotes,
             regenerationNote: model.regeneration.note,
+            fallbackTitle: model.captures.value?.first { $0.id == model.selectedCaptureId }?.title,
             onShowTranscript: { model.isShowingTranscript = $0 },
             onRegenerate: { Task { await model.regenerate() } },
             onRetry: { Task { await model.select(captureId: model.selectedCaptureId) } },
@@ -156,8 +160,9 @@ public struct LibraryWindow: View {
     @ViewBuilder
     private var exportControl: some View {
         if let detail = model.detail.value {
-            PastelButton(DriveExportText.exportToolbarButton) { showsSingleExport = true }
-                .pastelButton(.secondary)
+            LibraryToolbarButton(
+                title: DriveExportText.exportToolbarButton, systemImage: "square.and.arrow.up"
+            ) { showsSingleExport = true }
                 .help(DriveExportText.exportToDriveMenuItem)
                 .popover(isPresented: $showsSingleExport, arrowEdge: .bottom) {
                     SingleExportPopover(
@@ -191,6 +196,32 @@ public struct LibraryWindow: View {
     private func open(_ captureId: String) {
         guard captureId != model.selectedCaptureId else { return }
         Task { await model.select(captureId: captureId) }
+    }
+
+    /// A strip card's "Read transcript": the lecture, with its transcript showing. The toggle is
+    /// set after the selection, which resets it, and only if that lecture is still the open one.
+    private func openTranscript(_ captureId: String) {
+        Task {
+            await model.select(captureId: captureId)
+            if model.selectedCaptureId == captureId, model.transcript.isAvailable {
+                model.isShowingTranscript = true
+            }
+        }
+    }
+
+    /// What the sidebar's status card says is wrong, read from whichever list failed.
+    private var connection: LibraryStateText.Failure.Kind? {
+        let failure: String?
+        if case .failed(let message) = model.captures {
+            failure = message
+        } else if case .failed(let message) = model.folders {
+            failure = message
+        } else {
+            failure = nil
+        }
+        guard let failure else { return nil }
+        return LibraryStateText.failure(
+            message: failure, isNotConnected: LibraryModel.isNotConnected(failure)).kind
     }
 
     /// "Connect this Mac…" goes to Settings, where this Mac is registered.

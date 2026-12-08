@@ -49,9 +49,12 @@ struct CardColumn: View {
                     .foregroundStyle(LibraryPalette.textTertiary)
             }
         }
-        .padding(.top, 52)
-        .padding(.bottom, 18)
-        .padding(.horizontal, 16)
+        // The board's 26 of pane padding and 6 of the title row's own. The column sits beside
+        // the sidebar, so the traffic lights are not above it.
+        .padding(.top, 32)
+        .padding(.bottom, 10)
+        .padding(.leading, 20)
+        .padding(.trailing, 16)
     }
 
     @ViewBuilder
@@ -137,11 +140,13 @@ struct CardColumn: View {
         return .handled
     }
 
-    /// 16pt side padding, and 6 above so the first row's selection ring is not clipped.
+    /// 20 and 16 at the sides, and 6 above so the first row's selection ring is not clipped
+    /// (16 from the title in all).
     private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
             content()
-                .padding(.horizontal, 16)
+                .padding(.leading, 20)
+                .padding(.trailing, 16)
                 .padding(.top, 6)
                 .padding(.bottom, 24)
         }

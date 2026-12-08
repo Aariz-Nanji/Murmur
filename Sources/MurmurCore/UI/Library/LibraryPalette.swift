@@ -18,6 +18,12 @@ enum LibraryPalette {
     static let control = PastelCards.control
     static let controlHover = PastelCards.controlHover
     static let hairline = PastelCards.hairline
+    /// The ground of a rimmed card (transcript only, notes did not generate): the boards draw it
+    /// one step above `raised`, at the hairline's tone.
+    static let rimmedCard = PastelCards.hairline
+    /// The solid neutral rim of a panel that needs the user, and the dashed outline of a
+    /// recording that has not left this Mac. D has no warning hue.
+    static let neutralRim = PastelCards.neutralRim
 
     // MARK: - Text on charcoal (PastelCards)
 
@@ -62,14 +68,29 @@ enum LibraryMetrics {
     static let radiusSmallButton: CGFloat = 10
     static let radiusChip: CGFloat = 8
     static let radiusSegmentInner: CGFloat = 9
-    static let radiusSwatch: CGFloat = 3
+    static let radiusSwatch: CGFloat = 4
+    /// The first-run panel and the centred "can't reach" panel.
+    static let radiusPanel: CGFloat = 16
 
     static let sidebarRow: CGFloat = 34
+    /// The sidebar's own inset, and a row's inset inside it: text starts at 20.
+    static let sidebarInset: CGFloat = 12
+    static let sidebarRowInset: CGFloat = 8
+    static let sidebarCountLane: CGFloat = 28
     static let swatch: CGFloat = 12
     static let outlineWidth: CGFloat = 2
+    /// A transcript-only card's rim. A card whose notes failed takes the full `outlineWidth`.
+    static let rimWidth: CGFloat = 1.5
+    /// Title to subtitle to strip to grid on Home.
+    static let homeSectionGap: CGFloat = 22
+    /// Above the Home title: 22 of pane padding and 14 of the title row's own.
+    static let homeTop: CGFloat = 36
     static let dash: [CGFloat] = [6, 4]
     static let selectionGap: CGFloat = 3
     static let selectionRing: CGFloat = 2
+
+    /// A control that cannot be pressed, on the reading pane's toolbar.
+    static let disabledOpacity: Double = 0.55
 
     static let cardGap: CGFloat = 12
     static let cardGapNarrow: CGFloat = 10

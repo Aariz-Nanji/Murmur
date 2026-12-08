@@ -9,20 +9,31 @@ import SwiftUI
 
 /// A dark chip that names a state in words: "New version failed", "Transcript only".
 struct LectureStateChip: View {
-    let text: String
-    var showsAlertGlyph = false
+    let chip: LectureCardContent.Chip
+    /// The card column's size: 12/16 with 8 of side padding.
+    var compact = false
+
+    /// 12/16 medium: the chip on a narrow card. The tokens name only the 13/17 chip.
+    private static let compactStyle = PastelTextStyle(12, 16, weight: 500)
 
     var body: some View {
         HStack(spacing: 6) {
-            if showsAlertGlyph {
+            switch chip.glyph {
+            case .none:
+                EmptyView()
+            case .alert:
                 Image(systemName: "exclamationmark.circle")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: compact ? 12 : 13, weight: .medium))
+                    .accessibilityHidden(true)
+            case .working:
+                Image(systemName: "ellipsis")
+                    .font(.system(size: compact ? 11 : 12, weight: .bold))
                     .accessibilityHidden(true)
             }
-            Text(verbatim: text).pastelText(PastelType.chip)
+            Text(verbatim: chip.text).pastelText(compact ? Self.compactStyle : PastelType.chip)
         }
         .foregroundStyle(LibraryPalette.textPrimary)
-        .padding(.horizontal, 9)
+        .padding(.horizontal, compact ? 8 : 9)
         .padding(.vertical, 3)
         .background(
             RoundedRectangle(cornerRadius: LibraryMetrics.radiusChip, style: .continuous)
@@ -75,7 +86,7 @@ struct LibrarySegmentedControl: View {
                         .pastelText(PastelType.buttonSmall)
                         .foregroundStyle(foreground(isSelected: isSelected, isEnabled: segment.isEnabled))
                         .padding(.horizontal, 14)
-                        .frame(height: 32)
+                        .frame(height: 30)
                         .background(
                             RoundedRectangle(cornerRadius: LibraryMetrics.radiusSegmentInner, style: .continuous)
                                 .fill(isSelected ? LibraryPalette.textPrimary : .clear)
@@ -84,12 +95,13 @@ struct LibrarySegmentedControl: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!segment.isEnabled)
+                .opacity(segment.isEnabled ? 1 : LibraryMetrics.disabledOpacity)
                 .help(segment.help ?? segment.title)
                 .accessibilityLabel(segment.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(4)
+        .padding(3)
         .background(
             RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl, style: .continuous)
                 .fill(LibraryPalette.control)
@@ -97,9 +109,53 @@ struct LibrarySegmentedControl: View {
     }
 
     private func foreground(isSelected: Bool, isEnabled: Bool) -> Color {
-        if isSelected { return LibraryPalette.inkOnCard }
-        // Tertiary, not quiet: quiet measures 4.44:1 on a control.
-        return isEnabled ? LibraryPalette.textPrimary : LibraryPalette.textTertiary
+        isSelected ? LibraryPalette.inkOnCard : LibraryPalette.textPrimary
+    }
+}
+
+// MARK: - Toolbar button
+
+/// A reading-pane toolbar button: 40pt tall at radius 12 on `#3B3B3B`, 14/18 medium, with an
+/// optional line glyph. Dimmed to 55% when it cannot be pressed, as the boards draw it.
+///
+/// The Library's own, so the onboarding `PastelButton` (32pt, radius 10) is left as it is.
+struct LibraryToolbarButton: View {
+    let title: String
+    var systemImage: String?
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 13, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: title).pastelText(PastelType.button).lineLimit(1)
+            }
+            .foregroundStyle(LibraryPalette.textPrimary)
+            .padding(.horizontal, systemImage == nil ? 16 : 14)
+            .frame(height: 40)
+            .background(
+                RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl, style: .continuous)
+                    .fill(isEnabled && isHovering ? LibraryPalette.controlHover : LibraryPalette.control)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl))
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : LibraryMetrics.disabledOpacity)
+        .focusable()
+        .focused($isFocused)
+        .focusEffectDisabled()
+        .onKeyPress(.space) { action(); return .handled }
+        .overlay { SelectionRing(radius: LibraryMetrics.radiusControl).opacity(isFocused ? 1 : 0) }
+        .onHover { isHovering = $0 }
+        .accessibilityLabel(title)
     }
 }
 
@@ -118,6 +174,8 @@ struct LibraryBanner: View {
     let message: String
     var primary: Action?
     var secondary: Action?
+    /// The Home banner puts its one button at the trailing end instead of under the words.
+    var actionsTrailing = false
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
@@ -139,7 +197,7 @@ struct LibraryBanner: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if primary != nil || secondary != nil {
+                if !actionsTrailing, primary != nil || secondary != nil {
                     HStack(spacing: 8) {
                         if let primary {
                             PastelButton(primary.title, action: primary.perform).pastelButton(.primary)
@@ -149,10 +207,14 @@ struct LibraryBanner: View {
                                 .buttonStyle(BannerSecondaryButtonStyle())
                         }
                     }
-                    .padding(.top, 10)
+                    .padding(.top, 8)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if actionsTrailing, let primary {
+                PastelButton(primary.title, action: primary.perform).pastelButton(.primary).fixedSize()
+            }
         }
         .padding(.vertical, 18)
         .padding(.horizontal, 20)
@@ -187,11 +249,25 @@ private struct BannerSecondaryButtonStyle: ButtonStyle {
 /// looping motion.
 struct SkeletonCard: View {
     let height: CGFloat
+    /// Widths, as fractions of the card, of the `#3B3B3B` bars standing in for a title.
+    var bars: [CGFloat] = []
 
     var body: some View {
         RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
             .fill(LibraryPalette.raised)
             .frame(height: height)
+            .overlay(alignment: .topLeading) {
+                GeometryReader { proxy in
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(bars.enumerated()), id: \.offset) { _, fraction in
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(LibraryPalette.control)
+                                .frame(width: max(0, (proxy.size.width - 40) * fraction), height: 16)
+                        }
+                    }
+                    .padding(20)
+                }
+            }
             .accessibilityHidden(true)
     }
 }
