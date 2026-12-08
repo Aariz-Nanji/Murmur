@@ -19,11 +19,17 @@ struct PermissionsSettingsSection: View {
 
     private var permissions: PermissionsManager { state.engine.permissions }
 
+    private static let intro = "Microphone, Accessibility and Input Monitoring are what dictation needs. Screen Recording is only for recording classes. Murmur notices when you change one; Screen Recording takes effect after Murmur reopens."
+
     var body: some View {
-        SettingsGroup(
-            "Permissions",
-            footnote: "Microphone, Accessibility and Input Monitoring are what dictation needs. Screen Recording is only for recording classes. Murmur notices when you change one; Screen Recording takes effect after Murmur reopens."
-        ) {
+        // The board opens with the sentence and has no group title: the tab already says it.
+        Text(verbatim: Self.intro)
+            .font(PastelType.popoverBody.font)
+            .foregroundStyle(PastelCards.textSecondary)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 4)
+        SettingsGroup {
             ForEach(PermissionRowModel.all(from: permissions)) { row in
                 PermissionSettingsRow(row: row) { action in
                     Task { await permissions.perform(action, for: row.pane) }
@@ -47,7 +53,7 @@ private struct PermissionSettingsRow: View {
 
     var body: some View {
         SettingsRow(row.title, detail: row.why) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 // Words and a glyph, never a colour: D has no green or amber. A permission that
                 // is in force reads in white; one that still needs something reads quieter and
                 // has its button beside it.
@@ -56,12 +62,23 @@ private struct PermissionSettingsRow: View {
                     isQuiet: !row.condition.isEffective
                 )
                 .accessibilityLabel("\(row.title): \(row.statusText)")
-                ForEach(row.actions, id: \.title) { action in
-                    PastelButton(action.title(for: row.pane)) { perform(action) }
-                        .pastelButton(action == row.actions.first ? .primary : .secondary)
-                        .fixedSize()
-                        .help(help(for: action))
+                .frame(width: 130, alignment: .leading)
+                HStack(spacing: 8) {
+                    ForEach(row.actions, id: \.title) { action in
+                        PastelButton(action.title(for: row.pane)) { perform(action) }
+                            .pastelButton(action == row.actions.first ? .primary : .secondary)
+                            .fixedSize()
+                            .help(help(for: action))
+                    }
+                    if row.actions.isEmpty {
+                        // In force already: the pane is still one click away, quietly.
+                        PastelButton(PermissionAction.takeMeThere.title) { perform(.takeMeThere) }
+                            .pastelButton(.tertiary)
+                            .fixedSize()
+                            .help(help(for: .takeMeThere))
+                    }
                 }
+                .frame(minWidth: 176, alignment: .trailing)
             }
         }
     }
