@@ -39,14 +39,24 @@ public final class AppState {
     /// Whether a meeting recording is running, for the menu bar.
     public var isRecordingMeeting = false
 
+    /// Whether this Mac holds a device key, for the menu-bar icon.
+    ///
+    /// A stored copy because the answer is a Keychain read, which an icon redrawn on every state
+    /// change must not repeat. Assumed true until `start()` reads it, so nothing reads the
+    /// Keychain before launch has decided to; kept current by `connectedToServer()` and
+    /// `disconnectFromServer()`, the only two ways the key changes.
+    public private(set) var isMacConnected = true
+
     /// When the meeting now being recorded started, and which app it was in.
     ///
     /// Captured at the click rather than recomputed at Stop, because a class is named for when it
     /// *began*: a second `Date()` at Stop would call a nine o'clock lecture "10:30". The phone had
     /// exactly this bug and fixed it with `CapturePlan`; this is the same decision, made at the
     /// same moment, for a capture that has no plan screen to hold it.
-    private var meetingStartedAt: Date?
-    private var meetingAppName: String?
+    ///
+    /// Readable so the menu-bar popover can say where the recording came from and when it began.
+    public private(set) var meetingStartedAt: Date?
+    public private(set) var meetingAppName: String?
 
     // MARK: - Reaching the server
 
@@ -126,6 +136,7 @@ public final class AppState {
         // that window straight after this, and settling `.accessory` here only to flip to
         // `.regular` a moment later is the race that left first launch with no Dock icon.
         applyActivationPolicy(openWindows: isShowingOnboarding ? [.onboarding] : nil)
+        isMacConnected = MacEnrolment.isEnrolled
         engine.start()
         meetingWatcher.start()
         recoverMeetings()
@@ -177,6 +188,9 @@ public final class AppState {
         meetingPromptController.onStopRecording = { [weak self] in
             Task { await self?.stopMeetingRecording() }
         }
+        meetingPromptController.onOpenScreenRecordingSettings = { [weak self] in
+            self?.engine.permissions.openScreenRecordingSettings()
+        }
         meetingPromptController.onPresentationChange = { [weak self] presentation in
             guard let self else { return }
             self.meetingPanel.show(presentation) { [weak self] action in
@@ -222,10 +236,7 @@ public final class AppState {
             murmurLog(.error, Log.audio, "audio",
                       "meeting recording needs Screen Recording, which is not granted")
             meetingWatcher.allowAnotherOffer()
-            meetingPromptController.showProblem(
-                title: MeetingPromptText.noScreenRecordingTitle,
-                detail: MeetingPromptText.noScreenRecordingBody
-            )
+            meetingPromptController.showScreenRecordingNeeded()
             return
         }
 
@@ -249,6 +260,15 @@ public final class AppState {
                 )
             }
         }
+    }
+
+    /// The popover's "Start recording" (user decision: the detector misses some calls).
+    ///
+    /// A click, like the offer's Record, and it takes the same path: `MeetingPromptController`
+    /// checks the disk, then calls `startMeetingRecording`, which asks for Screen Recording at
+    /// the click. Never called by anything automatic.
+    public func startManualRecording() {
+        meetingPromptController.startManually()
     }
 
     public func stopMeetingRecording() async {
@@ -317,6 +337,7 @@ public final class AppState {
     /// references. Adoption is exactly the mechanism for that, and connecting is the moment it
     /// becomes possible, so it runs here rather than only at the next launch.
     public func connectedToServer() {
+        isMacConnected = MacEnrolment.isEnrolled
         recoverMeetings()
     }
 
@@ -330,6 +351,7 @@ public final class AppState {
     /// screen so the window agrees.
     public func disconnectFromServer() {
         MacEnrolment.signOut()
+        isMacConnected = false
         syncCache.clear()
         waitingMeetings = []
         murmurLog(.info, Log.app, "app", "this Mac was disconnected from Murmur")

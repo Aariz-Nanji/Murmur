@@ -28,20 +28,25 @@ struct UpdateSettingsSection: View {
     var updater: AppUpdater = .shared
 
     var body: some View {
-        Section(UpdateText.sectionTitle) {
-            if updater.isConfigured {
-                Toggle(UpdateText.automaticToggle, isOn: Binding(
+        if updater.isConfigured {
+            SettingsGroup(UpdateText.sectionTitle) {
+                SettingsToggleRow(UpdateText.automaticToggle, isOn: Binding(
                     get: { updater.automaticallyChecksForUpdates },
                     set: { updater.setAutomaticallyChecksForUpdates($0) }
                 ))
-                LabeledContent(UpdateText.version()) {
-                    CheckForUpdatesButton(updater: updater)
+                SettingsRow(UpdateText.version()) {
+                    PastelButton(UpdateText.checkForUpdates) { updater.checkForUpdates() }
+                        .pastelButton(.secondary)
+                        .disabled(!updater.canCheckForUpdates)
                 }
-            } else {
-                LabeledContent("Version", value: UpdateText.version())
-                Text(UpdateText.notConfigured)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            }
+        } else {
+            SettingsGroup(UpdateText.sectionTitle) {
+                SettingsRow("Version", detail: UpdateText.notConfigured) {
+                    Text(verbatim: UpdateText.version())
+                        .font(PastelChrome.settingsValue.monospacedDigit())
+                        .foregroundStyle(PastelCards.textTertiary)
+                }
             }
         }
     }

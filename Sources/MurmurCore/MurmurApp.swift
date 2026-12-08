@@ -12,6 +12,7 @@ public struct MurmurApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var state = AppState.shared
     @State private var updater = AppUpdater.shared  // created here so Sparkle starts at launch
+    @State private var icon = MenuBarIconDriver.shared
 
     public init() {}
 
@@ -19,9 +20,14 @@ public struct MurmurApp: App {
         MenuBarExtra {
             MenuBarView(state: state)
         } label: {
-            Image(systemName: state.engine.state.menuBarSymbol)
-                .accessibilityLabel("Murmur")
+            // Icon 4 as a template image, so the menu bar tints it (see MenuBarIcon.swift). The
+            // status item's spoken title is set by `MenuBarIconDriver`: SwiftUI titles it
+            // "Murmur" whatever this label says.
+            Image(nsImage: MenuBarIconArt.image(icon.frame))
+                .accessibilityLabel(icon.frame.state.accessibilityLabel)
         }
+        // A window, not a menu: the popover draws cards, stages and a timer (Design D).
+        .menuBarExtraStyle(.window)
         // In the app's File menu while the Library has given Murmur one. Opens the same export
         // sheet as Settings → Drive, on the Library window.
         .commands {
@@ -60,7 +66,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let appIcon = AppState.shared.settings.appIcon
         if !appIcon.isDefault { AppIconDock.apply(appIcon) }
 
+        #if DEBUG
+        // Draws every menu-bar surface and state to PNGs and quits, starting nothing else.
+        if DesignSnapshots.runIfAsked() { return }
+        #endif
+
+        // A second copy of Murmur beside the installed one, for checking the status item: no
+        // hotkeys, meeting watcher, model, outbox or Keychain, since all of those are shared by
+        // bundle id with the installed copy (a differently signed build reading the device key
+        // raises a Keychain prompt, and two drains of one outbox race). Only the menu bar item.
+        if ProcessInfo.processInfo.environment["MURMUR_DEBUG_MENUBAR_ONLY"] != nil {
+            murmurLog(.info, Log.app, "app", "MURMUR_DEBUG_MENUBAR_ONLY: status item only")
+            MenuBarIconDriver.shared.start(following: AppState.shared)
+            return
+        }
+
         AppState.shared.start()
+        MenuBarIconDriver.shared.start(following: AppState.shared)
 
         // Exports advance only while Murmur is open, so one left going at quit carries on now
         // rather than when the Drive tab or the Library next opens.
@@ -120,17 +142,6 @@ extension Bundle {
 }
 
 extension DictationEngine.State {
-    /// The menu bar glyph for each state (FR-6).
-    var menuBarSymbol: String {
-        switch self {
-        case .idle: return "mic"
-        case .recording: return "mic.fill"
-        case .transcribing, .inserting: return "waveform"
-        case .empty: return "mic.slash"
-        case .error: return "exclamationmark.triangle"
-        }
-    }
-
     var summary: String {
         switch self {
         case .idle: return "Ready"
