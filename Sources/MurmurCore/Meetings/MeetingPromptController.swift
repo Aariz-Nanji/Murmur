@@ -27,6 +27,8 @@ public final class MeetingPromptController {
         case notNow
         case never(bundleID: String)
         case stopRecording
+        /// Opens Privacy & Security › Screen Recording. Starts nothing.
+        case openScreenRecordingSettings
         case dismiss
 
         public var label: String {
@@ -36,15 +38,38 @@ public final class MeetingPromptController {
             case .notNow: return MeetingPromptText.notNow
             case .never(let bundleID): return MeetingPromptText.neverButton(for: bundleID)
             case .stopRecording: return MeetingPromptText.stopRecording
+            case .openScreenRecordingSettings: return PermissionAction.takeMeThere.title
             case .dismiss: return MeetingPromptText.dismiss
             }
         }
     }
 
     public struct Presentation: Equatable, Sendable {
+        /// What the panel is for, so the view can draw an offer (which expires) differently from
+        /// a message that has to be read.
+        public enum Kind: Equatable, Sendable {
+            case offer
+            case problem
+        }
+
         public let title: String
         public let body: String
         public let actions: [Action]
+        public var kind: Kind = .problem
+        /// How long the panel stays up unanswered, for the view's shrinking rule. `nil` means it
+        /// does not expire. Filled in by `present`, which is also what arms the timer.
+        public var expiresAfter: TimeInterval?
+
+        public init(
+            title: String, body: String, actions: [Action], kind: Kind = .problem,
+            expiresAfter: TimeInterval? = nil
+        ) {
+            self.title = title
+            self.body = body
+            self.actions = actions
+            self.kind = kind
+            self.expiresAfter = expiresAfter
+        }
 
         /// Everything the user reads, so a test can check the whole panel rather than the title.
         public var allText: [String] { [title, body] + actions.map(\.label) }
@@ -85,6 +110,8 @@ public final class MeetingPromptController {
     public var onStartRecording: (@MainActor (String?) -> Void)?
     public var onStopRecording: (@MainActor () -> Void)?
     public var onSuppress: (@MainActor (String) -> Void)?
+    /// "Take me there" on the missing-permission message.
+    public var onOpenScreenRecordingSettings: (@MainActor () -> Void)?
     /// The view's hook: called with whatever should now be on screen, `nil` to take it away.
     public var onPresentationChange: (@MainActor (Presentation?) -> Void)?
 
@@ -127,7 +154,8 @@ public final class MeetingPromptController {
             Presentation(
                 title: MeetingPromptText.title(for: bundleID),
                 body: MeetingPromptText.body,
-                actions: [.record, .notNow, .never(bundleID: bundleID)]
+                actions: [.record, .notNow, .never(bundleID: bundleID)],
+                kind: .offer
             ),
             expiresAfter: timeout
         )
@@ -160,6 +188,37 @@ public final class MeetingPromptController {
         )
     }
 
+    /// Recording a class needs Screen Recording and this Mac has not granted it.
+    ///
+    /// Its own method rather than `showProblem`, because it is the one problem with somewhere to
+    /// send the user: "Take me there" opens the exact pane. The panel stays up afterwards, since
+    /// its last sentence is the instruction to quit and reopen Murmur.
+    public func showScreenRecordingNeeded() {
+        present(
+            Presentation(
+                title: MeetingPromptText.noScreenRecordingTitle,
+                body: MeetingPromptText.noScreenRecordingBody,
+                actions: [.openScreenRecordingSettings, .dismiss]
+            ),
+            expiresAfter: nil
+        )
+    }
+
+    // MARK: - The manual start
+
+    /// The popover's "Start recording" (user decision: the detector misses some calls).
+    ///
+    /// **A click, like the offer's Record, and through the same door**: the disk check, then
+    /// `onStartRecording`. Nothing automatic may call this. With an offer on screen it answers
+    /// that offer, so the class keeps the app's name; otherwise there is no app to name.
+    public func startManually() {
+        guard !isRecording() else { return }
+        // Something that must be read is on screen (a failing recording, a missing permission).
+        // A second Start must not sweep it away.
+        guard presentation == nil || currentExpires else { return }
+        recordIfThereIsRoom()
+    }
+
     // MARK: - The click
 
     public func perform(_ action: Action) {
@@ -183,6 +242,8 @@ public final class MeetingPromptController {
         case .stopRecording:
             dismiss()
             onStopRecording?()
+        case .openScreenRecordingSettings:
+            onOpenScreenRecordingSettings?()
         case .dismiss:
             dismiss()
         }
@@ -244,6 +305,8 @@ public final class MeetingPromptController {
         timer?.invalidate()
         timer = nil
         generation += 1
+        var presentation = presentation
+        presentation.expiresAfter = seconds
         self.presentation = presentation
         currentExpires = seconds != nil
         onPresentationChange?(presentation)

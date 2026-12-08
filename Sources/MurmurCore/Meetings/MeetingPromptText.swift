@@ -82,7 +82,7 @@ public enum MeetingPromptText {
     public static let notConnectedTitle = "This Mac is not connected to Murmur yet"
     public static let notConnectedBody =
         "The recording is saved on this Mac, but it cannot be written up until this Mac is "
-        + "connected to your account. Open Settings → Account to connect it, and this class will "
+        + "connected to your account. Open Settings → This Mac to connect it, and this class will "
         + "be picked up."
 
     // MARK: - The permission the lecture actually needs

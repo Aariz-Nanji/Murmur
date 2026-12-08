@@ -380,4 +380,115 @@ final class MeetingPromptTests: XCTestCase {
             XCTAssertFalse(text.contains("is being"), phrase)
         }
     }
+
+    // MARK: - The manual start (user decision: the detector misses some calls)
+
+    /// The popover's Start recording is a click like the offer's Record, and goes through the same
+    /// door. With no offer on screen there is no app to name.
+    func testAManualStartRecordsOnTheClickAndNamesNoApp() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+
+        controller.startManually()
+
+        XCTAssertEqual(spy.starts, 1)
+        XCTAssertEqual(spy.startedFor, [nil])
+        XCTAssertNil(controller.presentation)
+    }
+
+    /// Pressing Start while an offer is up is an answer to that offer, so the class keeps its name.
+    func testAManualStartWhileAnOfferIsUpAnswersThatOffer() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+        controller.offer(bundleID: "us.zoom.xos")
+
+        controller.startManually()
+
+        XCTAssertEqual(spy.startedFor, ["us.zoom.xos"])
+        XCTAssertNil(controller.presentation, "the offer is answered, not left to expire")
+    }
+
+    func testAManualStartGetsTheSameDiskCheckAsTheOffer() {
+        let spy = Spy()
+        let controller = makeController(freeBytes: 250_000_000, spy: spy)
+
+        controller.startManually()
+
+        XCTAssertEqual(spy.starts, 0, "a lecture that cannot fit must not be started silently")
+        XCTAssertEqual(controller.presentation?.title, MeetingPromptText.noRoomTitle)
+
+        controller.perform(.recordAnyway)
+        XCTAssertEqual(spy.starts, 1)
+    }
+
+    func testAManualStartDoesNothingWhileAlreadyRecording() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+        spy.recording = true
+
+        controller.startManually()
+
+        XCTAssertEqual(spy.starts, 0)
+        XCTAssertNil(controller.presentation)
+    }
+
+    /// A warning that must be read is not swept away by a second Start.
+    func testAManualStartDoesNotPaintOverALiveWriteFailureWarning() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+        controller.showWriteFailure("The disk is full.")
+
+        controller.startManually()
+
+        XCTAssertEqual(spy.starts, 0)
+        XCTAssertEqual(controller.presentation?.title, MeetingPromptText.writeFailureTitle)
+    }
+
+    // MARK: - What the panel is told about time
+
+    /// The panel draws the offer's 30 seconds as a shrinking rule; a message that must be read
+    /// has none.
+    func testOnlyAnOfferCarriesATimeout() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+
+        controller.offer(bundleID: "us.zoom.xos")
+        XCTAssertEqual(controller.presentation?.expiresAfter, 30)
+        XCTAssertEqual(controller.presentation?.kind, .offer)
+
+        controller.showProblem(title: "t", detail: "d")
+        XCTAssertNil(controller.presentation?.expiresAfter)
+        XCTAssertEqual(controller.presentation?.kind, .problem)
+    }
+
+    // MARK: - No Screen Recording permission
+
+    func testTheMissingPermissionMessageOffersTheWayThereAndSaysNothingWasRecorded() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+
+        controller.showScreenRecordingNeeded()
+
+        let presentation = controller.presentation
+        XCTAssertEqual(presentation?.title, MeetingPromptText.noScreenRecordingTitle)
+        XCTAssertEqual(presentation?.actions, [.openScreenRecordingSettings, .dismiss])
+        XCTAssertEqual(MeetingPromptController.Action.openScreenRecordingSettings.label, "Take me there")
+        XCTAssertTrue(presentation?.body.contains("Nothing has been recorded.") ?? false)
+        XCTAssertNil(presentation?.expiresAfter, "it has to be read, so it does not expire")
+    }
+
+    /// The panel stays up after the button: its last sentence is the instruction to reopen Murmur.
+    func testTakeMeThereOpensSystemSettingsAndRecordsNothing() {
+        let spy = Spy()
+        let controller = makeController(spy: spy)
+        var opened = 0
+        controller.onOpenScreenRecordingSettings = { opened += 1 }
+        controller.showScreenRecordingNeeded()
+
+        controller.perform(.openScreenRecordingSettings)
+
+        XCTAssertEqual(opened, 1)
+        XCTAssertEqual(spy.starts, 0)
+        XCTAssertNotNil(controller.presentation)
+    }
 }
