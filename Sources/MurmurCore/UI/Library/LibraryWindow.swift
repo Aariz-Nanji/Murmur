@@ -1,22 +1,33 @@
 import MurmurKit
 import SwiftUI
 
-/// The Library window: folders, that folder's lectures, the selected lecture's note.
+/// The Library window in Design D · Pastel Cards.
 ///
-/// A `NavigationSplitView` and not a hand-built `HSplitView`, which is piece 4 of the design: it
-/// gives the native sidebar material, draggable and remembered column widths, keyboard navigation
-/// between panes and VoiceOver behaviour, none of it written. An `HSplitView` of three hand-styled
-/// columns would match the artboard's flat `paperRaised` sidebar slightly better and would cost every
-/// one of those things.
+/// Two layouts over one model. With no lecture open, **Home**: the sidebar and a full-width
+/// masonry grid of cards under an in-progress strip. With a lecture open, the grid narrows to a
+/// 388pt **card column** beside a dark **reading pane**.
 ///
-/// `public` because `WindowPresenter` builds it, and the presenter is `public` so the app target
-/// can reach it.
+/// A plain `HStack` of hand-drawn panes rather than a `NavigationSplitView`. D's sidebar is a
+/// flat `#1C1C1C` at a fixed 232pt with its own rounded selection, the card column is not a split
+/// column, and the reading pane carries its own toolbar row; the split view's material, accent
+/// selection and titlebar toolbar are each something D draws differently. The cost is the
+/// draggable sidebar divider, which D does not draw. Keyboard and VoiceOver paths are kept by
+/// making every row and card a focusable button.
+///
+/// Dark only: the window is pinned to Dark Aqua here, so the titlebar, scrollers and any system
+/// control drawn inside (the Drive sheets, context menus) match the charcoal ground whatever the
+/// system appearance is.
+///
+/// `public` because `WindowPresenter` builds it.
 public struct LibraryWindow: View {
 
     private let model: LibraryModel
-    private let palette = MurmurPalette.warm
+    /// Recordings still on this Mac, for the in-progress strip. Read inside `body`, so the strip
+    /// follows `AppState.waitingMeetings` as it changes.
+    private let waiting: @MainActor () -> [QueuedCapture]
+    private let refreshWaiting: @MainActor () async -> Void
     /// The Drive export's model, shared with Settings and the menu command.
-    @Bindable private var drive = DriveSettingsModel.shared
+    @Bindable private var drive: DriveSettingsModel
 
     @State private var showsSingleExport = false
     /// The folder a sidebar "Drive folder…" or "Export Folder…" is about.
@@ -29,42 +40,73 @@ public struct LibraryWindow: View {
         var id: String { "\(kind)-\(folder.id)" }
     }
 
-    public init(model: LibraryModel) {
+    /// The app passes only the model. The other three default to the app's own state and exist
+    /// so the window can be drawn over fixtures, with no keychain, outbox or network behind it.
+    public init(
+        model: LibraryModel,
+        drive: DriveSettingsModel = .shared,
+        waiting: @escaping @MainActor () -> [QueuedCapture] = { AppState.shared.waitingMeetings },
+        refreshWaiting: @escaping @MainActor () async -> Void = { await AppState.shared.refreshWaiting() }
+    ) {
         self.model = model
+        self.drive = drive
+        self.waiting = waiting
+        self.refreshWaiting = refreshWaiting
     }
 
     public var body: some View {
-        NavigationSplitView {
+        HStack(spacing: 0) {
             FolderSidebar(
                 rows: model.sidebarRows,
+                unfiledRow: model.unfiledRow,
                 state: model.folders,
-                selection: sidebarSelection,
+                selection: model.selection,
+                onSelect: select,
                 onRetry: { Task { await model.reloadFolders() } },
                 exportFooter: drive.sidebarFooter,
                 onExportFooter: { drive.librarySheet = .progress },
                 onDriveFolder: { id in openFolderSheet(.pairing, id) },
                 onExportFolder: { id in openFolderSheet(.export, id) }
             )
-            .navigationSplitViewColumnWidth(min: 200, ideal: 248, max: 320)
-        } content: {
-            LectureList(
-                heading: model.listHeading,
-                captures: model.captures,
-                selectedCaptureId: captureSelection,
-                onRetry: { Task { await model.reloadCaptures() } }
-            )
-            .navigationSplitViewColumnWidth(min: 300, ideal: 368, max: 460)
-        } detail: {
-            detailPane
-                // 560 so a 42pt title never wraps to three lines, which is what makes the note
-                // header read as a header rather than as a paragraph.
-                .navigationSplitViewColumnWidth(min: 560, ideal: 824)
+
+            if model.selectedCaptureId == nil {
+                HomeGrid(
+                    heading: model.listHeading,
+                    folderTitle: model.selection == .all ? nil : model.listHeading.title,
+                    captures: model.captures,
+                    // Recordings waiting on this Mac are not filed anywhere the window knows of,
+                    // so they show in the whole library and under Unfiled, not inside a folder.
+                    waiting: waitingHere,
+                    folderName: { model.folderName(for: $0) },
+                    folderTint: { model.folderTint(for: $0) },
+                    onOpen: open,
+                    onRetry: { Task { await model.reloadCaptures() } },
+                    onConnect: connect
+                )
+            } else {
+                CardColumn(
+                    heading: model.listHeading,
+                    captures: model.captures,
+                    selectedCaptureId: model.selectedCaptureId,
+                    folderName: { model.folderName(for: $0) },
+                    folderTint: { model.folderTint(for: $0) },
+                    onOpen: open,
+                    onRetry: { Task { await model.reloadCaptures() } },
+                    onConnect: connect
+                )
+                readingPane
+            }
         }
-        .navigationSplitViewStyle(.balanced)
-        .toolbar { toolbar }
+        .frame(minWidth: 1160, minHeight: 600)
+        .background(LibraryPalette.charcoal)
+        .ignoresSafeArea()
+        .background(DarkWindowAppearance())
+        .background(TitlebarAboveContent())
+        .preferredColorScheme(.dark)
         // Picks up an export that was going when Murmur quit: exports advance only while the app
         // is open.
         .task { await drive.refresh() }
+        .task { await refreshWaiting() }
         .sheet(item: $drive.librarySheet) { which in
             DriveExportFlow(
                 model: drive, lectureCount: nil, startsWithProgress: which == .progress,
@@ -81,121 +123,112 @@ public struct LibraryWindow: View {
         }
     }
 
+    // MARK: - Reading pane
+
+    private var readingPane: some View {
+        ReadingPane(
+            detail: model.detail,
+            folderName: model.folderName(for: openFolderId),
+            tint: model.folderTint(for: openFolderId),
+            isShowingTranscript: model.isShowingTranscript,
+            transcript: model.transcript,
+            canRegenerate: model.canRegenerate,
+            isWritingNotes: model.isWritingNotes,
+            regenerationNote: model.regeneration.note,
+            onShowTranscript: { model.isShowingTranscript = $0 },
+            onRegenerate: { Task { await model.regenerate() } },
+            onRetry: { Task { await model.select(captureId: model.selectedCaptureId) } },
+            onConnect: connect,
+            onClose: { Task { await model.select(captureId: nil) } },
+            exportControl: { exportControl }
+        )
+    }
+
+    /// The open lecture's folder: from the loaded note, or from its card while the note loads, so
+    /// the pane is already in the right pastel before the fetch answers.
+    private var openFolderId: String? {
+        if let detail = model.detail.value { return detail.folderId }
+        return model.captures.value?.first { $0.id == model.selectedCaptureId }?.folderId
+    }
+
+    /// Shown only with a lecture loaded: with none there is nothing for it to export, and
+    /// exporting everything is the menu command's and Settings' job.
+    @ViewBuilder
+    private var exportControl: some View {
+        if let detail = model.detail.value {
+            PastelButton(DriveExportText.exportToolbarButton) { showsSingleExport = true }
+                .pastelButton(.secondary)
+                .help(DriveExportText.exportToDriveMenuItem)
+                .popover(isPresented: $showsSingleExport, arrowEdge: .bottom) {
+                    SingleExportPopover(
+                        drive: drive, library: model, captureId: detail.id, title: detail.title
+                    )
+                }
+        }
+    }
+
+    // MARK: - Actions
+
+    private var waitingHere: [QueuedCapture] {
+        switch model.selection {
+        case .all, .unfiled: return waiting()
+        case .folder: return []
+        }
+    }
+
+    /// Choosing a slice of the library. Choosing the one already showing closes the open lecture,
+    /// which is how a sidebar click gets back to Home.
+    private func select(_ selection: LibrarySelection) {
+        Task {
+            if selection == model.selection {
+                if model.selectedCaptureId != nil { await model.select(captureId: nil) }
+            } else {
+                await model.select(selection)
+            }
+        }
+    }
+
+    private func open(_ captureId: String) {
+        guard captureId != model.selectedCaptureId else { return }
+        Task { await model.select(captureId: captureId) }
+    }
+
+    /// "Connect this Mac…" goes to Settings, where this Mac is registered.
+    private func connect() {
+        WindowPresenter.settings.show()
+    }
+
     private func openFolderSheet(_ kind: FolderSheet.Kind, _ folderId: String) {
         guard let folder = model.folders.value?.first(where: { $0.id == folderId }) else { return }
         folderSheet = FolderSheet(kind: kind, folder: folder)
     }
+}
 
-    @ViewBuilder
-    private var detailPane: some View {
-        switch model.detail {
-        case .idle:
-            // Nothing selected. The home pane, drawn from the lecture list the window already has
-            // — so it costs no call and says something true the moment the list arrives. Nil, not
-            // `[]`, until it has: a list that is loading or failed is not an empty library.
-            HomePane(
-                captures: model.captures.value,
-                folderName: { model.folderName(for: $0) },
-                onSelect: { id in Task { await model.select(captureId: id) } }
-            )
-        case .loading:
-            centred { ProgressView().controlSize(.small) }
-        case .failed(let failure):
-            centred {
-                VStack(spacing: 12) {
-                    Text(verbatim: failure)
-                        .foregroundStyle(palette.inkDarkMuted)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                    // Retries the one pane that failed. The sidebar and the list keep whatever
-                    // they have, which is the point of three load states: a window that blanks on
-                    // a dropped connection throws away a note the user was mid-way through.
-                    Button("Retry") {
-                        Task { await model.select(captureId: model.selectedCaptureId) }
-                    }
-                    .buttonStyle(.plain)
-                    // The drawn accent pill rather than a stock bordered style. It was made
-                    // explicit when the window still followed the system appearance, and a
-                    // stock button drew a near-white label on a near-white pill in Dark Mode;
-                    // the window now pins the light appearance (`WindowPresenter`'s
-                    // `pinsLightAppearance`), and this style reads on the paper either way.
-                    .foregroundStyle(palette.accentInk)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(palette.accent))
-                }
-            }
-        case .loaded(let detail):
-            NoteDetailPane(
-                detail: detail,
-                folderName: model.folderName(for: detail.folderId),
-                isShowingTranscript: model.isShowingTranscript,
-                regenerationNote: model.regeneration.note
-            )
-        }
-    }
+/// Keeps the window's own titlebar (the traffic lights) in front of the Library's content.
+///
+/// The Library draws under a transparent titlebar (`.fullSizeContentView`). With the content
+/// installed through `contentViewController`, AppKit leaves the hosting view *after* the titlebar
+/// container in the frame view's subviews, so the charcoal panes paint over the close, minimise
+/// and zoom buttons: present, enabled, and invisible. Re-sorting the frame's subviews puts the
+/// titlebar last, which is where a full-size content window normally has it. Sorting is public
+/// API and moves nothing if the order is already right.
+private struct TitlebarAboveContent: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
 
-    /// The two controls the artboard drew 20 from the top of the detail pane — which is the
-    /// titlebar band, so they belong to the toolbar rather than to the pane's body.
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            // **Disabled with a reason, never hidden.** A control that disappears says nothing
-            // about why, and "still syncing" and "there isn't one" are different answers to the
-            // same click — which is what `LibraryModel.transcript` carries.
-            Button(model.isShowingTranscript ? "Note" : "Transcript") {
-                model.isShowingTranscript.toggle()
-            }
-            .disabled(!model.transcript.isAvailable)
-            .help(model.transcript.reason ?? "Read the transcript instead of the note")
-
-            Button("Regenerate") {
-                Task { await model.regenerate() }
-            }
-            .disabled(!model.canRegenerate)
-            .help(model.regeneration.note ?? "Ask for a new set of notes")
-
-            // Shown only with a lecture open: with none there is nothing for it to export, and
-            // exporting everything is the menu command's and Settings' job.
-            if let detail = model.detail.value {
-                Button(DriveExportText.exportToolbarButton) { showsSingleExport = true }
-                    .help(DriveExportText.exportToDriveMenuItem)
-                    .popover(isPresented: $showsSingleExport, arrowEdge: .bottom) {
-                        SingleExportPopover(
-                            drive: drive, library: model, captureId: detail.id, title: detail.title
-                        )
-                    }
+    private final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // After this pass: the content view is still being installed while this runs.
+            DispatchQueue.main.async { [weak self] in
+                guard let frame = self?.window?.contentView?.superview else { return }
+                frame.sortSubviews({ first, second, _ in
+                    let firstIsTitlebar = first.className.contains("Titlebar")
+                    let secondIsTitlebar = second.className.contains("Titlebar")
+                    if firstIsTitlebar == secondIsTitlebar { return .orderedSame }
+                    return firstIsTitlebar ? .orderedDescending : .orderedAscending
+                }, context: nil)
             }
         }
-    }
-
-    // MARK: - Bindings into an async model
-
-    /// `List(selection:)` wants a `Binding`; the model's setters are `async`. Built by hand rather
-    /// than with `@Bindable` because each set has to start a task, and because the optional a
-    /// sidebar hands back on deselection must be ignored: there is always a selected slice of the
-    /// library, and `All lectures` is it.
-    private var sidebarSelection: Binding<LibrarySelection?> {
-        Binding(
-            get: { model.selection },
-            set: { newValue in
-                guard let newValue else { return }
-                Task { await model.select(newValue) }
-            }
-        )
-    }
-
-    /// Here the nil **is** meaningful: deselecting a lecture closes it and shows the home pane.
-    private var captureSelection: Binding<String?> {
-        Binding(
-            get: { model.selectedCaptureId },
-            set: { newValue in Task { await model.select(captureId: newValue) } }
-        )
-    }
-
-    private func centred<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack { Spacer(); content(); Spacer() }
-            .frame(maxWidth: .infinity)
-            .background(palette.paper)
     }
 }

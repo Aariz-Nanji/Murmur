@@ -1,174 +1,149 @@
 import MurmurKit
 import SwiftUI
 
-/// The middle pane: one card per lecture in the selected folder.
+/// The card column: what the Home grid narrows to while a lecture is open. 388pt wide, two masonry
+/// columns of narrow cards under the folder's title, with a hairline on its right edge.
 ///
-/// Every server string is `Text(verbatim:)`; the only `LocalizedStringKey` here is the app's own
-/// "Retry". A lecture's title is whatever the server stored, which on a Mac recording is derived
-/// from the app that was in front — untrusted enough that markdown interpretation is not something
-/// to leave switched on.
-struct LectureList: View {
+/// The same lectures in the same order as Home, in-progress ones included, so opening a lecture
+/// never makes another one disappear. The open lecture carries the selection ring.
+struct CardColumn: View {
 
     let heading: ListHeading
     let captures: Load<[CaptureSummary]>
-    @Binding var selectedCaptureId: String?
+    let selectedCaptureId: String?
+    let folderName: (String?) -> String?
+    let folderTint: (String?) -> FolderTint
+    let onOpen: (String) -> Void
     let onRetry: () -> Void
+    let onConnect: () -> Void
 
-    /// Not `private`, and that is a compiler requirement rather than a preference: the synthesised
-    /// memberwise initialiser takes the lowest access level of any stored property, so a
-    /// `private let palette` would make `init` private to this file and unreachable from
-    /// `LibraryWindow.swift`. Defaulted, so no caller passes it.
-    let palette = MurmurPalette.warm
-
-    /// Read once per rebuild rather than per row, so every stamp in one pass of the list is
-    /// relative to the same instant — otherwise a list drawn across midnight could say `TODAY` on
-    /// one card and `YESTERDAY` on the one above it for the same lecture.
+    /// Read once per rebuild, so every stamp in one pass is relative to the same instant.
     let now = Date()
+
+    @FocusState private var focusedCard: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            headingRow
+            titleBlock
             content
         }
-        .background(palette.paper)
-        // The drawn 1px right edge. Decoration only: nothing here depends on it being seen.
+        .frame(width: LibraryMetrics.cardColumnWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(LibraryPalette.charcoal)
+        // Decoration only: nothing depends on the divider being seen.
         .overlay(alignment: .trailing) {
-            Rectangle().fill(palette.hairlineLight).frame(width: 1)
+            Rectangle().fill(LibraryPalette.hairline).frame(width: 1).allowsHitTesting(false)
         }
     }
 
-    /// 74 above, which is the drawn inset from the window's top edge — the titlebar is transparent
-    /// and the content runs under it, so the number is literal rather than measured from below the
-    /// chrome.
-    private var headingRow: some View {
-        HStack(alignment: .firstTextBaseline) {
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: heading.title)
-                .murmurText(MurmurType.listHeading)
-                .foregroundStyle(palette.inkDark)
-            Spacer(minLength: 8)
-            // Only when there honestly is one: a folder's count is the server's `captureCount`,
-            // and `All lectures` has none.
-            if let count = heading.count {
-                Text(verbatim: count == 1 ? "1 lecture" : "\(count) lectures")
-                    .murmurText(MurmurType.rowCount)
-                    .foregroundStyle(palette.inkDarkMuted)
+                .libraryText(LibraryType.columnTitle)
+                .foregroundStyle(LibraryPalette.textPrimary)
+                .lineLimit(2)
+                .accessibilityAddTraits(.isHeader)
+            if let count = heading.count ?? captures.value?.count {
+                Text(verbatim: LibraryStateText.lectureCount(count))
+                    .libraryText(LibraryType.cardMeta)
+                    .foregroundStyle(LibraryPalette.textTertiary)
             }
         }
-        .padding(.top, 74)
-        .padding(.bottom, 20)
-        .padding(.horizontal, 24)
+        .padding(.top, 52)
+        .padding(.bottom, 18)
+        .padding(.horizontal, 16)
     }
 
     @ViewBuilder
     private var content: some View {
         switch captures {
         case .idle, .loading:
-            centred { ProgressView().controlSize(.small) }
+            scrolling {
+                MasonryLayout(columns: 2, spacing: LibraryMetrics.cardGapNarrow) {
+                    ForEach(Array([112, 136, 124, 112, 136, 112].enumerated()), id: \.offset) { _, height in
+                        SkeletonCard(height: CGFloat(height))
+                    }
+                }
+                .accessibilityElement()
+                .accessibilityLabel("Loading lectures")
+            }
+
         case .failed(let failure):
-            centred {
-                VStack(spacing: 10) {
-                    Text(verbatim: failure)
-                        .murmurText(MurmurType.homeWorkingDetail)
-                        .foregroundStyle(palette.inkDarkMuted)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Retry", action: onRetry)
-                        .buttonStyle(.plain)
-                        // The drawn accent pill rather than a stock bordered style. It was made
-                        // explicit when the window still followed the system appearance, and a
-                        // stock button drew a near-white label on a near-white pill in Dark Mode;
-                        // the window now pins the light appearance (`WindowPresenter`'s
-                        // `pinsLightAppearance`), and this style reads on the paper either way.
-                        .foregroundStyle(palette.accentInk)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(palette.accent))
-                }
-                .padding(.horizontal, 24)
+            let words = LibraryStateText.failure(
+                message: failure, isNotConnected: LibraryModel.isNotConnected(failure))
+            scrolling {
+                LibraryBanner(
+                    systemImage: words.kind == .notConnected ? "link" : "wifi.slash",
+                    title: words.title,
+                    message: words.body,
+                    primary: LibraryBanner.Action(
+                        title: words.action,
+                        perform: words.kind == .notConnected ? onConnect : onRetry
+                    )
+                )
             }
+
         case .loaded(let items) where items.isEmpty:
-            // Loaded and empty. **Not a spinner and not an error** — "this folder is empty" is a
-            // screen of its own, and the model's `.loaded([])` is what keeps it distinguishable.
-            centred {
-                Text(verbatim: "No lectures in here yet.")
-                    .murmurText(MurmurType.homeWorkingDetail)
-                    .foregroundStyle(palette.inkDarkMuted)
+            scrolling {
+                EmptyCardSlot(
+                    title: LibraryStateText.emptyTitle(folderName: nil),
+                    message: LibraryStateText.emptyBody,
+                    compact: true
+                )
             }
+
         case .loaded(let items):
-            List(selection: $selectedCaptureId) {
-                ForEach(items) { capture in
-                    card(capture)
-                        .tag(capture.id)
-                        .listRowInsets(EdgeInsets(top: 1, leading: 12, bottom: 1, trailing: 12))
-                        .listRowSeparator(.hidden)
-                        // The drawn selected fill, on the drawn radius, rather than the system's
-                        // rectangle. A `List` is still what draws the rows, for the keyboard
-                        // navigation and VoiceOver that piece 4 is unwilling to rewrite.
-                        .listRowBackground(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(capture.id == selectedCaptureId ? palette.paperRaised : .clear)
-                                .padding(.horizontal, 12)
-                        )
+            let order = items.map(\.id)
+            ScrollViewReader { reader in
+                scrolling {
+                    MasonryLayout(columns: 2, spacing: LibraryMetrics.cardGapNarrow) {
+                        ForEach(items) { capture in
+                            LectureCardButton(
+                                content: LectureCardContent(
+                                    capture, folderName: folderName(capture.folderId),
+                                    tint: folderTint(capture.folderId), now: now
+                                ),
+                                size: .narrow,
+                                isSelected: capture.id == selectedCaptureId,
+                                focus: $focusedCard,
+                                onOpen: onOpen
+                            )
+                            .id(capture.id)
+                            .onKeyPress(keys: [.leftArrow, .upArrow]) { _ in
+                                move(in: order, from: capture.id, by: -1)
+                            }
+                            .onKeyPress(keys: [.rightArrow, .downArrow]) { _ in
+                                move(in: order, from: capture.id, by: 1)
+                            }
+                        }
+                    }
+                }
+                // Opened from far down the Home grid, the card would otherwise be off screen.
+                .onAppear {
+                    if let selectedCaptureId { reader.scrollTo(selectedCaptureId, anchor: .center) }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
         }
     }
 
-    /// The tint dot is 6 wide and its lane is exactly that, applied whether or not a folder gives
-    /// it a colour, so the stamps start on one vertical line down the list.
-    private static let dotLane: CGFloat = 6
-    /// Sized for `10h 32m` at the `cardDuration` size (12pt, tabular) with room to spare, so a
-    /// long lecture does not push its own stamp sideways and the durations form one right-hand
-    /// column.
-    private static let durationLane: CGFloat = 64
-
-    private func card(_ capture: CaptureSummary) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                // `forFolder(id:)` and not `derived(from:)`: a capture may genuinely be unfiled,
-                // and `.none` is the answer for that — which is the distinction `Folder`'s own
-                // `displayTint` deliberately does not have.
-                Circle()
-                    .fill(palette.dot(for: FolderTint.forFolder(id: capture.folderId)))
-                    .frame(width: 6, height: 6)
-                    .frame(width: Self.dotLane, alignment: .leading)
-
-                Text(verbatim: CaptureCardText.stamp(for: capture.startedAt, now: now, style: .full))
-                    .murmurText(MurmurType.stamp)
-                    .foregroundStyle(palette.inkDarkMuted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text(verbatim: CaptureCardText.duration(seconds: capture.durationSeconds))
-                    .murmurText(MurmurType.cardDuration)
-                    .foregroundStyle(palette.inkDarkMuted)
-                    .lineLimit(1)
-                    .frame(width: Self.durationLane, alignment: .trailing)
-            }
-
-            Text(verbatim: capture.title)
-                .murmurText(MurmurType.lectureTitle)
-                .foregroundStyle(palette.inkDark)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // The note's opening line where there is one, and what is happening to the lecture
-            // where there is not. Two lines at 368 points wide, so the truncation a reader sees is
-            // this view's own tail rather than the server's clip.
-            Text(verbatim: CaptureCardText.subtitle(for: capture))
-                .murmurText(MurmurType.cardSubtitle)
-                .foregroundStyle(palette.inkDarkMuted)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 14)
-        .padding(.bottom, 15)
+    /// Arrow keys move through the cards in reading order and open as they go, so the note
+    /// follows the selection the way a list's detail does.
+    private func move(in order: [String], from id: String, by step: Int) -> KeyPress.Result {
+        guard let index = order.firstIndex(of: id) else { return .ignored }
+        let next = index + step
+        guard order.indices.contains(next) else { return .handled }
+        focusedCard = order[next]
+        onOpen(order[next])
+        return .handled
     }
 
-    private func centred<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack { Spacer(); content(); Spacer() }
-            .frame(maxWidth: .infinity)
+    /// 16pt side padding, and 6 above so the first row's selection ring is not clipped.
+    private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
+        }
     }
 }

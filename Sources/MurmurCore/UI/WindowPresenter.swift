@@ -42,20 +42,23 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         title: "Lectures",
         // The drawn size. Resizable, and `autosaveName` means this is only ever the first-run
         // size.
-        size: CGSize(width: 1440, height: 900),
+        // Design D's Library is 1280 × 800.
+        size: CGSize(width: 1280, height: 800),
         identity: .library,
         isResizable: true,
-        // 560 of detail plus the two other columns at their minimums, and enough height for a
-        // note header and some body. Below this the window stops being a reading surface.
-        minSize: CGSize(width: 1080, height: 640),
+        // The 232 sidebar, the 388 card column and 540 of reading pane (its toolbar row at its
+        // widest), and enough height for a note header and some body. Below this the window
+        // stops being a reading surface.
+        minSize: CGSize(width: 1160, height: 600),
         autosaveName: "MurmurLibraryWindow",
-        pinsLightAppearance: true,
+        // Not pinned light any more: Design D is dark only, and `LibraryWindow` pins its own
+        // window to Dark Aqua (`DarkWindowAppearance`), as onboarding does.
         onShow: {
             // Fetch on open — every open, which a `.task` on the view could not do: the view stays
             // mounted while the window is hidden, so its `task` would run once per launch.
             // No disk cache in v1; this is one well-understood round trip rather than a cache that
             // can disagree with the server.
-            MurmurType.auditOnce()
+            LibraryFont.auditOnce()
             Task {
                 let model = WindowPresenter.libraryModel
                 await model.load()
