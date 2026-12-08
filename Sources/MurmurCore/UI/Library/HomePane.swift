@@ -55,13 +55,13 @@ struct HomeGrid: View {
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: LibraryStateText.homeTitle(folderName: folderTitle))
-                .libraryText(LibraryType.libraryTitle)
+                .pastelText(PastelType.libraryTitle)
                 .foregroundStyle(LibraryPalette.textPrimary)
                 .lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle {
                 Text(verbatim: subtitle)
-                    .libraryText(LibraryType.librarySubtitle)
+                    .pastelText(PastelType.librarySubtitle)
                     .foregroundStyle(LibraryPalette.textTertiary)
             }
         }
@@ -208,7 +208,7 @@ struct HomeGrid: View {
 
     private func sectionLabel(_ text: String) -> some View {
         Text(verbatim: text)
-            .libraryText(LibraryType.sidebarHeading)
+            .pastelText(PastelType.sidebarHeading)
             .foregroundStyle(LibraryPalette.textQuiet)
             .accessibilityAddTraits(.isHeader)
     }

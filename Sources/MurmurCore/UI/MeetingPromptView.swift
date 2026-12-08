@@ -165,12 +165,12 @@ struct MeetingPromptView: View {
                         .accessibilityHidden(true)
                 }
                 Text(verbatim: presentation.title)
-                    .font(PastelChrome.offerTitle)
+                    .font(PastelType.offerTitle.font)
                     .foregroundStyle(PastelCards.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(verbatim: presentation.body)
-                .font(PastelChrome.bannerBody)
+                .font(PastelType.bannerBody.font)
                 .foregroundStyle(PastelCards.textSecondary)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -229,7 +229,7 @@ struct MeetingPromptView: View {
     private func timeout(_ seconds: TimeInterval) -> some View {
         if reduceMotion {
             Text(verbatim: "Closes in \(Int(seconds)) s")
-                .font(PastelChrome.cardMeta)
+                .font(PastelType.cardMetaNarrow.font)
                 .foregroundStyle(PastelCards.textTertiary)
         } else {
             GeometryReader { geometry in

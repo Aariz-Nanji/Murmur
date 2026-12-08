@@ -51,11 +51,28 @@ enum PastelCards {
 
     // MARK: - Type
 
-    /// Google Sans Flex, relative to a system text style so it follows text scaling wherever
-    /// macOS applies it. Falls back to the system face when the font is not installed — it is not
-    /// yet bundled in `Resources/Fonts`.
+    /// Google Sans Flex through `PastelFont`, the one place that resolves the bundled face and
+    /// its weight axis, so onboarding, the menu-bar surfaces and the Library draw the same font.
+    /// Falls back to the system face at the same weight when the file is missing. Sizes are
+    /// literal points: macOS has no Dynamic Type, so `relativeTo` is kept for call sites and
+    /// carries no scaling.
     static func font(_ size: CGFloat, _ weight: Font.Weight = .regular, relativeTo style: Font.TextStyle = .body) -> Font {
-        Font.custom("Google Sans Flex", size: size, relativeTo: style).weight(weight)
+        PastelFont.font(size: size, weight: axisWeight(weight))
+    }
+
+    /// A SwiftUI weight as a value on the font's 1–1000 `wght` axis.
+    static func axisWeight(_ weight: Font.Weight) -> CGFloat {
+        switch weight {
+        case .ultraLight: return 100
+        case .thin: return 200
+        case .light: return 300
+        case .medium: return 500
+        case .semibold: return 600
+        case .bold: return 700
+        case .heavy: return 800
+        case .black: return 900
+        default: return 400
+        }
     }
 
     static let title = font(28, .regular, relativeTo: .largeTitle)       // column title, 28 / 32
@@ -67,7 +84,7 @@ enum PastelCards {
     static let button = font(14, .medium, relativeTo: .body)             // 14 / 18
     static let mono = Font.system(size: 12, design: .monospaced)
 
-    static var isFontAvailable: Bool { NSFont(name: "Google Sans Flex", size: 12) != nil }
+    static var isFontAvailable: Bool { PastelFont.isAvailable }
 }
 
 private extension Color {

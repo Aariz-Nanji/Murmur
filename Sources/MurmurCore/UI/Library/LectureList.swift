@@ -39,13 +39,13 @@ struct CardColumn: View {
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: heading.title)
-                .libraryText(LibraryType.columnTitle)
+                .pastelText(PastelType.columnTitle)
                 .foregroundStyle(LibraryPalette.textPrimary)
                 .lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
             if let count = heading.count ?? captures.value?.count {
                 Text(verbatim: LibraryStateText.lectureCount(count))
-                    .libraryText(LibraryType.cardMeta)
+                    .pastelText(PastelType.cardMeta)
                     .foregroundStyle(LibraryPalette.textTertiary)
             }
         }

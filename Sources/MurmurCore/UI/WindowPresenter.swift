@@ -58,7 +58,7 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
             // mounted while the window is hidden, so its `task` would run once per launch.
             // No disk cache in v1; this is one well-understood round trip rather than a cache that
             // can disagree with the server.
-            LibraryFont.auditOnce()
+            PastelFont.auditOnce()
             Task {
                 let model = WindowPresenter.libraryModel
                 await model.load()

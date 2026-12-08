@@ -9,17 +9,18 @@ import SwiftUI
 /// as they are. This file adds only what those surfaces need on top: the seven pastels with their
 /// inks, the recording red, the stage strip and the Settings controls. Values are transcribed from
 /// `design-tokens.json`; like `PastelCards`, the colours stay in this one file so no view writes a
-/// literal. When the Library moves to D and a shared token type exists, these fold into it.
+/// literal. The pastels, the red and the stage grey come from MurmurKit's tokens (`PastelTint`,
+/// `PastelToken`), the same ones the Library's `LibraryPalette` reads; type is `PastelType`.
 enum PastelChrome {
 
     // MARK: - Colour
 
     /// The one red in Murmur. Only while something is recording, beside the word "Recording" or on
     /// the Stop control. 5.49:1 on charcoal; on a pastel or white it carries a 1.5pt ink ring.
-    static let recordingRed = Color(hex: 0xFF6B5E)
+    static let recordingRed = Color(PastelToken.recordingDot)
     static let recordingRingWidth: CGFloat = 1.5
     /// An unreached stage segment, and the empty slot's dashed outline.
-    static let stagePending = Color(hex: 0x4A4A4A)
+    static let stagePending = Color(PastelToken.stagePending)
     /// The 1pt rule between rows of one settings group.
     static let settingsDivider = Color(hex: 0x3A3A3A)
     /// The offer's shrinking timeout rule, on a `control` track.
@@ -34,17 +35,12 @@ enum PastelChrome {
     }
 
     /// The canonical tint mapping (user decision): sage→teal, tan→peach, clay→salmon, slate→cyan,
-    /// moss→lime, rose→pink, unfiled→lilac. A `switch`, so a new tint fails to compile here.
+    /// moss→lime, rose→pink, unfiled→lilac. The mapping itself is `FolderTint.pastelTint` in MurmurKit.
     static func pastel(for tint: FolderTint) -> Pastel {
-        switch tint {
-        case .sage: return Pastel(fill: Color(hex: 0x8FCDBF), dateInk: Color(hex: 0x3E514D), stageCurrent: Color(hex: 0x5A7972))
-        case .tan: return Pastel(fill: Color(hex: 0xF6CD8F), dateInk: Color(hex: 0x655742), stageCurrent: Color(hex: 0x8E795A))
-        case .clay: return Pastel(fill: Color(hex: 0xF2AB93), dateInk: Color(hex: 0x5B463E), stageCurrent: Color(hex: 0x8C685C))
-        case .slate: return Pastel(fill: Color(hex: 0x94DCE8), dateInk: Color(hex: 0x435C60), stageCurrent: Color(hex: 0x5C8086))
-        case .moss: return Pastel(fill: Color(hex: 0xE7EB9F), dateInk: Color(hex: 0x66674B), stageCurrent: Color(hex: 0x868862))
-        case .rose: return Pastel(fill: Color(hex: 0xE895B0), dateInk: Color(hex: 0x503A41), stageCurrent: Color(hex: 0x865D6A))
-        case .none: return Pastel(fill: Color(hex: 0xC893D6), dateInk: Color(hex: 0x423645), stageCurrent: Color(hex: 0x765C7E))
-        }
+        let pastel = tint.pastelTint
+        return Pastel(
+            fill: Color(pastel.fill), dateInk: Color(pastel.dateInk), stageCurrent: Color(pastel.stageCurrent)
+        )
     }
 
     /// A class recorded on this Mac has no folder yet, so it is lilac.
@@ -61,29 +57,13 @@ enum PastelChrome {
 
     /// Dash pattern for "on its way": 6 on, 4 off, 2pt.
     static let dash: [CGFloat] = [6, 4]
-
-    // MARK: - Type (Mac hierarchy, DESIGN.md)
-
-    static let popoverTitle = PastelCards.font(22, .regular, relativeTo: .title2)
-    static let popoverBody = PastelCards.font(13, .regular, relativeTo: .callout)
-    static let popoverTimer = PastelCards.font(40, .medium, relativeTo: .largeTitle).monospacedDigit()
-    static let cardTitle = PastelCards.font(15, .medium, relativeTo: .body)
-    static let cardMeta = PastelCards.font(12, .regular, relativeTo: .caption)
-    static let statusLine = PastelCards.font(13, .regular, relativeTo: .callout)
-    static let stageLabel = PastelCards.font(11, .regular, relativeTo: .caption2)
-    static let badge = PastelCards.font(13, .medium, relativeTo: .callout)
-    static let buttonLarge = PastelCards.font(15, .medium, relativeTo: .body)
-    static let bannerTitle = PastelCards.font(15, .bold, relativeTo: .body)
-    static let bannerBody = PastelCards.font(14, .regular, relativeTo: .body)
-    static let offerTitle = PastelCards.font(17, .medium, relativeTo: .title3)
-    static let settingsGroup = PastelCards.font(15, .medium, relativeTo: .body)
-    static let settingsRowTitle = PastelCards.font(13, .semibold, relativeTo: .callout)
-    static let settingsRowDetail = PastelCards.font(12, .regular, relativeTo: .caption)
-    static let settingsTab = PastelCards.font(11, .regular, relativeTo: .caption2)
-    static let settingsValue = PastelCards.font(13, .regular, relativeTo: .callout)
 }
 
 private extension Color {
+    init(_ token: HexColor) {
+        self.init(.sRGB, red: token.red, green: token.green, blue: token.blue, opacity: 1)
+    }
+
     init(hex: UInt32) {
         self.init(
             .sRGB,
@@ -126,7 +106,7 @@ struct PastelStatusBadge: View {
         HStack(spacing: 6) {
             mark
             Text(verbatim: badge.text)
-                .font(PastelChrome.badge)
+                .font(PastelType.chip.font)
                 .foregroundStyle(PastelCards.textPrimary)
                 .lineLimit(1)
         }
@@ -161,21 +141,30 @@ struct PastelStatusBadge: View {
 
 // MARK: - Stage strip
 
-/// Saved → Transcribed → Uploaded → Notes as four 5pt segments, with the names under them in the
-/// popover. Named stages only: there is no percentage anywhere in this view (user decision).
+/// Saved → Transcribed → Uploaded → Notes as four equal 5pt segments: done in the folder's pastel,
+/// the current one in the pastel mixed into charcoal, pending grey, and a failed one grey with a
+/// pastel rim. The popover prints the names under them; a Library card says the stage in its
+/// status line instead. Named stages only: no percentage exists to draw (user decision).
+///
+/// The one stage strip on the Mac, used by the popover and the Library.
 struct StageStripView: View {
     let strip: StageStrip
-    var pastel: PastelChrome.Pastel = PastelChrome.unfiled
-    var showsLabels = true
+    /// The folder's stored tint. A class with no folder yet is `.none`, which is lilac.
+    var tint: FolderTint = .none
+    var showsLabels = false
+
+    static let segmentHeight: CGFloat = 5
+    static let segmentGap: CGFloat = 4
+    static let segmentRadius: CGFloat = 3
 
     var body: some View {
-        HStack(alignment: .top, spacing: 4) {
+        HStack(alignment: .top, spacing: Self.segmentGap) {
             ForEach(Array(PipelineStage.allCases.enumerated()), id: \.offset) { index, stage in
                 VStack(alignment: .leading, spacing: 5) {
                     segment(strip.stages[index])
                     if showsLabels {
                         Text(verbatim: stage.label)
-                            .font(PastelChrome.stageLabel)
+                            .font(PastelType.stageLabel.font)
                             .foregroundStyle(
                                 strip.activeStage == stage ? PastelCards.textPrimary : PastelCards.textQuiet
                             )
@@ -192,19 +181,20 @@ struct StageStripView: View {
 
     @ViewBuilder
     private func segment(_ progress: StageProgress) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+        let pastel = PastelChrome.pastel(for: tint)
+        let shape = RoundedRectangle(cornerRadius: Self.segmentRadius, style: .continuous)
         switch progress {
         case .done:
-            shape.fill(pastel.fill).frame(height: 5)
+            shape.fill(pastel.fill).frame(height: Self.segmentHeight)
         case .current:
-            shape.fill(pastel.stageCurrent).frame(height: 5)
+            shape.fill(pastel.stageCurrent).frame(height: Self.segmentHeight)
         case .pending:
-            shape.fill(PastelChrome.stagePending).frame(height: 5)
+            shape.fill(PastelChrome.stagePending).frame(height: Self.segmentHeight)
         case .failed:
             // "Needs you" is solid, never a new hue: a pastel rim on the pending fill.
             shape.fill(PastelChrome.stagePending)
                 .overlay(shape.strokeBorder(pastel.fill, lineWidth: 1))
-                .frame(height: 5)
+                .frame(height: Self.segmentHeight)
         }
     }
 }
@@ -228,12 +218,12 @@ struct PastelBanner<Actions: View>: View {
                     .foregroundStyle(PastelCards.textPrimary)
                     .accessibilityHidden(true)
                 Text(verbatim: title)
-                    .font(PastelChrome.bannerTitle)
+                    .font(PastelType.bannerTitle.font)
                     .foregroundStyle(PastelCards.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(verbatim: message)
-                .font(PastelChrome.bannerBody)
+                .font(PastelType.bannerBody.font)
                 .foregroundStyle(PastelCards.textSecondary)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -253,9 +243,31 @@ struct PastelBanner<Actions: View>: View {
 
 // MARK: - Rounded control
 
-/// The 40 × 40 rounded-square control: `#3B3B3B`, a white glyph, radius 12; one step lighter on
-/// hover or press.
-struct RoundedControlStyle: ButtonStyle {
+/// The 40 × 40 rounded-square control: `#3B3B3B`, a white glyph, radius 12; `#4A4A4A` on hover or
+/// press; the selection ring on keyboard focus; a quiet glyph when disabled. It always carries a
+/// name, which is both its tooltip and what VoiceOver reads.
+///
+/// The one rounded control on the Mac, used by the popover and the Library.
+struct RoundedControl: View {
+    let systemImage: String
+    let label: String
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button(action: action) { Image(systemName: systemImage) }
+            .buttonStyle(RoundedControlStyle())
+            .focusable()
+            .focused($isFocused)
+            .focusEffectDisabled()
+            .overlay { SelectionRing(radius: PastelChrome.radiusControl).opacity(isFocused ? 1 : 0) }
+            .help(label)
+            .accessibilityLabel(label)
+    }
+}
+
+private struct RoundedControlStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         RoundedControlBody(configuration: configuration)
     }
@@ -268,29 +280,18 @@ private struct RoundedControlBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: 15, weight: .regular))
+            .font(.system(size: 15, weight: .medium))
             .foregroundStyle(isEnabled ? PastelCards.textPrimary : PastelCards.textQuiet)
             .frame(width: PastelChrome.controlSize, height: PastelChrome.controlSize)
             .background(
                 RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
-                    .fill(configuration.isPressed || isHovering ? PastelCards.controlHover : PastelCards.control)
+                    .fill(
+                        isEnabled && (configuration.isPressed || isHovering)
+                            ? PastelCards.controlHover : PastelCards.control
+                    )
             )
             .contentShape(RoundedRectangle(cornerRadius: PastelChrome.radiusControl))
             .onHover { isHovering = $0 }
-    }
-}
-
-/// A rounded control with a glyph, a spoken name and a tooltip.
-struct RoundedControl: View {
-    let systemImage: String
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) { Image(systemName: systemImage) }
-            .buttonStyle(RoundedControlStyle())
-            .help(label)
-            .accessibilityLabel(label)
     }
 }
 
@@ -343,7 +344,7 @@ struct SettingsGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(verbatim: title)
-                    .font(PastelChrome.settingsGroup)
+                    .font(PastelType.settingsGroup.font)
                     .foregroundStyle(PastelCards.textPrimary)
                     .padding(.leading, 4)
                     .accessibilityAddTraits(.isHeader)
@@ -355,7 +356,7 @@ struct SettingsGroup<Content: View>: View {
                 )
             if let footnote {
                 Text(verbatim: footnote)
-                    .font(PastelChrome.settingsRowDetail)
+                    .font(PastelType.settingsRowDetail.font)
                     .foregroundStyle(PastelCards.textTertiary)
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -399,12 +400,12 @@ struct SettingsRow<Trailing: View>: View {
         HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title)
-                    .font(PastelChrome.settingsRowTitle)
+                    .font(PastelType.settingsRowTitle.font)
                     .foregroundStyle(PastelCards.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let detail {
                     Text(verbatim: detail)
-                        .font(PastelChrome.settingsRowDetail)
+                        .font(PastelType.settingsRowDetail.font)
                         .foregroundStyle(PastelCards.textTertiary)
                         .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
@@ -505,7 +506,7 @@ struct PastelPopupLabel: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(verbatim: title)
-                .font(PastelChrome.settingsValue)
+                .font(PastelType.settingsValue.font)
                 .foregroundStyle(PastelCards.textPrimary)
                 .lineLimit(1)
             if showsChevron {
@@ -537,7 +538,7 @@ struct SettingsStatus: View {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .semibold))
                 .accessibilityHidden(true)
-            Text(verbatim: text).font(PastelChrome.settingsValue)
+            Text(verbatim: text).font(PastelType.settingsValue.font)
         }
         .foregroundStyle(isQuiet ? PastelCards.textTertiary : PastelCards.textPrimary)
         .fixedSize()

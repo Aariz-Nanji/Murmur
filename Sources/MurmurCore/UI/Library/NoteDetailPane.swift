@@ -93,7 +93,7 @@ struct ReadingPane<ExportControl: View>: View {
 
             exportControl().fixedSize()
 
-            LibraryIconButton(systemImage: "xmark", help: "Close this lecture", action: onClose)
+            RoundedControl(systemImage: "xmark", label: "Close this lecture", action: onClose)
                 .keyboardShortcut(.cancelAction)
         }
     }
@@ -157,7 +157,7 @@ struct ReadingPane<ExportControl: View>: View {
     private func header(_ detail: CaptureDetail) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: detail.title)
-                .libraryText(LibraryType.readingTitle)
+                .pastelText(PastelType.readingTitle)
                 .foregroundStyle(LibraryPalette.textPrimary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
@@ -166,7 +166,7 @@ struct ReadingPane<ExportControl: View>: View {
             HStack(alignment: .center, spacing: 10) {
                 // The folder is printed as well as coloured: colour is never the only carrier.
                 Text(verbatim: folderName ?? LibraryStateText.unfiled)
-                    .libraryText(LibraryType.label)
+                    .pastelText(PastelType.label)
                     .foregroundStyle(LibraryPalette.inkOnCard)
                     .lineLimit(1)
                     .padding(.horizontal, 9)
@@ -178,14 +178,14 @@ struct ReadingPane<ExportControl: View>: View {
                 // No "recorded on this Mac": `CaptureDetail` has a `type` and no `source`, and
                 // the clause is dropped rather than guessed.
                 Text(verbatim: "\(CardMetaText.stamp(for: detail.startedAt, now: now)) · \(CaptureCardText.duration(seconds: detail.durationSeconds))")
-                    .libraryText(LibraryType.readingMeta)
+                    .pastelText(PastelType.readingMeta)
                     .foregroundStyle(LibraryPalette.textFaint)
                     .lineLimit(1)
             }
 
             if let line = statusLine(detail) {
                 Text(verbatim: line)
-                    .libraryText(LibraryType.statusLine)
+                    .pastelText(PastelType.statusLine)
                     .foregroundStyle(LibraryPalette.fill(tint))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -245,7 +245,7 @@ struct ReadingPane<ExportControl: View>: View {
 
     private func transcriptText(_ detail: CaptureDetail) -> some View {
         Text(verbatim: detail.transcript?.fullText ?? "")
-            .libraryText(LibraryType.body)
+            .pastelText(PastelType.body)
             .foregroundStyle(LibraryPalette.textBody)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -260,20 +260,9 @@ struct ReadingPane<ExportControl: View>: View {
            !strip.stages.contains(.failed) {
             VStack(alignment: .leading, spacing: 12) {
                 Text(verbatim: strip.words)
-                    .libraryText(LibraryType.progressTitle)
+                    .pastelText(PastelType.progressTitle)
                     .foregroundStyle(LibraryPalette.fill(tint))
-                LectureStageStrip(strip: strip, tint: tint)
-                HStack(spacing: LibraryMetrics.stageGap) {
-                    ForEach(PipelineStage.allCases, id: \.rawValue) { stage in
-                        Text(verbatim: stage.label)
-                            .libraryText(LibraryType.cardMetaNarrow)
-                            .foregroundStyle(
-                                stage == strip.activeStage
-                                    ? LibraryPalette.textPrimary : LibraryPalette.textQuiet)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .accessibilityHidden(true)
+                StageStripView(strip: strip, tint: tint, showsLabels: true)
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -288,7 +277,7 @@ struct ReadingPane<ExportControl: View>: View {
             // Also what a note whose every section was malformed falls into: "nothing to show"
             // and "nothing yet" are the same screen.
             Text(verbatim: LibraryStateText.notesNotWritten)
-                .libraryText(LibraryType.body)
+                .pastelText(PastelType.body)
                 .foregroundStyle(LibraryPalette.textSecondary)
         }
     }
@@ -322,11 +311,11 @@ struct ReadingPane<ExportControl: View>: View {
                 ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, bookmark in
                     HStack(alignment: .firstTextBaseline, spacing: 16) {
                         Text(verbatim: MarkListText.timestamp(atMs: bookmark.atMs))
-                            .libraryText(LibraryType.outlineTime)
+                            .pastelText(PastelType.outlineTime)
                             .foregroundStyle(LibraryPalette.textFaint)
                             .frame(width: 48, alignment: .leading)
                         Text(verbatim: (bookmark.label?.isEmpty == false) ? bookmark.label! : "Marked")
-                            .libraryText(LibraryType.body)
+                            .pastelText(PastelType.body)
                             .foregroundStyle(LibraryPalette.textBody)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -340,7 +329,7 @@ struct ReadingPane<ExportControl: View>: View {
 
     private func sectionHeading(_ text: String) -> some View {
         Text(verbatim: text)
-            .libraryText(LibraryType.sectionHeading)
+            .pastelText(PastelType.sectionHeading)
             .foregroundStyle(LibraryPalette.textPrimary)
             .accessibilityAddTraits(.isHeader)
     }

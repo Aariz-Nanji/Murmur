@@ -129,6 +129,8 @@ public final class AppState {
     }
 
     public func start() {
+        // Every Design D surface draws the bundled face; say so once if it did not register.
+        PastelFont.auditOnce()
         if OnboardingFlow.shouldPresentAtLaunch(hasCompletedOnboarding: settings.hasCompletedOnboarding) {
             isShowingOnboarding = true
         }

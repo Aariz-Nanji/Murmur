@@ -44,7 +44,7 @@ struct UpdateSettingsSection: View {
             SettingsGroup(UpdateText.sectionTitle) {
                 SettingsRow("Version", detail: UpdateText.notConfigured) {
                     Text(verbatim: UpdateText.version())
-                        .font(PastelChrome.settingsValue.monospacedDigit())
+                        .font(PastelType.settingsValue.font.monospacedDigit())
                         .foregroundStyle(PastelCards.textTertiary)
                 }
             }

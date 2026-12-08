@@ -248,7 +248,7 @@ struct PopoverBody: View {
     private var header: some View {
         HStack(alignment: .center) {
             Text(verbatim: PopoverText.title)
-                .font(PastelChrome.popoverTitle)
+                .font(PastelType.popoverTitle.font)
                 .foregroundStyle(PastelCards.textPrimary)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
@@ -263,7 +263,7 @@ struct PopoverBody: View {
         dictationPanel
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: PopoverText.offerExplanation)
-                .font(PastelChrome.popoverBody)
+                .font(PastelType.popoverBody.font)
                 .foregroundStyle(PastelCards.textSecondary)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -288,7 +288,7 @@ struct PopoverBody: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(PopoverText.dictationHint(hotkey: model.hotkeyName))
             Text(verbatim: PopoverText.dictationDetail)
-                .font(PastelChrome.popoverBody)
+                .font(PastelType.popoverBody.font)
                 .foregroundStyle(PastelCards.textTertiary)
         }
         .padding(14)
@@ -302,7 +302,7 @@ struct PopoverBody: View {
         VStack(alignment: .leading, spacing: 6) {
             Button(action: actions.startRecording) {
                 Text(verbatim: PopoverText.startRecording)
-                    .font(PastelChrome.buttonLarge)
+                    .font(PastelType.buttonLarge.font)
                     .frame(maxWidth: .infinity, minHeight: 40)
             }
             .buttonStyle(PastelButtonStyle(kind: kind))
@@ -312,7 +312,7 @@ struct PopoverBody: View {
             .accessibilityHint(model.startRefusal ?? PopoverText.startRecordingDetail)
 
             Text(verbatim: startRecordingNote)
-                .font(PastelChrome.cardMeta)
+                .font(PastelType.cardMetaNarrow.font)
                 .foregroundStyle(PastelCards.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -339,14 +339,14 @@ struct PopoverBody: View {
                     Button(action: actions.openLibrary) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(verbatim: card.title)
-                                .font(PastelChrome.cardTitle)
+                                .font(PastelType.popoverCardTitle.font)
                                 .foregroundStyle(PastelCards.inkOnCard)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
                             Text(verbatim: card.meta)
                                 .minimumScaleFactor(0.8)
-                                .font(PastelChrome.cardMeta.monospacedDigit())
+                                .font(PastelType.cardMetaNarrow.font.monospacedDigit())
                                 .foregroundStyle(pastel.dateInk)
                                 .lineLimit(1)
                         }
@@ -374,22 +374,22 @@ struct PopoverBody: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: model.recordingSource)
-                    .font(PastelChrome.cardTitle)
+                    .font(PastelType.popoverCardTitle.font)
                     .foregroundStyle(PastelCards.inkOnCard)
                 Spacer(minLength: 8)
                 if let started = model.recordingStarted {
                     Text(verbatim: started)
-                        .font(PastelChrome.cardMeta.monospacedDigit())
+                        .font(PastelType.cardMetaNarrow.font.monospacedDigit())
                         .foregroundStyle(pastel.dateInk)
                 }
             }
             Text(verbatim: PopoverText.recordingInputs)
-                .font(PastelChrome.cardMeta)
+                .font(PastelType.cardMetaNarrow.font)
                 .foregroundStyle(pastel.dateInk)
             HStack(alignment: .center, spacing: 14) {
                 Text(verbatim: PopoverText.timer(meter.elapsed))
-                    .font(PastelChrome.popoverTimer)
-                    .tracking(-0.8)
+                    .font(PastelType.popoverTimer.font)
+                    .tracking(PastelType.popoverTimer.tracking * PastelType.popoverTimer.size)
                     .foregroundStyle(PastelCards.inkOnCard)
                     .fixedSize()
                 LevelBars(levels: meter.levels, colour: PastelCards.inkOnCard)
@@ -415,7 +415,7 @@ struct PopoverBody: View {
             }
         } else {
             Text(verbatim: PopoverText.durability)
-                .font(PastelChrome.popoverBody)
+                .font(PastelType.popoverBody.font)
                 .foregroundStyle(PastelCards.textSecondary)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
@@ -436,7 +436,7 @@ struct PopoverBody: View {
                             .padding(-PastelChrome.recordingRingWidth)
                     )
                     .accessibilityHidden(true)
-                Text(verbatim: title).font(PastelChrome.buttonLarge)
+                Text(verbatim: title).font(PastelType.buttonLarge.font)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
         }
@@ -450,7 +450,7 @@ struct PopoverBody: View {
     private func writingUp(_ classes: [PopoverClass]) -> some View {
         let pastel = PastelChrome.unfiled
         Text(verbatim: PopoverText.writingUpLead)
-            .font(PastelChrome.popoverBody)
+            .font(PastelType.popoverBody.font)
             .foregroundStyle(PastelCards.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
 
@@ -459,14 +459,14 @@ struct PopoverBody: View {
             ForEach(classes) { item in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: item.title)
-                        .font(PastelChrome.cardTitle)
+                        .font(PastelType.popoverCardTitle.font)
                         .foregroundStyle(PastelCards.textPrimary)
                         .lineLimit(2)
                     Text(verbatim: item.strip.words)
-                        .font(PastelChrome.statusLine)
+                        .font(PastelType.statusLine.font)
                         .foregroundStyle(pastel.fill)
                         .fixedSize(horizontal: false, vertical: true)
-                    StageStripView(strip: item.strip, pastel: pastel)
+                    StageStripView(strip: item.strip, showsLabels: true)
                         .padding(.top, 2)
                 }
                 .padding(14)

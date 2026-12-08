@@ -63,13 +63,9 @@ enum LibraryMetrics {
     static let radiusChip: CGFloat = 8
     static let radiusSegmentInner: CGFloat = 9
     static let radiusSwatch: CGFloat = 3
-    static let radiusStage: CGFloat = 3
 
-    static let control: CGFloat = 40
     static let sidebarRow: CGFloat = 34
     static let swatch: CGFloat = 12
-    static let stageHeight: CGFloat = 5
-    static let stageGap: CGFloat = 4
     static let outlineWidth: CGFloat = 2
     static let dash: [CGFloat] = [6, 4]
     static let selectionGap: CGFloat = 3

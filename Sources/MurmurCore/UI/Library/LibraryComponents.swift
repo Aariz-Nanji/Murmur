@@ -1,44 +1,9 @@
 import MurmurKit
 import SwiftUI
 
-// The small D pieces the Library is assembled from. Buttons are onboarding's `PastelButton`;
-// these are the ones onboarding had no use for.
-
-// MARK: - Stage strip
-
-/// Four equal segments, 5pt tall: done in the pastel, the current one in the pastel mixed into
-/// charcoal, pending grey. Named stages only; no percentage exists to draw.
-struct LectureStageStrip: View {
-    let strip: StageStrip
-    let tint: FolderTint
-
-    var body: some View {
-        HStack(spacing: LibraryMetrics.stageGap) {
-            ForEach(Array(strip.stages.enumerated()), id: \.offset) { _, progress in
-                RoundedRectangle(cornerRadius: LibraryMetrics.radiusStage, style: .continuous)
-                    .fill(fill(for: progress))
-                    .overlay {
-                        // A failed stage is told apart by a rim as well as by the words.
-                        if progress == .failed {
-                            RoundedRectangle(cornerRadius: LibraryMetrics.radiusStage, style: .continuous)
-                                .strokeBorder(LibraryPalette.fill(tint), lineWidth: 1)
-                        }
-                    }
-                    .frame(height: LibraryMetrics.stageHeight)
-            }
-        }
-        .accessibilityElement()
-        .accessibilityLabel(strip.accessibilityLabel)
-    }
-
-    private func fill(for progress: StageProgress) -> Color {
-        switch progress {
-        case .done: return LibraryPalette.fill(tint)
-        case .current: return LibraryPalette.stageCurrent(tint)
-        case .pending, .failed: return LibraryPalette.stagePending
-        }
-    }
-}
+// The small D pieces the Library is assembled from. Buttons are onboarding's `PastelButton`; the
+// stage strip and the 40pt rounded control are `StageStripView` and `RoundedControl` in
+// `PastelChrome.swift`, shared with the menu-bar popover.
 
 // MARK: - State chip
 
@@ -54,7 +19,7 @@ struct LectureStateChip: View {
                     .font(.system(size: 13, weight: .medium))
                     .accessibilityHidden(true)
             }
-            Text(verbatim: text).libraryText(LibraryType.chip)
+            Text(verbatim: text).pastelText(PastelType.chip)
         }
         .foregroundStyle(LibraryPalette.textPrimary)
         .padding(.horizontal, 9)
@@ -67,41 +32,7 @@ struct LectureStateChip: View {
     }
 }
 
-// MARK: - Rounded control
-
-/// The 40pt rounded-square control with a white glyph. Always carries a help string, which is
-/// also what VoiceOver reads.
-struct LibraryIconButton: View {
-    let systemImage: String
-    let help: String
-    let action: () -> Void
-
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovering = false
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(isEnabled ? LibraryPalette.textPrimary : LibraryPalette.textQuiet)
-                .frame(width: LibraryMetrics.control, height: LibraryMetrics.control)
-                .background(
-                    RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl, style: .continuous)
-                        .fill(isHovering && isEnabled ? LibraryPalette.controlHover : LibraryPalette.control)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovering = $0 }
-        .focusable()
-        .focused($isFocused)
-        .focusEffectDisabled()
-        .overlay { SelectionRing(radius: LibraryMetrics.radiusControl).opacity(isFocused ? 1 : 0) }
-        .help(help)
-        .accessibilityLabel(help)
-    }
-}
+// MARK: - Selection ring
 
 /// The D selection ring: 2pt white outside a 3pt charcoal gap. Drawn outside the bounds of
 /// whatever it overlays, and never hit-tested.
@@ -141,7 +72,7 @@ struct LibrarySegmentedControl: View {
                 let isSelected = segment.id == selection
                 Button { onSelect(segment.id) } label: {
                     Text(verbatim: segment.title)
-                        .libraryText(LibraryType.buttonSmall)
+                        .pastelText(PastelType.buttonSmall)
                         .foregroundStyle(foreground(isSelected: isSelected, isEnabled: segment.isEnabled))
                         .padding(.horizontal, 14)
                         .frame(height: 32)
@@ -198,12 +129,12 @@ struct LibraryBanner: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: title)
-                    .libraryText(LibraryType.bannerTitle)
+                    .pastelText(PastelType.bannerTitle)
                     .foregroundStyle(LibraryPalette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 if !message.isEmpty {
                     Text(verbatim: message)
-                        .libraryText(LibraryType.bannerBody)
+                        .pastelText(PastelType.bannerBody)
                         .foregroundStyle(LibraryPalette.textSecondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -275,11 +206,11 @@ struct EmptyCardSlot: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: title)
-                .libraryText(compact ? LibraryType.cardTitleNarrow : LibraryType.cardTitle)
+                .pastelText(compact ? PastelType.cardTitleNarrow : PastelType.cardTitle)
                 .foregroundStyle(LibraryPalette.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(verbatim: message)
-                .libraryText(LibraryType.statusLine)
+                .pastelText(PastelType.statusLine)
                 .foregroundStyle(LibraryPalette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }

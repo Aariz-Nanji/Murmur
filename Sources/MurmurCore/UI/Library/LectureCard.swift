@@ -131,7 +131,7 @@ struct LectureCardView: View {
 
         if size == .wide, let summary = content.summary {
             Text(verbatim: summary)
-                .libraryText(LibraryType.cardSummary)
+                .pastelText(PastelType.cardSummary)
                 .foregroundStyle(LibraryPalette.inkOnCardSecondary)
                 .lineLimit(2)
                 .padding(.top, 8)
@@ -165,12 +165,12 @@ struct LectureCardView: View {
 
         // The step in words, in the folder's pastel. The segments repeat it.
         Text(verbatim: strip.words)
-            .libraryText(size == .narrow ? LibraryType.cardMetaNarrow : LibraryType.statusLine)
+            .pastelText(size == .narrow ? PastelType.cardMetaNarrow : PastelType.statusLine)
             .foregroundStyle(LibraryPalette.fill(content.tint))
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, size == .narrow ? 6 : 8)
 
-        LectureStageStrip(strip: strip, tint: content.tint)
+        StageStripView(strip: strip, tint: content.tint)
             .padding(.top, size == .narrow ? 10 : 14)
 
         // Two lines, as on a filled card: one line truncates the folder at card width.
@@ -195,7 +195,7 @@ struct LectureCardView: View {
 
     private func title(_ colour: Color) -> some View {
         Text(verbatim: content.title)
-            .libraryText(titleStyle)
+            .pastelText(titleStyle)
             .foregroundStyle(colour)
             .lineLimit(size == .wide ? 2 : 4)
             .fixedSize(horizontal: false, vertical: true)
@@ -204,17 +204,17 @@ struct LectureCardView: View {
 
     private func meta(_ text: String, _ colour: Color) -> some View {
         Text(verbatim: text)
-            .libraryText(size == .narrow ? LibraryType.cardMetaNarrow : LibraryType.cardMeta)
+            .pastelText(size == .narrow ? PastelType.cardMetaNarrow : PastelType.cardMeta)
             .foregroundStyle(colour)
             .lineLimit(1)
     }
 
-    private var titleStyle: LibraryTextStyle {
+    private var titleStyle: PastelTextStyle {
         switch (size, content.treatment) {
-        case (.narrow, _): return LibraryType.cardTitleNarrow
-        case (_, .outline): return LibraryType.progressTitle
-        case (.wide, _): return LibraryType.cardTitleWide
-        case (.grid, _): return LibraryType.cardTitle
+        case (.narrow, _): return PastelType.cardTitleNarrow
+        case (_, .outline): return PastelType.progressTitle
+        case (.wide, _): return PastelType.cardTitleWide
+        case (.grid, _): return PastelType.cardTitle
         }
     }
 

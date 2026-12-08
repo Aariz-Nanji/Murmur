@@ -40,7 +40,7 @@ struct FolderSidebar: View {
                     row(unfiledRow)
 
                     Text(verbatim: LibraryStateText.foldersHeading)
-                        .libraryText(LibraryType.sidebarHeading)
+                        .pastelText(PastelType.sidebarHeading)
                         .foregroundStyle(LibraryPalette.textQuiet)
                         .padding(.horizontal, 10)
                         .padding(.top, 18)
@@ -68,7 +68,7 @@ struct FolderSidebar: View {
     /// content runs under it.
     private var wordmark: some View {
         Text(verbatim: "Murmur")
-            .libraryText(LibraryType.wordmark)
+            .pastelText(PastelType.wordmark)
             .foregroundStyle(LibraryPalette.textPrimary)
             .padding(.top, 52)
             .padding(.bottom, 18)
@@ -151,7 +151,7 @@ struct FolderSidebar: View {
         case .loaded(let folders):
             if folders.isEmpty {
                 Text(verbatim: LibraryStateText.noFolders)
-                    .libraryText(LibraryType.statusLine)
+                    .pastelText(PastelType.statusLine)
                     .foregroundStyle(LibraryPalette.textQuiet)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10)
@@ -167,7 +167,7 @@ struct FolderSidebar: View {
             message: failure, isNotConnected: LibraryModel.isNotConnected(failure))
         return VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: words.kind == .unreachable ? "Folders didn't load. \(words.body)" : words.title)
-                .libraryText(LibraryType.statusLine)
+                .pastelText(PastelType.statusLine)
                 .foregroundStyle(LibraryPalette.textQuiet)
                 .fixedSize(horizontal: false, vertical: true)
             if words.kind != .notConnected {
@@ -186,7 +186,7 @@ struct FolderSidebar: View {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
                 Text(verbatim: text)
-                    .libraryText(LibraryType.statusLine)
+                    .pastelText(PastelType.statusLine)
                     .foregroundStyle(LibraryPalette.textTertiary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -222,7 +222,7 @@ private struct SidebarRowButton: View {
                 marker.frame(width: 18, alignment: .center)
 
                 Text(verbatim: row.title)
-                    .libraryText(isSelected ? LibraryType.sidebarRowSelected : LibraryType.sidebarRow)
+                    .pastelText(isSelected ? PastelType.sidebarRowSelected : PastelType.sidebarRow)
                     .foregroundStyle(isSelected ? LibraryPalette.textPrimary : LibraryPalette.textBody)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -231,7 +231,7 @@ private struct SidebarRowButton: View {
                 // Reserved whether or not there is a count. Wide enough for four digits. Tertiary
                 // on the selected row: quiet fails on the `#3B3B3B` selection.
                 Text(verbatim: row.count.map { String($0) } ?? "")
-                    .libraryText(LibraryType.sidebarCount)
+                    .pastelText(PastelType.sidebarCount)
                     .foregroundStyle(isSelected ? LibraryPalette.textTertiary : LibraryPalette.textQuiet)
                     .lineLimit(1)
                     .frame(width: 36, alignment: .trailing)

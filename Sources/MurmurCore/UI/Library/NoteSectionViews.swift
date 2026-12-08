@@ -63,13 +63,13 @@ struct NoteSectionView: View {
                         lane(width: 48, alignment: .leading) {
                             if let startMs = item.startMs {
                                 Text(verbatim: CaptureCardText.timestamp(ms: startMs))
-                                    .libraryText(LibraryType.outlineTime)
+                                    .pastelText(PastelType.outlineTime)
                                     .foregroundStyle(LibraryPalette.textFaint)
                             }
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: item.heading)
-                                .libraryText(LibraryType.itemTitle)
+                                .pastelText(PastelType.itemTitle)
                                 .foregroundStyle(LibraryPalette.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.vertical, 2)
@@ -87,7 +87,7 @@ struct NoteSectionView: View {
                 ForEach(Array(definitions.enumerated()), id: \.offset) { index, definition in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: definition.term)
-                            .libraryText(LibraryType.itemTitle)
+                            .pastelText(PastelType.itemTitle)
                             .foregroundStyle(LibraryPalette.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                         bodyText(definition.definition)
@@ -110,17 +110,17 @@ struct NoteSectionView: View {
                     HStack(alignment: .top, spacing: 16) {
                         lane(width: 48, alignment: .leading) {
                             Text(verbatim: String(format: "%02d", index + 1))
-                                .libraryText(LibraryType.outlineTime)
+                                .pastelText(PastelType.outlineTime)
                                 .foregroundStyle(LibraryPalette.textFaint)
                         }
                         VStack(alignment: .leading, spacing: 10) {
                             Text(verbatim: question.question)
-                                .libraryText(LibraryType.itemTitle)
+                                .pastelText(PastelType.itemTitle)
                                 .foregroundStyle(LibraryPalette.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .padding(.vertical, 2)
                             Text(verbatim: question.answer)
-                                .libraryText(LibraryType.cardSummary)
+                                .pastelText(PastelType.cardSummary)
                                 .foregroundStyle(LibraryPalette.textSecondary)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -154,7 +154,7 @@ struct NoteSectionView: View {
                             bodyText(item.text)
                             if let owner = item.owner, !owner.isEmpty {
                                 Text(verbatim: owner)
-                                    .libraryText(LibraryType.statusLine)
+                                    .pastelText(PastelType.statusLine)
                                     .foregroundStyle(LibraryPalette.textQuiet)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -164,7 +164,7 @@ struct NoteSectionView: View {
                         lane(width: 96, alignment: .trailing) {
                             if let dueDate = item.dueDate, !dueDate.isEmpty {
                                 Text(verbatim: dueDate)
-                                    .libraryText(LibraryType.outlineTime)
+                                    .pastelText(PastelType.outlineTime)
                                     .foregroundStyle(LibraryPalette.textFaint)
                                     .multilineTextAlignment(.trailing)
                             }
@@ -215,7 +215,7 @@ private struct NoteSectionHeading: View {
 
     var body: some View {
         Text(verbatim: SectionCatalogue.heading(for: key))
-            .libraryText(LibraryType.sectionHeading)
+            .pastelText(PastelType.sectionHeading)
             .foregroundStyle(LibraryPalette.textPrimary)
             .accessibilityAddTraits(.isHeader)
     }
@@ -227,7 +227,7 @@ private struct NoteBodyText: View {
 
     var body: some View {
         Text(verbatim: text)
-            .libraryText(LibraryType.body)
+            .pastelText(PastelType.body)
             .foregroundStyle(LibraryPalette.textBody)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
@@ -285,18 +285,18 @@ private struct SubjectSectionView: View {
 
         return VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: name ?? "Key result")
-                .libraryText(LibraryType.label)
+                .pastelText(PastelType.label)
                 .foregroundStyle(LibraryPalette.dateInk(tint))
             if let statement = statementField?.value {
                 Text(verbatim: statement)
-                    .libraryText(LibraryType.resultStatement)
+                    .pastelText(PastelType.resultStatement)
                     .foregroundStyle(LibraryPalette.inkOnCard)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(Array(rest.enumerated()), id: \.offset) { _, field in
                 Text(verbatim: field.value)
-                    .libraryText(LibraryType.cardSummary)
+                    .pastelText(PastelType.cardSummary)
                     .foregroundStyle(LibraryPalette.inkOnCardSecondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -325,7 +325,7 @@ private struct SubjectSectionView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let title = fields.first {
                 Text(verbatim: title.value)
-                    .libraryText(LibraryType.itemTitle)
+                    .pastelText(PastelType.itemTitle)
                     .foregroundStyle(LibraryPalette.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -335,11 +335,11 @@ private struct SubjectSectionView: View {
                     // `derivedHeading` reused for a *field* label: `appliesWhen` becomes
                     // "Applies when". Tertiary, because faint fails on the raised panel.
                     Text(verbatim: SectionCatalogue.derivedHeading(for: field.label))
-                        .libraryText(LibraryType.label)
+                        .pastelText(PastelType.label)
                         .foregroundStyle(LibraryPalette.textTertiary)
                         .frame(width: 96, alignment: .leading)
                     Text(verbatim: field.value)
-                        .libraryText(LibraryType.cardSummary)
+                        .pastelText(PastelType.cardSummary)
                         .foregroundStyle(LibraryPalette.textBody)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)

@@ -73,7 +73,7 @@ struct HUDContentView: View {
                         .font(PastelCards.label.monospacedDigit())
                         .foregroundStyle(PastelCards.textPrimary)
                     Text(verbatim: "tap to stop")
-                        .font(PastelChrome.stageLabel)
+                        .font(PastelType.stageLabel.font)
                         .foregroundStyle(PastelCards.textTertiary)
                 }
                 .fixedSize()

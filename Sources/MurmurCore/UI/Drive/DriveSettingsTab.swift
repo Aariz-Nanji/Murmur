@@ -197,7 +197,7 @@ struct DriveSettingsTab: View {
 
     private func note(_ text: String) -> some View {
         Text(verbatim: text)
-            .font(PastelChrome.settingsValue)
+            .font(PastelType.settingsValue.font)
             .foregroundStyle(PastelCards.textSecondary)
             .lineSpacing(3)
             .fixedSize(horizontal: false, vertical: true)
@@ -231,15 +231,15 @@ private struct DriveFolderRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(verbatim: folder.name)
-                        .font(PastelChrome.settingsRowTitle)
+                        .font(PastelType.settingsRowTitle.font)
                         .foregroundStyle(PastelCards.textPrimary)
                         .lineLimit(1)
                     Text(verbatim: String(folder.captureCount))
-                        .font(PastelChrome.settingsValue.monospacedDigit())
+                        .font(PastelType.settingsValue.font.monospacedDigit())
                         .foregroundStyle(PastelCards.textQuiet)
                 }
                 Text(verbatim: pairing)
-                    .font(PastelChrome.settingsRowDetail)
+                    .font(PastelType.settingsRowDetail.font)
                     .foregroundStyle(PastelCards.textTertiary)
                     .lineLimit(1)
             }

@@ -3,14 +3,15 @@ import CoreText
 import MurmurKit
 import SwiftUI
 
-/// Google Sans Flex for the Library window, at literal point sizes.
+/// Google Sans Flex for every Design D surface on the Mac (Library, popover, meeting offer, HUD,
+/// Settings, onboarding), at literal point sizes.
 ///
 /// One variable file (`Resources/Fonts/GoogleSansFlex[…].ttf`, registered at launch through
 /// `ATSApplicationFontsPath`), with weight chosen through the `wght` axis and `opsz` left on
-/// automatic so large titles get the display cut. Onboarding's `PastelCards.font` asks for the
-/// same family by name; this adds what a reading window needs on top: exact weights (400, 500,
-/// 700), tabular figures, and the drawn line heights.
-enum LibraryFont {
+/// automatic so large titles get the display cut. `PastelCards.font` resolves through this type
+/// too, so there is one place that decides the face: exact weights (400, 500, 600, 700), tabular
+/// figures, and the drawn line heights.
+enum PastelFont {
 
     static let familyName = "Google Sans Flex"
 
@@ -69,10 +70,10 @@ enum LibraryFont {
         guard !hasAudited else { return }
         hasAudited = true
         if isAvailable {
-            murmurLog(.info, Log.ui, "ui", "library font registered: \(familyName)")
+            murmurLog(.info, Log.ui, "ui", "design font registered: \(familyName)")
         } else {
             murmurLog(.error, Log.ui, "ui",
-                      "library font missing: \(familyName). Check Resources/Fonts and ATSApplicationFontsPath")
+                      "design font missing: \(familyName). Check Resources/Fonts and ATSApplicationFontsPath")
         }
     }
 
@@ -80,7 +81,7 @@ enum LibraryFont {
 }
 
 /// One drawn text element: size, line height, weight on the axis, tracking in em.
-struct LibraryTextStyle {
+struct PastelTextStyle {
     let size: CGFloat
     let lineHeight: CGFloat
     let weight: CGFloat
@@ -100,7 +101,7 @@ struct LibraryTextStyle {
     }
 
     var nsFont: NSFont {
-        LibraryFont.nsFont(size: size, weight: weight, monospacedDigits: monospacedDigits)
+        PastelFont.nsFont(size: size, weight: weight, monospacedDigits: monospacedDigits)
     }
 
     var font: Font { Font(nsFont as CTFont) }
@@ -120,7 +121,7 @@ struct LibraryTextStyle {
 
 extension View {
     /// Apply a drawn text style: face, size, weight, tracking and leading in one modifier.
-    func libraryText(_ style: LibraryTextStyle) -> some View {
+    func pastelText(_ style: PastelTextStyle) -> some View {
         self.font(style.font)
             .tracking(style.tracking * style.size)
             .lineSpacing(style.lineSpacing)
@@ -128,42 +129,59 @@ extension View {
     }
 }
 
-/// The Mac type ramp, one entry per role in `design-tokens.json › type.mac` that the Library
-/// draws. `LibraryTypeTests` compares every entry with the JSON.
-enum LibraryType {
-    static let wordmark = LibraryTextStyle(22, 26, weight: 500)
-    static let libraryTitle = LibraryTextStyle(40, 44, tracking: -0.01)
-    static let librarySubtitle = LibraryTextStyle(15, 20)
-    static let columnTitle = LibraryTextStyle(28, 32)
-    static let cardTitle = LibraryTextStyle(21, 27)
-    static let cardTitleWide = LibraryTextStyle(27, 34)
-    static let cardTitleNarrow = LibraryTextStyle(17, 22)
-    static let cardSummary = LibraryTextStyle(15, 22)
-    static let cardMeta = LibraryTextStyle(13, 17)
-    static let cardMetaNarrow = LibraryTextStyle(12, 16)
-    static let chip = LibraryTextStyle(13, 17, weight: 500)
-    static let progressTitle = LibraryTextStyle(18, 24)
-    static let statusLine = LibraryTextStyle(13, 18)
-    static let sidebarRow = LibraryTextStyle(14, 18)
-    static let sidebarRowSelected = LibraryTextStyle(14, 18, weight: 500)
-    static let sidebarCount = LibraryTextStyle(13, 16, monospacedDigits: true)
-    static let sidebarHeading = LibraryTextStyle(13, 16, weight: 500)
-    static let buttonSmall = LibraryTextStyle(13, 16, weight: 500)
-    static let button = LibraryTextStyle(14, 18, weight: 500)
-    static let readingTitle = LibraryTextStyle(38, 44, weight: 700, tracking: -0.01)
-    static let readingMeta = LibraryTextStyle(15, 20)
-    static let sectionHeading = LibraryTextStyle(17, 22, weight: 700)
-    static let body = LibraryTextStyle(17, 30)
-    static let outlineTime = LibraryTextStyle(14, 30, monospacedDigits: true)
-    static let resultStatement = LibraryTextStyle(26, 34)
-    static let bannerTitle = LibraryTextStyle(15, 20, weight: 700)
-    static let bannerBody = LibraryTextStyle(14, 21)
+/// The Mac type ramp, one entry per role in `design-tokens.json › type.mac` that the app draws.
+/// `PastelTypeTests` compares every entry with the JSON.
+enum PastelType {
+    static let wordmark = PastelTextStyle(22, 26, weight: 500)
+    static let libraryTitle = PastelTextStyle(40, 44, tracking: -0.01)
+    static let librarySubtitle = PastelTextStyle(15, 20)
+    static let columnTitle = PastelTextStyle(28, 32)
+    static let cardTitle = PastelTextStyle(21, 27)
+    static let cardTitleWide = PastelTextStyle(27, 34)
+    static let cardTitleNarrow = PastelTextStyle(17, 22)
+    static let cardSummary = PastelTextStyle(15, 22)
+    static let cardMeta = PastelTextStyle(13, 17)
+    static let cardMetaNarrow = PastelTextStyle(12, 16)
+    static let chip = PastelTextStyle(13, 17, weight: 500)
+    static let progressTitle = PastelTextStyle(18, 24)
+    static let statusLine = PastelTextStyle(13, 18)
+    static let sidebarRow = PastelTextStyle(14, 18)
+    static let sidebarRowSelected = PastelTextStyle(14, 18, weight: 500)
+    static let sidebarCount = PastelTextStyle(13, 16, monospacedDigits: true)
+    static let sidebarHeading = PastelTextStyle(13, 16, weight: 500)
+    static let buttonSmall = PastelTextStyle(13, 16, weight: 500)
+    static let button = PastelTextStyle(14, 18, weight: 500)
+    static let readingTitle = PastelTextStyle(38, 44, weight: 700, tracking: -0.01)
+    static let readingMeta = PastelTextStyle(15, 20)
+    static let sectionHeading = PastelTextStyle(17, 22, weight: 700)
+    static let body = PastelTextStyle(17, 30)
+    static let outlineTime = PastelTextStyle(14, 30, monospacedDigits: true)
+    static let resultStatement = PastelTextStyle(26, 34)
+    static let bannerTitle = PastelTextStyle(15, 20, weight: 700)
+    static let bannerBody = PastelTextStyle(14, 21)
+    static let stageLabel = PastelTextStyle(11, 14)
+    static let buttonLarge = PastelTextStyle(15, 18, weight: 500)
+    static let popoverTitle = PastelTextStyle(22, 26)
+    static let popoverTimer = PastelTextStyle(40, 42, weight: 500, tracking: -0.02, monospacedDigits: true)
+    static let popoverBody = PastelTextStyle(13, 19)
+    static let settingsGroup = PastelTextStyle(15, 18, weight: 500)
+    static let settingsRowTitle = PastelTextStyle(13, 16, weight: 600)
+    static let settingsRowDetail = PastelTextStyle(12, 17)
+    static let settingsTab = PastelTextStyle(11, 14)
+    static let settingsTabSelected = PastelTextStyle(11, 14, weight: 600)
 
-    // Roles the note body needs that the tokens do not name. Each is an existing size at an
-    // existing weight, so nothing here is a new step on the ramp.
+    // Roles the tokens do not name. Each is an existing size at an existing weight, so nothing
+    // here is a new step on the ramp.
 
     /// An outline heading, a definition's term, a question. Body size at medium weight.
-    static let itemTitle = LibraryTextStyle(17, 26, weight: 500)
+    static let itemTitle = PastelTextStyle(17, 26, weight: 500)
     /// A field label beside a record's value, and the folder tag.
-    static let label = LibraryTextStyle(13, 17, weight: 500)
+    static let label = PastelTextStyle(13, 17, weight: 500)
+
+    /// A lecture's title on a popover card.
+    static let popoverCardTitle = PastelTextStyle(15, 20, weight: 500)
+    /// The meeting offer's title.
+    static let offerTitle = PastelTextStyle(17, 22, weight: 500)
+    /// A trailing value or status in a settings row, and a popup's face.
+    static let settingsValue = PastelTextStyle(13, 16)
 }

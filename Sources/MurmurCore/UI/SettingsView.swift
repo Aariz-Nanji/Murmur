@@ -128,7 +128,7 @@ private struct SettingsTabButton: View {
                     .font(.system(size: 17, weight: .regular))
                     .frame(height: 20)
                 Text(verbatim: tab.title)
-                    .font(PastelChrome.settingsTab)
+                    .font((isSelected ? PastelType.settingsTabSelected : PastelType.settingsTab).font)
                     .lineLimit(1)
                     .minimumScaleFactor(0.9)
             }
@@ -234,7 +234,7 @@ private struct AppIconPicker: View {
                                     .strokeBorder(isSelected ? PastelCards.textPrimary : .clear, lineWidth: 2)
                             )
                         Text(variant.pickerTitle)
-                            .font(PastelChrome.settingsTab)
+                            .font(PastelType.settingsTab.font)
                             .foregroundStyle(isSelected ? PastelCards.textPrimary : PastelCards.textTertiary)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
@@ -353,7 +353,7 @@ private struct SettingsSlider: View {
                 .frame(width: 180)
                 .accessibilityLabel(label)
             Text(verbatim: "\(Int((value * 1000).rounded())) ms")
-                .font(PastelChrome.settingsValue.monospacedDigit())
+                .font(PastelType.settingsValue.font.monospacedDigit())
                 .foregroundStyle(PastelCards.textTertiary)
                 .frame(width: 56, alignment: .trailing)
         }
@@ -470,7 +470,7 @@ struct WhereItGoesGroup: View {
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 Text(verbatim: PrivacyCopy.whereItGoes(on: .mac))
-                    .font(PastelChrome.settingsValue)
+                    .font(PastelType.settingsValue.font)
                     .foregroundStyle(PastelCards.textSecondary)
                     .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
@@ -518,7 +518,7 @@ private struct ModelSettingsTab: View {
             if case .downloading(let progress) = state.engine.models.state {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(verbatim: progress.description)
-                        .font(PastelChrome.settingsRowDetail)
+                        .font(PastelType.settingsRowDetail.font)
                         .foregroundStyle(PastelCards.textSecondary)
                     DownloadBar(fraction: progress.fraction)
                 }
@@ -538,7 +538,7 @@ private struct ModelSettingsTab: View {
 
     private func value(_ text: String) -> some View {
         Text(verbatim: text)
-            .font(PastelChrome.settingsValue)
+            .font(PastelType.settingsValue.font)
             .foregroundStyle(PastelCards.textTertiary)
             .multilineTextAlignment(.trailing)
             .lineLimit(3)
@@ -639,7 +639,7 @@ struct AccountSettingsTab: View {
                         } icon: {
                             Image(systemName: "exclamationmark.circle")
                         }
-                        .font(PastelChrome.settingsRowDetail)
+                        .font(PastelType.settingsRowDetail.font)
                         .foregroundStyle(PastelCards.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     }
@@ -658,7 +658,7 @@ struct AccountSettingsTab: View {
                 ForEach(state.waitingMeetings, id: \.payload.clientId) { item in
                     SettingsRow(item.payload.title) {
                         Text(verbatim: WaitingSectionText.status(for: item, on: .mac).label)
-                            .font(PastelChrome.settingsValue)
+                            .font(PastelType.settingsValue.font)
                             .foregroundStyle(PastelCards.textTertiary)
                             .multilineTextAlignment(.trailing)
                     }
@@ -699,7 +699,7 @@ private extension View {
     /// A text field on `#3B3B3B`, radius 10, white text.
     func settingsField() -> some View {
         textFieldStyle(.plain)
-            .font(PastelChrome.settingsValue)
+            .font(PastelType.settingsValue.font)
             .foregroundStyle(PastelCards.textPrimary)
             .padding(.horizontal, 10)
             .frame(width: 260, height: 30)
