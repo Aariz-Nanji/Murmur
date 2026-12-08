@@ -189,9 +189,23 @@ if [[ -d "${APP}/Contents/Frameworks" ]]; then
            \) -print0)
 fi
 
+# Library validation, part of the Hardened Runtime, only loads code signed by Apple or by the
+# app's own Team ID. An ad-hoc or local signature has no Team ID, so the bundled
+# Sparkle.framework is refused and the app dies in dyld before main ("mapping process and
+# mapped file (non-platform) have different Team IDs"). For those development signatures only,
+# the app is signed with a copy of the entitlements that turns library validation off. A
+# Developer ID build (MURMUR_SIGN_IDENTITY) signs with Resources/Murmur.entitlements untouched.
+ENTITLEMENTS="Resources/Murmur.entitlements"
+if [[ -z "${MURMUR_SIGN_IDENTITY:-}" ]]; then
+  ENTITLEMENTS="build/Murmur-development.entitlements"
+  cp Resources/Murmur.entitlements "${ENTITLEMENTS}"
+  /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "${ENTITLEMENTS}"
+  echo "    development signature: library validation off, so the bundled Sparkle loads"
+fi
+
 codesign --force --sign "${SIGN_IDENTITY}" \
   --identifier "${BUNDLE_ID}" \
-  --entitlements Resources/Murmur.entitlements \
+  --entitlements "${ENTITLEMENTS}" \
   --options runtime \
   "${TIMESTAMP_FLAG[@]}" \
   "${APP}"
