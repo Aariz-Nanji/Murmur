@@ -460,6 +460,9 @@ stroke glyph, radius 12 / 14. Pressed: `#4A4A4A`. Focus: the selection ring. Dis
 - **Secondary** (Read the transcript, Not now, Open library, Regenerate): `#3B3B3B` (or `#252525`
   inside a banner) with white label.
 - **Tertiary** (Never for Zoom): no fill, `#D6D6D6` label.
+- **Disabled** (Mac): solid colours, never the enabled face at reduced opacity. Primary `#A3A3A3`
+  fill with the ink label (6.83:1); secondary keeps `#3B3B3B` with a `#B5B5B5` label (5.47:1);
+  tertiary a `#A3A3A3` label (5.31:1 on `#2F2F2F`). The values are `PastelButtonFace` in MurmurKit.
 - **Stop and save:** primary button, 44pt tall, with an 11pt red square (`#FF6B5E`, 3pt radius,
   1.5pt ink ring) before the label.
 - Hover on Mac: fill lightens one step (`#3B3B3B` → `#4A4A4A`; white → `#F2F2F2`), 150ms.
