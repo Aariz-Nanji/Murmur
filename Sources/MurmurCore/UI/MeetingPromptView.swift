@@ -143,7 +143,7 @@ private final class ClickableHostingView<Content: View>: NSHostingView<Content> 
 ///
 /// An offer (Record, Not now, Never for …) carries a 3pt rule that shrinks over its 30 seconds;
 /// under Reduce Motion it says "Closes in 30 s" instead. A message that has to be read (no
-/// permission, no room, a failing recording) has a glyph, a neutral rim and no rule: it does not
+/// permission, no room, a failing recording) has a 2pt neutral rim and no rule: it does not
 /// expire. Nothing on the card is red: red means something is recording, and an offer is read
 /// before anything is.
 struct MeetingPromptView: View {
@@ -156,30 +156,23 @@ struct MeetingPromptView: View {
     private var isProblem: Bool { presentation.kind == .problem }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if isProblem {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 15))
-                        .foregroundStyle(PastelCards.textPrimary)
-                        .accessibilityHidden(true)
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: isProblem ? 6 : 4) {
                 Text(verbatim: presentation.title)
                     .font(PastelType.offerTitle.font)
                     .foregroundStyle(PastelCards.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: presentation.body)
+                    .font(PastelType.offerBody.font)
+                    .foregroundStyle(PastelCards.textSecondary)
+                    .lineSpacing(PastelType.offerBody.lineSpacing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text(verbatim: presentation.body)
-                .font(PastelType.bannerBody.font)
-                .foregroundStyle(PastelCards.textSecondary)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
 
-            buttons.padding(.top, 14)
+            buttons
 
             if let seconds = presentation.expiresAfter {
-                timeout(seconds).padding(.top, 14)
+                timeout(seconds)
             }
         }
         .padding(16)
@@ -190,13 +183,14 @@ struct MeetingPromptView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: PastelChrome.radiusPanel, style: .continuous)
-                .strokeBorder(isProblem ? PastelCards.neutralRim : PastelCards.control, lineWidth: isProblem ? 2 : 1)
+                .strokeBorder(PastelCards.neutralRim, lineWidth: isProblem ? 2 : 0)
         )
         .environment(\.colorScheme, .dark)
     }
 
-    /// The first action is the primary one, "Never for …" is tertiary and sits on its own line
-    /// (its label is as long as the app's name), and everything else is secondary.
+    /// The first action is the primary one, "Never for …" is tertiary, and everything else is
+    /// secondary. One row when it fits, as the board draws it; otherwise "Never for …" drops to
+    /// its own line (its label is as long as the app's name).
     @ViewBuilder
     private var buttons: some View {
         // `Action` is not `Hashable` — and should not be given an identity it does not have — so
@@ -204,18 +198,33 @@ struct MeetingPromptView: View {
         let indexed = Array(presentation.actions.enumerated())
         let row = indexed.filter { !isNever($0.element) }
         let never = indexed.filter { isNever($0.element) }
-        VStack(alignment: .leading, spacing: 6) {
-            // Side by side when the labels fit on one line each; stacked when one is as long as
-            // "Stop and keep what was saved", which otherwise wraps inside its own button.
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { rowButtons(row) }
-                VStack(alignment: .leading, spacing: 8) { rowButtons(row) }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                rowButtons(row)
+                neverButtons(never, inset: -10)
             }
-            ForEach(never, id: \.offset) { _, action in
-                PastelButton(action.label) { perform(action) }
-                    .pastelButton(.tertiary)
-                    .padding(.leading, -14)
+            VStack(alignment: .leading, spacing: 6) {
+                // Side by side when the labels fit on one line each; stacked when one is as long
+                // as "Stop and keep what was saved", which otherwise wraps inside its own button.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { rowButtons(row) }
+                    VStack(alignment: .leading, spacing: 8) { rowButtons(row) }
+                }
+                neverButtons(never, inset: -14)
             }
+        }
+    }
+
+    /// Tertiary has no fill, so its 14pt side padding is pulled in: to 4pt in the row, as the
+    /// board has it, and to the card's edge on its own line.
+    private func neverButtons(
+        _ never: [(offset: Int, element: MeetingPromptController.Action)], inset: CGFloat
+    ) -> some View {
+        ForEach(never, id: \.offset) { _, action in
+            PastelButton(action.label) { perform(action) }
+                .pastelButton(.tertiary)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, inset)
         }
     }
 
