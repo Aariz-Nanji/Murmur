@@ -21,6 +21,8 @@ enum PastelChrome {
     static let recordingRingWidth: CGFloat = 1.5
     /// An unreached stage segment, and the empty slot's dashed outline.
     static let stagePending = Color(PastelToken.stagePending)
+    /// The second line on a pastel card: start time, inputs.
+    static let inkOnCardSecondary = Color(PastelToken.inkOnCardSecondary)
     /// The 1pt rule between rows of one settings group.
     static let settingsDivider = Color(hex: 0x3A3A3A)
     /// The offer's shrinking timeout rule, on a `control` track.
@@ -50,6 +52,7 @@ enum PastelChrome {
 
     static let radiusPanel: CGFloat = 16   // popover, offer, HUD
     static let radiusControl: CGFloat = 12
+    static let radiusMessage: CGFloat = 14 // the popover's not-connected and speech-model messages
     static let controlSize: CGFloat = 40
     static let popoverWidth: CGFloat = 340
     static let offerWidth: CGFloat = 320
@@ -110,10 +113,10 @@ struct PastelStatusBadge: View {
                 .foregroundStyle(PastelCards.textPrimary)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
         .background(
-            RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+            RoundedRectangle(cornerRadius: PastelCards.radiusButton, style: .continuous)
                 .fill(badge.mark == .recordingDot ? PastelCards.sidebar : PastelCards.control)
         )
         .accessibilityElement(children: .ignore)
@@ -128,13 +131,13 @@ struct PastelStatusBadge: View {
         case .recordingDot:
             RecordingDot()
         case .swatch:
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(PastelChrome.unfiled.fill)
-                .frame(width: 8, height: 8)
+            Circle().fill(PastelChrome.unfiled.fill).frame(width: 8, height: 8)
+        case .readyDot:
+            Circle().fill(PastelChrome.pastel(for: .sage).fill).frame(width: 8, height: 8)
         case .hollowRing:
             Circle()
                 .strokeBorder(PastelCards.textPrimary, lineWidth: 1.5)
-                .frame(width: 9, height: 9)
+                .frame(width: 8, height: 8)
         }
     }
 }
@@ -196,48 +199,6 @@ struct StageStripView: View {
                 .overlay(shape.strokeBorder(pastel.fill, lineWidth: 1))
                 .frame(height: Self.segmentHeight)
         }
-    }
-}
-
-// MARK: - Banner
-
-/// A message with its one action: `#2F2F2F`, radius 12, a white line glyph, a bold title, a
-/// `#D6D6D6` body, then buttons. A solid neutral rim when it needs the user (D has no amber).
-struct PastelBanner<Actions: View>: View {
-    let systemImage: String
-    let title: String
-    let message: String
-    var needsYou = true
-    @ViewBuilder var actions: Actions
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(PastelCards.textPrimary)
-                    .accessibilityHidden(true)
-                Text(verbatim: title)
-                    .font(PastelType.bannerTitle.font)
-                    .foregroundStyle(PastelCards.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Text(verbatim: message)
-                .font(PastelType.bannerBody.font)
-                .foregroundStyle(PastelCards.textSecondary)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) { actions }
-                .padding(.top, 2)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(PastelCards.raised))
-        .overlay(
-            RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
-                .strokeBorder(PastelCards.neutralRim, lineWidth: needsYou ? 2 : 0)
-        )
     }
 }
 
@@ -332,11 +293,17 @@ struct LevelBars: View {
 struct SettingsGroup<Content: View>: View {
     var title: String?
     var footnote: String?
+    /// A 2pt neutral rim: the group is waiting for the user (D has no amber).
+    var needsYou = false
     @ViewBuilder var content: Content
 
-    init(_ title: String? = nil, footnote: String? = nil, @ViewBuilder content: () -> Content) {
+    init(
+        _ title: String? = nil, footnote: String? = nil, needsYou: Bool = false,
+        @ViewBuilder content: () -> Content
+    ) {
         self.title = title
         self.footnote = footnote
+        self.needsYou = needsYou
         self.content = content()
     }
 
@@ -353,6 +320,10 @@ struct SettingsGroup<Content: View>: View {
                 .background(
                     RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
                         .fill(PastelCards.raised)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
+                        .strokeBorder(PastelCards.neutralRim, lineWidth: needsYou ? 2 : 0)
                 )
             if let footnote {
                 Text(verbatim: footnote)
@@ -474,8 +445,8 @@ private struct PastelToggleBody: View {
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                     Circle()
                         .fill(configuration.isOn ? PastelCards.charcoal : PastelCards.textQuiet)
-                        .frame(width: 16, height: 16)
-                        .padding(3)
+                        .frame(width: 18, height: 18)
+                        .padding(2)
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
         }
@@ -527,20 +498,26 @@ struct PastelPopupLabel: View {
 }
 
 /// A status in words with a glyph, for a settings row: "Allowed", "Not allowed", "Connected".
-/// Never colour alone, and never a new hue.
+/// The board's state chip: `#1C1C1C`, radius 8, white 12pt 600. One that still needs something
+/// (`isQuiet`) carries a 1.5pt neutral rim. Never colour alone, and never a new hue.
 struct SettingsStatus: View {
     let text: String
     let systemImage: String
     var isQuiet = false
 
     var body: some View {
-        HStack(spacing: 5) {
+        let shape = RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+        HStack(spacing: 6) {
             Image(systemName: systemImage)
                 .font(.system(size: 11, weight: .semibold))
                 .accessibilityHidden(true)
-            Text(verbatim: text).font(PastelType.settingsValue.font)
+            Text(verbatim: text).font(PastelType.settingsChip.font)
         }
-        .foregroundStyle(isQuiet ? PastelCards.textTertiary : PastelCards.textPrimary)
+        .foregroundStyle(PastelCards.textPrimary)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3)
+        .background(shape.fill(PastelCards.sidebar))
+        .overlay(shape.strokeBorder(PastelCards.neutralRim, lineWidth: isQuiet ? 1.5 : 0))
         .fixedSize()
     }
 }

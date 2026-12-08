@@ -179,9 +179,21 @@ enum PastelType {
     static let label = PastelTextStyle(13, 17, weight: 500)
 
     /// A lecture's title on a popover card.
-    static let popoverCardTitle = PastelTextStyle(15, 20, weight: 500)
-    /// The meeting offer's title.
-    static let offerTitle = PastelTextStyle(17, 22, weight: 500)
+    static let popoverCardTitle = PastelTextStyle(15, 20)
+    /// The meeting offer's title, and the popover's not-connected title.
+    static let offerTitle = PastelTextStyle(17, 22)
+    /// The offer's sentence under its title.
+    static let offerBody = PastelTextStyle(14, 20)
+    /// The statement in the popover's speech-model message.
+    static let popoverStatement = PastelTextStyle(15, 21)
+    /// The title of a popover message with nothing to do but wait.
+    static let popoverMessageTitle = PastelTextStyle(15, 20, weight: 600)
+    /// The title of the ink inset on the recording card.
+    static let popoverInsetTitle = PastelTextStyle(14, 18, weight: 600)
+    /// A state chip in a settings row.
+    static let settingsChip = PastelTextStyle(12, 16, weight: 600)
+    /// The dictation indicator's words and timer.
+    static let indicator = PastelTextStyle(15, 20, weight: 500, monospacedDigits: true)
     /// A trailing value or status in a settings row, and a popup's face.
     static let settingsValue = PastelTextStyle(13, 16)
 }

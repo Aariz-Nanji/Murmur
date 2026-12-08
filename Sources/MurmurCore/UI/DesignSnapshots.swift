@@ -46,7 +46,7 @@ enum DesignSnapshots {
             let model = HUDModel()
             for step in 0..<24 { model.apply(presentation, level: level(step), elapsed: elapsed) }
             await draw(
-                HUDContentView(model: model).frame(width: 240, height: 56).padding(16),
+                HUDContentView(model: model).frame(width: 340, height: 84),
                 "hud-\(name)", directory
             )
         }

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The Settings window's tabs, in the order the tab bar draws them.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, dictation, recording, speechModel, permissions, thisMac, drive, advanced
+    case general, dictation, recording, permissions, speechModel, thisMac, drive, advanced
 
     var id: String { rawValue }
 
@@ -123,7 +123,7 @@ private struct SettingsTabButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            VStack(spacing: 3) {
                 Image(systemName: tab.systemImage)
                     .font(.system(size: 17, weight: .regular))
                     .frame(height: 20)
@@ -133,7 +133,7 @@ private struct SettingsTabButton: View {
                     .minimumScaleFactor(0.9)
             }
             .foregroundStyle(isSelected ? PastelCards.textPrimary : PastelCards.textTertiary)
-            .frame(width: 84, height: 52)
+            .frame(width: 84, height: 49)
             .background(
                 RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
                     .fill(isSelected ? PastelCards.control : (isHovering ? PastelCards.raised : .clear))
@@ -593,57 +593,60 @@ struct AccountSettingsTab: View {
     var body: some View {
         if isEnrolled {
             SettingsGroup("This Mac") {
-                SettingsRow(
-                    "Status",
-                    detail: "Classes recorded here are written up and appear in your library, on this Mac's account, alongside the ones recorded on your phone."
-                ) {
-                    SettingsStatus(text: "Connected", systemImage: "checkmark.circle")
+                SettingsRow("Status") {
+                    SettingsStatus(text: "Connected", systemImage: "checkmark.circle.fill")
                 }
-                SettingsRow("Disconnect", detail: "Recordings made afterwards wait on this Mac until it is connected again.") {
-                    // Through `AppState`, never `MacEnrolment.signOut()` directly: deleting the
-                    // key without dropping the sync built from it leaves a live client pointed at
-                    // the account the user has just left. See `AppState.disconnectFromServer`.
-                    PastelButton("Disconnect this Mac") {
-                        state.disconnectFromServer()
-                        isEnrolled = false
-                    }
-                    .pastelButton(.secondary)
-                }
+                Text(verbatim: "Classes recorded here are written up and appear in your library, on this Mac's account, alongside the ones recorded on your phone.")
+                    .font(PastelType.settingsRowDetail.font)
+                    .foregroundStyle(PastelCards.textTertiary)
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            SettingsGroup(
-                "This Mac",
-                footnote: "The setup key is the one you used to connect your phone. It is used once, to register this Mac, and is never stored."
-            ) {
-                SettingsRow("Status", detail: PopoverText.notConnectedBody) {
-                    SettingsStatus(text: "Not connected", systemImage: "circle", isQuiet: true)
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsGroup(
+                    "Connect this Mac",
+                    footnote: "The setup key is the one you used to connect your phone. It is used once, to register this Mac, and is never stored.",
+                    needsYou: true
+                ) {
+                    SettingsRow(MeetingPromptText.notConnectedTitle, detail: PopoverText.notConnectedBody)
+                    fieldRow("Name") {
+                        TextField("Name", text: $deviceName)
+                            .settingsField()
+                            .accessibilityLabel("Name")
+                    }
+                    fieldRow("Setup key") {
+                        SecureField("Setup key", text: $bootstrapSecret)
+                            .settingsField()
+                            .accessibilityLabel("Setup key")
+                            .onSubmit { if canConnect { connect() } }
+                    }
                 }
-                SettingsRow("Name") {
-                    TextField("Name", text: $deviceName)
-                        .settingsField()
-                        .accessibilityLabel("Name")
-                }
-                SettingsRow("Setup key") {
-                    SecureField("Setup key", text: $bootstrapSecret)
-                        .settingsField()
-                        .accessibilityLabel("Setup key")
-                        .onSubmit { if canConnect { connect() } }
-                }
-                HStack(spacing: 12) {
+                HStack {
+                    Spacer(minLength: 0)
                     PastelButton(isConnecting ? "Connecting…" : "Connect this Mac") { connect() }
                         .pastelButton(.primary)
                         .disabled(!canConnect)
-                    if let failure {
-                        Label {
-                            Text(verbatim: failure)
-                        } icon: {
-                            Image(systemName: "exclamationmark.circle")
-                        }
-                        .font(PastelType.settingsRowDetail.font)
-                        .foregroundStyle(PastelCards.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
+            }
+            if let failure {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(PastelCards.textPrimary)
+                        .accessibilityHidden(true)
+                    Text(verbatim: failure)
+                        .font(PastelType.popoverBody.font)
+                        .foregroundStyle(PastelCards.textPrimary)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(PastelCards.control)
+                )
             }
         }
 
@@ -668,6 +671,29 @@ struct AccountSettingsTab: View {
 
         WhereItGoesGroup()
             .task { if readsOutbox { await state.refreshWaiting() } }
+
+        if isEnrolled {
+            // Through `AppState`, never `MacEnrolment.signOut()` directly: deleting the key
+            // without dropping the sync built from it leaves a live client pointed at the
+            // account the user has just left. See `AppState.disconnectFromServer`.
+            PastelButton("Disconnect this Mac") {
+                state.disconnectFromServer()
+                isEnrolled = false
+            }
+            .pastelButton(.secondary)
+            .help("Recordings made afterwards wait on this Mac until it is connected again.")
+        }
+    }
+
+    /// A 120pt label and a field that takes the rest of the row.
+    private func fieldRow<Field: View>(_ label: String, @ViewBuilder field: () -> Field) -> some View {
+        HStack(spacing: 16) {
+            Text(verbatim: label)
+                .font(PastelType.settingsRowTitle.font)
+                .foregroundStyle(PastelCards.textPrimary)
+                .frame(width: 120, alignment: .leading)
+            field()
+        }
     }
 
     private var canConnect: Bool { !isConnecting && !bootstrapSecret.isEmpty && !deviceName.isEmpty }
@@ -696,16 +722,20 @@ struct AccountSettingsTab: View {
 }
 
 private extension View {
-    /// A text field on `#3B3B3B`, radius 10, white text.
+    /// A text field as the board draws it: charcoal, a 1pt `#4A4A4A` border, radius 8, 32pt.
     func settingsField() -> some View {
         textFieldStyle(.plain)
             .font(PastelType.settingsValue.font)
-            .foregroundStyle(PastelCards.textPrimary)
+            .foregroundStyle(PastelCards.textBody)
             .padding(.horizontal, 10)
-            .frame(width: 260, height: 30)
+            .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
             .background(
-                RoundedRectangle(cornerRadius: PastelCards.radiusButton, style: .continuous)
-                    .fill(PastelCards.control)
+                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+                    .fill(PastelCards.charcoal)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+                    .strokeBorder(PastelCards.controlHover, lineWidth: 1)
             )
     }
 }

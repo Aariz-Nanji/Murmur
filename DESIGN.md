@@ -257,8 +257,12 @@ folder (the website's "No subject" card) is `#3B3B3B`, not a pastel.
 **The No New Hues Rule.** Every state is drawn with the folder's pastel, charcoal neutrals, ink and
 white. Amber warnings, green ticks, desaturated pastels and blue links do not exist in this system.
 
-**The One Red Rule.** `#FF6B5E` appears only while something is recording, and always next to the
-word "Recording" or on the Stop control.
+**The One Red Rule.** `#FF6B5E` belongs to recording and to nothing else: beside the word
+"Recording", on the Stop control, as the dot of the Mac's recording indicator while the microphone
+is open, and as the record mark on the Mac popover's **Start recording** control (drawn so on the
+D boards; it goes grey when the control cannot be pressed). *Board ruling, 2026-12-08: the last two
+are the boards' and widen the earlier wording, which allowed only the first two. Needs the user's
+confirmation.*
 
 ## Typography
 
@@ -363,8 +367,10 @@ alerts, the share sheet, the system Live Activity frame, native toggles) stays i
   the rest: 64pt toolbar row (Note | Transcript segmented control, Regenerate), body at 56pt side
   padding, max 680pt measure, 28pt between sections.
 - **Menu-bar popover:** 340pt wide, 16pt padding, 14pt between blocks.
-- **Settings:** 760pt wide, centred tab bar of six 76pt tabs (General, Dictation, Recording, Speech
-  model, This Mac, Advanced), content at 40pt side padding, 22pt between groups.
+- **Settings:** 760pt wide, centred tab bar of eight tabs in the gap-fill boards' order (General,
+  Dictation, Recording, Permissions, Speech model, This Mac, Drive, Advanced), content at 40pt side
+  padding, 22pt between groups. The boards draw 76pt tabs; the build uses 84pt so "Speech model"
+  and "Permissions" clear the selection.
 
 ### iPhone
 
@@ -460,6 +466,9 @@ stroke glyph, radius 12 / 14. Pressed: `#4A4A4A`. Focus: the selection ring. Dis
 - **Secondary** (Read the transcript, Not now, Open library, Regenerate): `#3B3B3B` (or `#252525`
   inside a banner) with white label.
 - **Tertiary** (Never for Zoom): no fill, `#D6D6D6` label.
+- **Disabled** (Mac): solid colours, never the enabled face at reduced opacity. Primary `#A3A3A3`
+  fill with the ink label (6.83:1); secondary keeps `#3B3B3B` with a `#B5B5B5` label (5.47:1);
+  tertiary a `#A3A3A3` label (5.31:1 on `#2F2F2F`). The values are `PastelButtonFace` in MurmurKit.
 - **Stop and save:** primary button, 44pt tall, with an 11pt red square (`#FF6B5E`, 3pt radius,
   1.5pt ink ring) before the label.
 - Hover on Mac: fill lightens one step (`#3B3B3B` → `#4A4A4A`; white → `#F2F2F2`), 150ms.
@@ -476,8 +485,9 @@ there is no FAB; recording starts from the popover or the meeting offer.
   "Notes did not generate" carries a 14pt alert-circle glyph; "Transcript only" carries none.
 - **Recording chip:** `#1C1C1C`, red dot, white "Recording". *Ruling: replaces the desktop's white
   chip, because the red dot measures 2.79:1 on white.*
-- **Status badge (popover header):** `#3B3B3B`, 8pt pastel swatch (or none), white 13pt 500: "Ready",
-  "Writing up 3", "Not connected", "Speech model missing".
+- **Status badge (popover header):** `#3B3B3B`, radius 10, 5 × 10 padding, white 13pt 500. "Ready"
+  carries an 8pt teal dot; "Writing up 3" carries no mark; "Not connected", "Speech model missing"
+  and "Getting the speech model" carry an 8pt hollow white ring.
 - **Filter chip (iPhone):** 36pt tall, radius 12, `#3B3B3B` with a 10pt folder swatch; selected =
   white fill with ink label.
 - **Folder tag (reading pane):** pastel fill, ink 13pt, radius 8.
@@ -532,7 +542,10 @@ is a single-line `#3B3B3B` bar under the title row.
 - **Mac:** groups on `#2F2F2F`, radius 12; 15pt 500 group title above at 4pt inset. Rows 12 × 16
   padding, title 13pt 600 white, detail 12 / 17 `#B5B5B5`, trailing control. Divider `#3A3A3A` 1pt.
   Toggle: 38 × 22 white track with a `#252525` knob when on, `#3B3B3B` track with a `#A3A3A3` knob
-  when off. Popup: `#3B3B3B`, radius 10, chevron-up-down glyph.
+  when off; the knob is 18pt at a 2pt inset. Popup: `#3B3B3B`, radius 10, chevron-up-down glyph.
+  Status in a row is the state chip (`#1C1C1C`, radius 8, 3 × 9, white 12pt 600 with a glyph); one
+  that still needs something adds a 1.5pt `#6B6B6B` rim. A group that is waiting for the user has a
+  2pt `#6B6B6B` rim. Text field: `#252525`, 1pt `#4A4A4A` border, radius 8, 32pt.
 - **iPhone:** groups on `#2F2F2F`, radius 14; group label 15pt `#929292` on charcoal. Rows 52pt,
   17pt white title, trailing value `#A3A3A3`, chevron `#929292`; 1pt `#3B3B3B` divider inset 16.
 - **Privacy statement row** ("Where it goes", "How Murmur handles your recordings"): a lock glyph
@@ -541,22 +554,47 @@ is a single-line `#3B3B3B` bar under the title row.
 ### Menu-bar popover (Mac)
 
 Charcoal, radius 16, 340pt. Header: "Murmur" 22pt + status badge. States:
-- **Idle:** dictation panel (`#2F2F2F`: "Hold [Right ⌥] to dictate" / "Into any app. Works with no
-  network."), the offer explanation, a **Start recording** primary button (user decision: a manual
-  start that sits beside the call offer, so a call or lecture the detector misses is never lost),
-  the two most recent lecture cards, then Open library ⌘L + Settings + Quit controls.
+- **Idle:** dictation panel (`#2F2F2F`: "Hold [Right ⌥] to dictate" 15 / 20 / "Into any app. Works
+  with no network." 13 / 18 `#B5B5B5`), the offer explanation ("… It never starts on its own.
+  Missed one? Start it yourself."), then **Start recording** (user decision: a manual start that
+  sits beside the call offer, so a call or lecture the detector misses is never lost): a 40pt
+  outlined control (1.5pt `#3B3B3B`, radius 12) with a 10pt red dot, the words in white 14pt 500
+  and "Mac audio + mic" in `#A3A3A3` at the trailing edge. Then the two most recent lecture cards
+  (radius 10, 12 padding, 15 / 20 title, one 12 / 16 date line), then Open library ⌘L (centred) +
+  Settings + Quit controls.
 - **Recording:** the recording chip in the header; a pastel recording panel in the folder's colour
-  (lilac when unfiled) with source, start time, inputs, the 40pt timer and ink level bars; the
-  durability sentence; Stop and save; Open library.
-- **Writing up N:** "Safe on this Mac from the moment you press Stop."; one dashed card per class
-  with its stage strip, labels and a single action only when a person must act.
-- **Not connected / speech model missing:** a banner with the one action.
+  (lilac when unfiled): source 15 / 20 over "Started 09:10 · Mac audio and your mic" 12 / 16
+  `#2A2A2A`, the 40pt timer at the trailing edge, and a row of 5pt ink level bars 26pt tall; the
+  durability sentence; Stop and save (44pt); Open library. When the disk stops taking the
+  recording, the bars give way to a `#1C1C1C` inset (radius 10) that says so, and the button reads
+  "Stop and keep what was saved".
+- **Writing up N:** "Safe on this Mac from the moment you press Stop."; one card per class (radius
+  12, 14 padding): title and the status words on one line when they fit, the stage strip and its
+  labels. Dashed 2pt pastel outline while it is on its way; a solid 2pt `#6B6B6B` rim and the one
+  action inside the card when a person must act.
+- **Not connected:** a dashed 2pt `#6B6B6B` outline, radius 14, 17 / 22 title, 13 / 19 body, and
+  a full-width white "Connect this Mac…" under it. **Speech model missing:** a `#2F2F2F` panel with
+  a solid 2pt `#6B6B6B` rim, radius 14, and full-width Try again. **Getting the speech model:** a
+  `#2F2F2F` panel, radius 12, no rim.
+- The popover's full-width controls are 40pt at radius 12; the 10-radius small button is for
+  actions inside a card or an offer.
+
+### Dictation indicator (Mac)
+
+Floating, non-activating, charcoal, radius 16, 56pt tall, as wide as what it says, 18pt side
+padding. While the microphone is open: a 10pt red dot, 3pt white level bars, the elapsed time in
+15 / 20 500, and "tap to stop" in `#B5B5B5` in hands-free mode. Otherwise a white glyph and 15 / 20
+500 words ("Transcribing…", "Inserting…"; "Didn't catch that" in `#D6D6D6`). A problem has a 2pt
+`#6B6B6B` rim. It takes no clicks.
 
 ### Meeting offer (Mac)
 
-Floating, non-activating, charcoal, radius 16, 320pt: "Zoom call started" 17pt, "Record it and write
-up notes?" 14pt `#D6D6D6`, Record (primary), Not now (secondary), Never for Zoom (tertiary), and a
-3pt timeout rule (`#8A8A8A` on `#3B3B3B`) that shrinks over 30s.
+Floating, non-activating, charcoal, radius 16, 320pt, no rim: "Zoom meeting started" 17 / 22 (the
+shipped `MeetingPromptText` title, which the gap-fill board keeps), "Record it and write up
+notes?" 14 / 20 `#D6D6D6`, Record (primary), Not now (secondary) and Never for Zoom (tertiary) on
+one row, and a 3pt timeout rule (`#8A8A8A` on `#3B3B3B`) that shrinks over 30s. A message that must
+be read (no permission, no room, a failing recording) has a 2pt `#6B6B6B` rim, no glyph and no
+timeout.
 
 ### Recording (iPhone)
 

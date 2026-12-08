@@ -24,7 +24,11 @@ public final class RecordingHUDController {
 
     /// Pill proportions: wide enough for a waveform to read as motion, short enough to sit
     /// under whatever you're typing without covering it.
-    private let size = CGSize(width: 240, height: 56)
+    /// The window, not the panel drawn in it: the panel is 56pt tall and as wide as its words,
+    /// centred here with room for its shadow.
+    private let size = CGSize(
+        width: 340, height: HUDContentView.panelHeight + 2 * HUDContentView.shadowMargin
+    )
     /// Distance from the screen edge. Far enough above the Dock to clear it.
     private let edgeInset: CGFloat = 120
     private let fadeDuration: TimeInterval = 0.12

@@ -68,7 +68,7 @@ struct DriveSettingsTab: View {
             case .unknown, .loading:
                 note(DriveExportText.checkingDriveVisible)
             case .notEnrolled:
-                note(LibraryModel.notConnected)
+                note(DriveExportText.macNotConnectedInSettings)
             case .notConfigured:
                 statement(DriveExportText.message(for: .notConfigured), systemImage: "exclamationmark.circle")
             case .failed(let message):

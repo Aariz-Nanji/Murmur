@@ -1,4 +1,5 @@
 import AppKit
+import MurmurKit
 import SwiftUI
 
 /// Design D · Pastel Cards, as far as onboarding needs it.
@@ -134,12 +135,14 @@ private struct PastelButtonBody: View {
             .contentShape(RoundedRectangle(cornerRadius: PastelCards.radiusButton))
             .onHover { isHovering = $0 }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isHovering)
-            .opacity(isEnabled ? 1 : 0.55)
     }
 
     private var pressedOrHover: Bool { configuration.isPressed || isHovering }
 
+    /// Disabled is a pair of solid colours from `PastelButtonFace`, each 4.5:1 or better, and not
+    /// the enabled face at reduced opacity, which left the label near 2.5:1.
     private var fill: Color {
+        guard isEnabled else { return PastelButtonFace.disabledFill(face).map(Color.init(token:)) ?? .clear }
         switch kind {
         case .primary: return pressedOrHover ? PastelCards.primaryHover : PastelCards.primaryFill
         case .secondary: return pressedOrHover ? PastelCards.controlHover : PastelCards.control
@@ -148,11 +151,21 @@ private struct PastelButtonBody: View {
     }
 
     private var foreground: Color {
+        Color(token: isEnabled ? PastelButtonFace.label(face) : PastelButtonFace.disabledLabel(face))
+    }
+
+    private var face: PastelButtonFace.Kind {
         switch kind {
-        case .primary: return PastelCards.inkOnCard
-        case .secondary: return PastelCards.textPrimary
-        case .tertiary: return PastelCards.textSecondary
+        case .primary: return .primary
+        case .secondary: return .secondary
+        case .tertiary: return .tertiary
         }
+    }
+}
+
+private extension Color {
+    init(token: HexColor) {
+        self.init(hex: token.rgb)
     }
 }
 
