@@ -137,34 +137,114 @@ private final class ClickableHostingView<Content: View>: NSHostingView<Content> 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-/// The card itself. Every string it draws comes from `MeetingPromptText` by way of the
-/// controller — there is no wording in this file to get wrong.
+/// The card itself, in Design D · Pastel Cards: charcoal, radius 16, 320pt. Every string it draws
+/// comes from `MeetingPromptText` by way of the controller — there is no wording in this file to
+/// get wrong.
+///
+/// An offer (Record, Not now, Never for …) carries a 3pt rule that shrinks over its 30 seconds;
+/// under Reduce Motion it says "Closes in 30 s" instead. A message that has to be read (no
+/// permission, no room, a failing recording) has a glyph, a neutral rim and no rule: it does not
+/// expire. Nothing on the card is red: red means something is recording, and an offer is read
+/// before anything is.
 struct MeetingPromptView: View {
     let presentation: MeetingPromptController.Presentation
     let perform: @MainActor (MeetingPromptController.Action) -> Void
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(presentation.title)
-                .font(.headline)
-            Text(presentation.body)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var remaining: CGFloat = 1
 
-            HStack(spacing: 8) {
-                // `Action` is not `Hashable` — and should not be given an identity it does not
-                // have — so the position in the row is the identity.
-                ForEach(Array(presentation.actions.enumerated()), id: \.offset) { _, action in
-                    Button(action.label) { perform(action) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+    private var isProblem: Bool { presentation.kind == .problem }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if isProblem {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 15))
+                        .foregroundStyle(PastelCards.textPrimary)
+                        .accessibilityHidden(true)
                 }
+                Text(verbatim: presentation.title)
+                    .font(PastelChrome.offerTitle)
+                    .foregroundStyle(PastelCards.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.top, 2)
+            Text(verbatim: presentation.body)
+                .font(PastelChrome.bannerBody)
+                .foregroundStyle(PastelCards.textSecondary)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+
+            buttons.padding(.top, 14)
+
+            if let seconds = presentation.expiresAfter {
+                timeout(seconds).padding(.top, 14)
+            }
         }
         .padding(16)
-        .frame(width: 320, alignment: .leading)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .frame(width: PastelChrome.offerWidth, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: PastelChrome.radiusPanel, style: .continuous)
+                .fill(PastelCards.charcoal)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: PastelChrome.radiusPanel, style: .continuous)
+                .strokeBorder(isProblem ? PastelCards.neutralRim : PastelCards.control, lineWidth: isProblem ? 2 : 1)
+        )
+        .environment(\.colorScheme, .dark)
+    }
+
+    /// The first action is the primary one, "Never for …" is tertiary and sits on its own line
+    /// (its label is as long as the app's name), and everything else is secondary.
+    @ViewBuilder
+    private var buttons: some View {
+        // `Action` is not `Hashable` — and should not be given an identity it does not have — so
+        // the position in the row is the identity.
+        let indexed = Array(presentation.actions.enumerated())
+        let row = indexed.filter { !isNever($0.element) }
+        let never = indexed.filter { isNever($0.element) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ForEach(row, id: \.offset) { index, action in
+                    PastelButton(action.label) { perform(action) }
+                        .pastelButton(index == 0 && action != .dismiss && action != .notNow ? .primary : .secondary)
+                }
+            }
+            ForEach(never, id: \.offset) { _, action in
+                PastelButton(action.label) { perform(action) }
+                    .pastelButton(.tertiary)
+                    .padding(.leading, -14)
+            }
+        }
+    }
+
+    private func isNever(_ action: MeetingPromptController.Action) -> Bool {
+        if case .never = action { return true }
+        return false
+    }
+
+    /// The offer's time running out. A rule that shrinks, or the same thing in words.
+    @ViewBuilder
+    private func timeout(_ seconds: TimeInterval) -> some View {
+        if reduceMotion {
+            Text(verbatim: "Closes in \(Int(seconds)) s")
+                .font(PastelChrome.cardMeta)
+                .foregroundStyle(PastelCards.textTertiary)
+        } else {
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(PastelCards.control)
+                    Capsule().fill(PastelChrome.timeoutRule)
+                        .frame(width: geometry.size.width * remaining)
+                }
+            }
+            .frame(height: 3)
+            .onAppear {
+                withAnimation(.linear(duration: seconds)) { remaining = 0 }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Closes in \(Int(seconds)) seconds if you do nothing")
+        }
     }
 }
