@@ -205,3 +205,41 @@ public enum PopoverText {
     public static let recentHeading = "Recent"
     public static let openLibrary = "Open library"
 }
+
+/// One of the two recent lectures on the idle popover.
+public struct PopoverRecent: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    /// "Today · 09:05 · 52 min"
+    public let meta: String
+    /// The folder owns the colour; a lecture with no folder is `.none`, which draws as lilac.
+    public let tint: FolderTint
+
+    public init(id: String, title: String, meta: String, tint: FolderTint) {
+        self.id = id
+        self.title = title
+        self.meta = meta
+        self.tint = tint
+    }
+
+    /// The first `limit` lectures whose notes can be read, in the order given (the server's
+    /// newest first).
+    public static func pick(
+        from captures: [CaptureSummary], folders: [Folder], now: Date, limit: Int = 2,
+        calendar: Calendar = .autoupdatingCurrent, locale: Locale = .autoupdatingCurrent
+    ) -> [PopoverRecent] {
+        let tints = Dictionary(folders.map { ($0.id, $0.displayTint) }, uniquingKeysWith: { first, _ in first })
+        return HomePaneText.recent(captures.filter(\.hasNotes), limit: limit).map { capture in
+            let stamp = CaptureCardText.stamp(
+                for: capture.startedAt, now: now, style: .full, calendar: calendar, locale: locale
+            )
+            return PopoverRecent(
+                id: capture.id,
+                title: capture.title,
+                meta: stamp.capitalized(with: locale) + " · "
+                    + CaptureCardText.duration(seconds: capture.durationSeconds),
+                tint: capture.folderId.flatMap { tints[$0] } ?? .none
+            )
+        }
+    }
+}

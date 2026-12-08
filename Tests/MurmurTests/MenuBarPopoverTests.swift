@@ -166,4 +166,40 @@ final class MenuBarPopoverTests: XCTestCase {
         XCTAssertEqual(PopoverText.timer(83), "1:23")
         XCTAssertEqual(PopoverText.timer(3_725), "1:02:05")
     }
+
+    // MARK: - Recent lectures
+
+    private func capture(
+        _ id: String, status: String = "ready", hasNotes: Bool = true, folder: String?
+    ) -> CaptureSummary {
+        CaptureSummary(
+            id: id, type: .lecture, title: "Lecture \(id)",
+            startedAt: Date(timeIntervalSince1970: 9 * 3600 + 5 * 60), durationSeconds: 3120,
+            status: status, hasNotes: hasNotes, folderId: folder
+        )
+    }
+
+    /// The folder owns the colour, an unfiled lecture is lilac (`.none`), and only lectures whose
+    /// notes can be read are shown: two of them, in the order the server gave.
+    func testRecentCardsAreTheFirstTwoReadableLecturesInTheirFoldersColour() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let cards = PopoverRecent.pick(
+            from: [
+                capture("a", status: "generating", hasNotes: false, folder: "f1"),
+                capture("b", folder: "f1"),
+                capture("c", folder: nil),
+                capture("d", folder: "f1"),
+            ],
+            folders: [Folder(
+                id: "f1", name: "Calculus", tint: .slate, captureCount: 3,
+                createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: 0)
+            )],
+            now: Date(timeIntervalSince1970: 12 * 3600), calendar: calendar,
+            locale: Locale(identifier: "en_GB")
+        )
+        XCTAssertEqual(cards.map(\.id), ["b", "c"])
+        XCTAssertEqual(cards.map(\.tint), [.slate, .none])
+        XCTAssertEqual(cards[0].meta, "Today · 09:05 · 52 min")
+    }
 }
