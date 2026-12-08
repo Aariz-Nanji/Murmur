@@ -227,7 +227,7 @@ final class LibrarySnapshotTests: XCTestCase {
     ) async throws {
         let directory = try directory()
         let drive = DriveSettingsModel(api: { nil }, library: { nil }, authenticate: { _, _ in nil })
-        let window = NSWindow(
+        let window = UnconstrainedWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
@@ -419,7 +419,7 @@ final class LibrarySnapshotTests: XCTestCase {
         let size = CGSize(width: 1280, height: 800)
         let model = try await open("c_1")
         let drive = DriveSettingsModel(api: { nil }, library: { nil }, authenticate: { _, _ in nil })
-        let window = NSWindow(
+        let window = UnconstrainedWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
@@ -459,9 +459,11 @@ final class LibrarySnapshotTests: XCTestCase {
         // each control is inside the titlebar's strip. 16pt down is inside both.
         let titlebarHeight = frame.bounds.height - window.contentLayoutRect.height
         XCTAssertGreaterThan(titlebarHeight, 16, "the probe below is no longer inside the titlebar strip")
+        // The controls sit together at the trailing end: Close is the last 40pt, 20 from the edge,
+        // and Regenerate is the 10pt gap and a few points further in.
         let probes: [(String, CGFloat)] = [
-            ("Close this lecture", size.width - LibraryMetrics.readingMargin - 20),
-            ("Note | Transcript", LibraryMetrics.sidebarWidth + LibraryMetrics.cardColumnWidth + LibraryMetrics.readingMargin + 30),
+            ("Close this lecture", size.width - 20 - 20),
+            ("Regenerate", size.width - 20 - 40 - 10 - 30),
         ]
         for (name, x) in probes {
             let point = NSPoint(x: x, y: frame.bounds.height - 16)
@@ -472,4 +474,11 @@ final class LibrarySnapshotTests: XCTestCase {
             )
         }
     }
+}
+
+/// A window that keeps the size it is given. AppKit fits a titled window to the nearest screen,
+/// so with a small second display attached every state was drawn at the minimum width instead of
+/// the board's 1280.
+private final class UnconstrainedWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }

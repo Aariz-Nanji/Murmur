@@ -20,6 +20,8 @@ struct ReadingPane<ExportControl: View>: View {
     let isWritingNotes: Bool
     /// What the last Regenerate press had to say, if anything.
     let regenerationNote: String?
+    /// The open lecture's title from its card, for the page that says it could not be opened.
+    var fallbackTitle: String? = nil
 
     let onShowTranscript: (Bool) -> Void
     let onRegenerate: () -> Void
@@ -33,13 +35,17 @@ struct ReadingPane<ExportControl: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             toolbar
-            ScrollView {
-                page
-                    .frame(maxWidth: LibraryMetrics.readingMeasure, alignment: .leading)
-                    .padding(.horizontal, LibraryMetrics.readingMargin)
-                    .padding(.top, 20)
-                    .padding(.bottom, 56)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if case .failed(let failure) = detail {
+                couldNotOpen(failure)
+            } else {
+                ScrollView {
+                    page
+                        .frame(maxWidth: LibraryMetrics.readingMeasure, alignment: .leading)
+                        .padding(.horizontal, LibraryMetrics.readingMargin)
+                        .padding(.top, 20)
+                        .padding(.bottom, 56)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .background(LibraryPalette.charcoal)
@@ -47,55 +53,53 @@ struct ReadingPane<ExportControl: View>: View {
 
     // MARK: - Toolbar
 
-    /// Stays put whichever of the note and the transcript is showing.
-    ///
-    /// Aligned to the reading column's 56pt margin when there is room, and to a 20pt one when the
-    /// window is near its minimum, so no control is ever squeezed into wrapping its own title.
+    /// Stays put whichever of the note and the transcript is showing. The controls sit together
+    /// at the trailing end, 10 apart and 20 from the edge, as the boards draw them: Note |
+    /// Transcript, Export, Regenerate, then Close (which the boards do not draw; it is the
+    /// mouse's way back to Home).
     private var toolbar: some View {
-        ViewThatFits(in: .horizontal) {
-            toolbarRow.padding(.horizontal, LibraryMetrics.readingMargin)
-            toolbarRow.padding(.horizontal, 20)
-        }
-        .frame(height: LibraryMetrics.toolbarHeight)
-    }
+        HStack(spacing: 10) {
+            Spacer(minLength: 0)
 
-    private var toolbarRow: some View {
-        HStack(spacing: 8) {
             LibrarySegmentedControl(
                 segments: [
-                    .init(id: 0, title: LibraryStateText.noteTab),
+                    .init(id: 0, title: LibraryStateText.noteTab, isEnabled: !isFailed),
                     // Disabled with a reason, never hidden: "still syncing" and "there isn't
                     // one" are different answers to the same click.
                     .init(
                         id: 1, title: LibraryStateText.transcriptTab,
-                        isEnabled: transcript.isAvailable,
+                        isEnabled: transcript.isAvailable && !isFailed,
                         help: transcript.reason ?? "Read the transcript instead of the note"
                     ),
                 ],
-                selection: isShowingTranscript ? 1 : 0,
+                selection: isFailed ? -1 : (isShowingTranscript ? 1 : 0),
                 onSelect: { onShowTranscript($0 == 1) }
             )
             .fixedSize()
 
-            Spacer(minLength: 12)
+            exportControl().fixedSize()
 
-            PastelButton(
-                LibraryStateText.regenerateTitle(
+            LibraryToolbarButton(
+                title: LibraryStateText.regenerateTitle(
                     isRunning: isWritingNotes, hasNotes: detail.value?.hasNotes ?? true),
                 action: onRegenerate
             )
-            .pastelButton(.secondary)
             .disabled(!canRegenerate || isWritingNotes)
             .fixedSize()
             .help(regenerationNote ?? (isWritingNotes
                 ? "A set of notes is already being written for this lecture"
                 : "Ask for a new set of notes"))
 
-            exportControl().fixedSize()
-
             RoundedControl(systemImage: "xmark", label: "Close this lecture", action: onClose)
                 .keyboardShortcut(.cancelAction)
         }
+        .padding(.horizontal, 20)
+        .frame(height: LibraryMetrics.toolbarHeight)
+    }
+
+    private var isFailed: Bool {
+        if case .failed = detail { return true }
+        return false
     }
 
     // MARK: - Page by load state
@@ -105,27 +109,41 @@ struct ReadingPane<ExportControl: View>: View {
         switch detail {
         case .idle, .loading:
             loading
-        case .failed(let failure):
-            let words = LibraryStateText.lectureFailure(
-                message: failure, isNotConnected: LibraryModel.isNotConnected(failure))
-            LibraryBanner(
-                systemImage: words.kind == .notConnected ? "link" : "exclamationmark.triangle",
-                title: words.title,
-                message: words.body,
-                primary: LibraryBanner.Action(
-                    title: words.action,
-                    // Retries the one pane that failed; the sidebar and the cards keep what
-                    // they have.
-                    perform: words.kind == .notConnected ? onConnect : onRetry
-                )
-            )
-            .padding(.top, 12)
+        case .failed:
+            // Drawn by `couldNotOpen`, centred in the pane rather than in the reading column.
+            EmptyView()
         case .loaded(let detail):
             VStack(alignment: .leading, spacing: 0) {
                 header(detail)
                 noteOrTranscript(for: detail).padding(.top, 28)
             }
         }
+    }
+
+    /// One lecture did not open: its name, why, and a way to try again, centred in the pane. The
+    /// sidebar and the cards keep what they have.
+    private func couldNotOpen(_ failure: String) -> some View {
+        let words = LibraryStateText.lectureFailure(
+            message: failure, isNotConnected: LibraryModel.isNotConnected(failure), title: fallbackTitle)
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(verbatim: words.title)
+                .pastelText(ReadingType.failureTitle)
+                .foregroundStyle(LibraryPalette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(verbatim: words.body)
+                .pastelText(ReadingType.failureBody)
+                .foregroundStyle(LibraryPalette.textSecondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            // Retries the one pane that failed.
+            PastelButton(words.action, action: words.kind == .notConnected ? onConnect : onRetry)
+                .pastelButton(.primary)
+                .padding(.top, 6)
+        }
+        .frame(width: 460, alignment: .leading)
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// The page's shape while it loads: a title, a meta line, a few paragraphs. No shimmer.
@@ -166,11 +184,11 @@ struct ReadingPane<ExportControl: View>: View {
             HStack(alignment: .center, spacing: 10) {
                 // The folder is printed as well as coloured: colour is never the only carrier.
                 Text(verbatim: folderName ?? LibraryStateText.unfiled)
-                    .pastelText(PastelType.label)
+                    .pastelText(ReadingType.folderTag)
                     .foregroundStyle(LibraryPalette.inkOnCard)
                     .lineLimit(1)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 2)
                     .background(
                         RoundedRectangle(cornerRadius: LibraryMetrics.radiusChip, style: .continuous)
                             .fill(LibraryPalette.fill(tint))
@@ -183,22 +201,13 @@ struct ReadingPane<ExportControl: View>: View {
                     .lineLimit(1)
             }
 
-            if let line = statusLine(detail) {
+            if let line = regenerationNote {
                 Text(verbatim: line)
                     .pastelText(PastelType.statusLine)
                     .foregroundStyle(LibraryPalette.fill(tint))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-    }
-
-    /// What Regenerate last said, or that a new version is on its way while the old notes stay.
-    private func statusLine(_ detail: CaptureDetail) -> String? {
-        if let regenerationNote { return regenerationNote }
-        if detail.status == "generating", hasReadableNotes(detail) {
-            return CaptureBadge.of(summary(of: detail))?.label
-        }
-        return nil
     }
 
     // MARK: - Body
@@ -213,6 +222,8 @@ struct ReadingPane<ExportControl: View>: View {
             VStack(alignment: .leading, spacing: 28) {
                 if let failure = detail.noteFailure, !failure.isEmpty {
                     failureBanner(failure, detail: detail, hasNotes: true)
+                } else if detail.status == "generating" {
+                    newVersionComing(detail)
                 }
                 // `inReadingOrder` is `SectionCatalogue`'s order, shared with the phone and
                 // pinned by `NoteSectionOrderTests`. It is not this view's business.
@@ -232,7 +243,7 @@ struct ReadingPane<ExportControl: View>: View {
                     notesPending(detail)
                 }
                 if detail.transcript != nil {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 10) {
                         sectionHeading(LibraryStateText.transcriptHeading)
                         transcriptText(detail)
                     }
@@ -243,36 +254,53 @@ struct ReadingPane<ExportControl: View>: View {
         }
     }
 
+    /// The transcript as the board sets it: each timed passage beside when it was said, 20
+    /// apart. One that arrived without timings is a single block.
+    @ViewBuilder
     private func transcriptText(_ detail: CaptureDetail) -> some View {
-        Text(verbatim: detail.transcript?.fullText ?? "")
-            .pastelText(PastelType.body)
-            .foregroundStyle(LibraryPalette.textBody)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
+        let segments = (detail.transcript?.segments ?? []).filter {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if segments.isEmpty {
+            Text(verbatim: detail.transcript?.fullText ?? "")
+                .pastelText(PastelType.body)
+                .foregroundStyle(LibraryPalette.textBody)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    HStack(alignment: .firstTextBaseline, spacing: 20) {
+                        Text(verbatim: MarkListText.timestamp(atMs: segment.startMs))
+                            .pastelText(PastelType.outlineTime)
+                            .foregroundStyle(LibraryPalette.textQuiet)
+                            .frame(width: 48, alignment: .leading)
+                            .accessibilityHidden(true)
+                        Text(verbatim: segment.text.trimmingCharacters(in: .whitespacesAndNewlines))
+                            .pastelText(PastelType.body)
+                            .foregroundStyle(LibraryPalette.textBody)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
-    /// The card language, at page width: a dashed outline in the folder's pastel naming the step,
-    /// with the four stage segments. A lecture that is not on its way gets the plain sentence.
+    /// The card language, at page width: a dashed outline in the folder's pastel with a bold
+    /// title, the step in words at the trailing end, the four stage segments under their names,
+    /// and a sentence saying what to expect. A lecture that is not on its way gets the plain
+    /// sentence.
     @ViewBuilder
     private func notesPending(_ detail: CaptureDetail) -> some View {
         if let strip = StageStrip.of(summary(of: detail)), strip.activeStage != nil,
            !strip.stages.contains(.failed) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(verbatim: strip.words)
-                    .pastelText(PastelType.progressTitle)
-                    .foregroundStyle(LibraryPalette.fill(tint))
-                StageStripView(strip: strip, tint: tint, showsLabels: true)
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(
-                RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
-                    .strokeBorder(
-                        LibraryPalette.fill(tint),
-                        style: StrokeStyle(lineWidth: LibraryMetrics.outlineWidth, dash: LibraryMetrics.dash)
-                    )
-            )
+            pendingCard(
+                LibraryStateText.notesPending(transcriptReady: detail.transcript != nil),
+                strip: strip, showsLabels: true)
         } else {
             // Also what a note whose every section was malformed falls into: "nothing to show"
             // and "nothing yet" are the same screen.
@@ -280,6 +308,63 @@ struct ReadingPane<ExportControl: View>: View {
                 .pastelText(PastelType.body)
                 .foregroundStyle(LibraryPalette.textSecondary)
         }
+    }
+
+    /// Above notes that are being replaced: the earlier version stays on the page meanwhile.
+    @ViewBuilder
+    private func newVersionComing(_ detail: CaptureDetail) -> some View {
+        let strip = StageStrip.of(summary(of: detail, hasNotes: false))
+            ?? StageStrip(
+                stages: [.done, .done, .done, .current],
+                words: CaptureBadge.of(summary(of: detail))?.label ?? "", needsAttention: false)
+        pendingCard(
+            LibraryStateText.newVersionComing(
+                keptNoteStamp: detail.latestNotes.map { stampInSentence($0.generatedAt) }),
+            strip: strip, showsLabels: false)
+    }
+
+    /// "today, 09:05", "11 Nov": a card stamp as it reads in the middle of a sentence.
+    private func stampInSentence(_ date: Date) -> String {
+        let stamp = CardMetaText.stamp(for: date, now: now)
+        for day in ["Today", "Yesterday"] where stamp.hasPrefix(day) {
+            return day.lowercased() + stamp.dropFirst(day.count)
+        }
+        return stamp
+    }
+
+    private func pendingCard(
+        _ words: LibraryStateText.Pending, strip: StageStrip, showsLabels: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(verbatim: words.title)
+                    .pastelText(PastelType.bannerTitle)
+                    .foregroundStyle(LibraryPalette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Text(verbatim: strip.words)
+                    .pastelText(PastelType.statusLine)
+                    .foregroundStyle(LibraryPalette.fill(tint))
+                    .lineLimit(1)
+            }
+            StageStripView(strip: strip, tint: tint, showsLabels: showsLabels)
+            Text(verbatim: words.body)
+                .pastelText(showsLabels ? ReadingType.pendingBody : PastelType.bannerBody)
+                .foregroundStyle(LibraryPalette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 18)
+        .padding(.horizontal, showsLabels ? 22 : 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(
+            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                .strokeBorder(
+                    LibraryPalette.fill(tint),
+                    style: StrokeStyle(lineWidth: LibraryMetrics.outlineWidth, dash: LibraryMetrics.dash)
+                )
+        )
+        .accessibilityElement(children: .combine)
     }
 
     /// Why the last attempt to write notes gave up, above whatever notes were kept.
@@ -302,26 +387,41 @@ struct ReadingPane<ExportControl: View>: View {
         )
     }
 
-    /// The moments marked while recording, as times and their optional words.
+    /// The moments marked while recording: a heading with their number beside it, then one
+    /// `#2F2F2F` row per mark with its time in the folder's pastel and its words.
     @ViewBuilder
     private func marks(_ bookmarks: [CaptureBookmark]) -> some View {
         if !bookmarks.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                sectionHeading(bookmarks.count == 1 ? "1 mark" : "\(bookmarks.count) marks")
-                ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, bookmark in
-                    HStack(alignment: .firstTextBaseline, spacing: 16) {
-                        Text(verbatim: MarkListText.timestamp(atMs: bookmark.atMs))
-                            .pastelText(PastelType.outlineTime)
-                            .foregroundStyle(LibraryPalette.textFaint)
-                            .frame(width: 48, alignment: .leading)
-                        Text(verbatim: (bookmark.label?.isEmpty == false) ? bookmark.label! : "Marked")
-                            .pastelText(PastelType.body)
-                            .foregroundStyle(LibraryPalette.textBody)
-                            .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    sectionHeading(LibraryStateText.marksHeading)
+                    Text(verbatim: LibraryStateText.markCount(bookmarks.count))
+                        .pastelText(PastelType.cardMeta)
+                        .foregroundStyle(LibraryPalette.textFaint)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, bookmark in
+                        HStack(alignment: .firstTextBaseline, spacing: 14) {
+                            Text(verbatim: MarkListText.timestamp(atMs: bookmark.atMs))
+                                .pastelText(ReadingType.markTime)
+                                .foregroundStyle(LibraryPalette.fill(tint))
+                                .frame(width: 52, alignment: .leading)
+                            Text(verbatim: (bookmark.label?.isEmpty == false) ? bookmark.label! : "Marked")
+                                .pastelText(ReadingType.markText)
+                                .foregroundStyle(LibraryPalette.textBody)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 14)
+                        .background(
+                            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                                .fill(LibraryPalette.raised)
+                        )
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(
+                            "\(bookmark.label ?? "Mark") at \(MarkListText.spokenTimestamp(atMs: bookmark.atMs))")
                     }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(
-                        "\(bookmark.label ?? "Mark") at \(MarkListText.spokenTimestamp(atMs: bookmark.atMs))")
                 }
             }
         }
@@ -341,12 +441,24 @@ struct ReadingPane<ExportControl: View>: View {
     }
 
     /// The detail's own facts in the shape the shared state vocabulary reads.
-    private func summary(of detail: CaptureDetail) -> CaptureSummary {
+    private func summary(of detail: CaptureDetail, hasNotes: Bool? = nil) -> CaptureSummary {
         CaptureSummary(
             id: detail.id, type: detail.type, title: detail.title, startedAt: detail.startedAt,
             durationSeconds: detail.durationSeconds, status: detail.status,
-            hasNotes: hasReadableNotes(detail), noteFailure: detail.noteFailure,
+            hasNotes: hasNotes ?? hasReadableNotes(detail), noteFailure: detail.noteFailure,
             folderId: detail.folderId
         )
     }
+}
+
+/// 15/23, 16/25 and 28/34: the pending card's body and the "couldn't open" page; the marks and
+/// the folder tag. Sizes on the ramp at leadings the tokens do not name. Outside `ReadingPane`
+/// because a generic type cannot hold stored statics.
+private enum ReadingType {
+    static let pendingBody = PastelTextStyle(15, 23)
+    static let failureBody = PastelTextStyle(16, 25)
+    static let failureTitle = PastelTextStyle(28, 34)
+    static let markTime = PastelTextStyle(14, 22, weight: 600, monospacedDigits: true)
+    static let markText = PastelTextStyle(15, 22)
+    static let folderTag = PastelTextStyle(13, 20)
 }

@@ -358,14 +358,24 @@ alerts, the share sheet, the system Live Activity frame, native toggles) stays i
 
 - **Library window**, 1280 × 800 at first run (clamped to the visible frame). Sidebar 232pt on
   `#1C1C1C`. Window radius is the system's.
-- **Home (no lecture selected):** the content pane runs full width, 32pt side padding. Title block,
-  then the **in-progress strip** (one dashed card per lecture still being written up, side by side,
-  12pt gap), then the **masonry grid**: three columns, the third double-width, 12pt gaps; an
-  occasional wide card spans two columns. Cards are placed shortest-column-first in date order.
+- **Home (no lecture selected):** the content pane runs full width, 32pt side padding, 36pt above
+  the title, 22pt between the blocks. Title block, then the **in-progress strip** (one dashed card
+  per lecture still being written up, two to a row at half width each, 12pt gap, no label over it:
+  title with folder and time at the trailing end, the four segments, the step in words, and
+  "Read transcript" once the transcript is on the server), then the **masonry grid**: four equal
+  columns at 1280 (a column is never narrower than 228pt), 12pt gaps; the newest lecture with a
+  summary spans two columns. Cards are placed shortest-column-first in date order, so the wide
+  card lands wherever its turn puts it (columns three and four on the board).
 - **A lecture selected:** the grid narrows to a 388pt **card column** of two masonry columns
-  (10pt gap, 16pt side padding, `#333333` 1pt divider on its right), and the **reading pane** fills
-  the rest: 64pt toolbar row (Note | Transcript segmented control, Regenerate), body at 56pt side
-  padding, max 680pt measure, 28pt between sections.
+  (10pt gap, 20pt left and 16pt right padding, title 32pt from the top, `#333333` 1pt divider on
+  its right), and the **reading pane** fills the rest: 64pt toolbar row with its controls together
+  at the trailing end, 10pt apart and 20pt from the edge (Note | Transcript segmented control 36pt
+  tall, Export, Regenerate, both 40pt at radius 12; the app adds a 40pt Close the boards do not
+  draw), body at 56pt side padding, max 680pt measure, 28pt between sections.
+- **Sidebar:** 12pt inset with 8pt more inside a row, rows 34pt tall and 4pt apart, 22pt between
+  groups, a 28pt count lane, 12pt swatches at radius 4. At its foot a status card: an 8pt dot
+  (teal when ready, a hollow white ring otherwise), "Ready" over `PrivacyCopy`'s line, or
+  "Offline" / "Not connected" / "Can't reach Murmur" over "Classes wait on this Mac."
 - **Menu-bar popover:** 340pt wide, 16pt padding, 14pt between blocks.
 - **Settings:** 760pt wide, centred tab bar of eight tabs in the gap-fill boards' order (General,
   Dictation, Recording, Permissions, Speech model, This Mac, Drive, Advanced), content at 40pt side

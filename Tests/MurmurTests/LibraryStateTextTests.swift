@@ -56,18 +56,23 @@ final class LibraryStateTextTests: XCTestCase {
     func testAMacThatIsNotConnectedSaysSoAndOffersToConnect() {
         let failure = LibraryStateText.failure(message: "anything", isNotConnected: true)
         XCTAssertEqual(failure.kind, .notConnected)
-        XCTAssertEqual(failure.title, "This Mac is not connected to Murmur yet")
+        XCTAssertEqual(failure.title, "This Mac is not connected to Murmur")
         XCTAssertEqual(failure.action, "Connect this Mac…")
-        XCTAssertTrue(failure.body.contains("wait on this Mac"))
+        XCTAssertTrue(failure.body.contains("Register it in Settings"))
+        XCTAssertTrue(failure.detail?.contains("wait on this Mac") ?? false)
+        XCTAssertNil(failure.secondaryAction)
     }
 
-    func testAnOfflineMacSaysOfflineAndThatThingsWait() {
+    func testAnOfflineMacSaysOfflineAndWhatStillWorks() {
         let failure = LibraryStateText.failure(
             message: "Could not reach the server: The Internet connection appears to be offline.",
             isNotConnected: false)
         XCTAssertEqual(failure.kind, .offline)
         XCTAssertEqual(failure.title, "You're offline.")
-        XCTAssertEqual(failure.body, "Uploads and new notes wait until you're back.")
+        XCTAssertEqual(
+            failure.body,
+            "New notes, transcripts and Regenerate come back when you reconnect. "
+                + "Recording and dictation work as usual.")
         XCTAssertEqual(failure.action, "Try again")
     }
 
@@ -77,15 +82,22 @@ final class LibraryStateTextTests: XCTestCase {
         XCTAssertEqual(failure.kind, .unreachable)
         XCTAssertEqual(failure.title, "Can't reach Murmur")
         XCTAssertEqual(failure.body, "The server had a problem (HTTP 503). It will retry.")
-        XCTAssertEqual(failure.action, "Try again")
+        XCTAssertEqual(failure.action, "Retry")
+        XCTAssertEqual(failure.secondaryAction, "Open Settings › This Mac")
+        XCTAssertTrue(failure.detail?.contains("Recording and dictation still work") ?? false)
     }
 
     func testALectureThatWouldNotOpenIsNamedAsThat() {
-        let failure = LibraryStateText.lectureFailure(
-            message: "The server had a problem (HTTP 500). It will retry.", isNotConnected: false)
+        let message = "The server had a problem (HTTP 500). It will retry."
+        let failure = LibraryStateText.lectureFailure(message: message, isNotConnected: false)
         XCTAssertEqual(failure.title, "Couldn't open this lecture")
-        XCTAssertEqual(failure.body, "The server had a problem (HTTP 500). It will retry.")
-        XCTAssertEqual(failure.action, "Try again")
+        XCTAssertTrue(failure.body.hasPrefix(message))
+        XCTAssertTrue(failure.body.contains("only this note couldn't be fetched"))
+        XCTAssertEqual(failure.action, "Retry")
+
+        let named = LibraryStateText.lectureFailure(
+            message: message, isNotConnected: false, title: "Integration by parts")
+        XCTAssertEqual(named.title, "Couldn't open \u{201C}Integration by parts\u{201D}")
 
         let notConnected = LibraryStateText.lectureFailure(message: "x", isNotConnected: true)
         XCTAssertEqual(notConnected.kind, .notConnected)
@@ -149,6 +161,75 @@ final class LibraryStateTextTests: XCTestCase {
         for string in strings {
             for phrase in banned {
                 XCTAssertFalse(string.lowercased().contains(phrase), string)
+            }
+        }
+    }
+
+    // MARK: - Wording taken from the boards
+
+    func testTheSidebarStatusNamesWhatIsWrongAndIsReadyOtherwise() {
+        let ready = LibraryStateText.sidebarStatus(nil, privacyLine: "Transcribed on this Mac.")
+        XCTAssertEqual(ready.title, "Ready")
+        XCTAssertEqual(ready.detail, "Transcribed on this Mac.")
+        XCTAssertTrue(ready.isReady)
+
+        let titles: [(LibraryStateText.Failure.Kind, String)] = [
+            (.offline, "Offline"), (.notConnected, "Not connected"), (.unreachable, "Can't reach Murmur"),
+        ]
+        for (kind, title) in titles {
+            let status = LibraryStateText.sidebarStatus(kind, privacyLine: "x")
+            XCTAssertEqual(status.title, title)
+            XCTAssertEqual(status.detail, "Classes wait on this Mac.")
+            XCTAssertFalse(status.isReady)
+        }
+    }
+
+    func testAFolderListThatDidNotLoadSaysWhyAndThatAllLecturesStillWorks() {
+        let notConnected = LibraryStateText.foldersFailure(message: "x", isNotConnected: true)
+        XCTAssertEqual(notConnected.title, "No folders yet")
+        XCTAssertFalse(notConnected.showsRetry)
+
+        let slow = LibraryStateText.foldersFailure(
+            message: "The server took too long to answer", isNotConnected: false)
+        XCTAssertEqual(slow.title, "Couldn't load folders")
+        XCTAssertEqual(slow.body, "The server took too long to answer. All lectures still works.")
+        XCTAssertTrue(slow.showsRetry)
+    }
+
+    func testAStripCardSaysWhenTheTranscriptCanAlreadyBeRead() {
+        XCTAssertEqual(
+            LibraryStateText.stripLine(words: "Making notes…", transcriptReady: true),
+            "Making notes… The transcript is ready to read now.")
+        XCTAssertEqual(LibraryStateText.stripLine(words: "Syncing", transcriptReady: false), "Syncing")
+        XCTAssertEqual(
+            LibraryStateText.localStripLine(words: "Transcribing here…"),
+            "Saved on this Mac · transcribing here…")
+    }
+
+    func testThePendingCardsSayWhatToExpect() {
+        XCTAssertEqual(
+            LibraryStateText.notesPending(transcriptReady: true).title, "Notes haven't been written yet")
+        XCTAssertEqual(
+            LibraryStateText.notesPending(transcriptReady: false).title, "Not on your Murmur server yet")
+        let coming = LibraryStateText.newVersionComing(keptNoteStamp: "today, 09:05")
+        XCTAssertEqual(coming.title, "A new version is coming.")
+        XCTAssertTrue(coming.body.hasPrefix("You're reading the notes from today, 09:05. They stay here"))
+        XCTAssertTrue(LibraryStateText.newVersionComing(keptNoteStamp: nil).body.hasPrefix("They stay here"))
+    }
+
+    func testNoneOfTheNewWordingIsAPromise() {
+        let lines = [
+            LibraryStateText.failure(message: "x", isNotConnected: true).body,
+            LibraryStateText.failure(message: "x", isNotConnected: true).detail ?? "",
+            LibraryStateText.failure(message: "x", isNotConnected: false).detail ?? "",
+            LibraryStateText.notesPending(transcriptReady: true).body,
+            LibraryStateText.notesPending(transcriptReady: false).body,
+            LibraryStateText.sidebarStatus(.offline, privacyLine: "").detail,
+            LibraryStateText.firstRunOffer, LibraryStateText.firstRunManual,
+        ]
+        for line in lines {
+            for phrase in PrivacyCopy.bannedPhrases {
+                XCTAssertFalse(line.localizedCaseInsensitiveContains(phrase), "\(line) says \(phrase)")
             }
         }
     }
