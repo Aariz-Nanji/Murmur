@@ -205,31 +205,13 @@ struct PopoverBody: View {
             case .writingUp(let classes):
                 writingUp(classes)
             case .notConnected:
-                PastelBanner(
-                    systemImage: "link.badge.plus",
-                    title: MeetingPromptText.notConnectedTitle,
-                    message: PopoverText.notConnectedBody
-                ) {
-                    PastelButton(PopoverText.connectThisMac) { actions.openSettings(.thisMac) }
-                        .pastelButton(.primary)
-                }
+                notConnected
                 idle(showsRecents: false)
             case .speechModelMissing(let reason):
-                PastelBanner(
-                    systemImage: "exclamationmark.circle",
-                    title: PopoverText.speechModelMissingTitle,
-                    message: PopoverText.speechModelMissingBody(reason: reason)
-                ) {
-                    PastelButton(PopoverText.tryAgain, action: actions.retryModel).pastelButton(.primary)
-                    PastelButton("Settings…") { actions.openSettings(.speechModel) }
-                        .pastelButton(.secondary)
-                }
+                speechModelMissing(reason: reason)
                 idle(showsRecents: false)
             case .gettingSpeechModel(let detail):
-                PastelBanner(
-                    systemImage: "arrow.down.circle", title: detail,
-                    message: PopoverText.gettingSpeechModelBody, needsYou: false
-                ) { EmptyView() }
+                gettingSpeechModel(detail: detail)
                 idle(showsRecents: false)
             case .idle:
                 idle(showsRecents: true)
@@ -256,39 +238,109 @@ struct PopoverBody: View {
         }
     }
 
+    // MARK: Messages
+
+    /// Dashed neutral outline: this Mac is not registered yet. One action, full width, under it.
+    private var notConnected: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(verbatim: MeetingPromptText.notConnectedTitle)
+                    .font(PastelType.offerTitle.font)
+                    .foregroundStyle(PastelCards.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                bodyText(PopoverText.notConnectedBody)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(
+                RoundedRectangle(cornerRadius: PastelChrome.radiusMessage, style: .continuous)
+                    .strokeBorder(PastelCards.neutralRim, style: StrokeStyle(lineWidth: 2, dash: PastelChrome.dash))
+            )
+            Button(PopoverText.connectThisMac) { actions.openSettings(.thisMac) }
+                .buttonStyle(PopoverControlStyle(kind: .primary))
+        }
+    }
+
+    /// Solid neutral rim on a raised panel: it needs the user.
+    private func speechModelMissing(reason: String?) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(verbatim: PopoverText.speechModelMissingTitle)
+                    .font(PastelType.popoverStatement.font)
+                    .foregroundStyle(PastelCards.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                bodyText(PopoverText.speechModelMissingBody(reason: reason))
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: PastelChrome.radiusMessage, style: .continuous).fill(PastelCards.raised)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: PastelChrome.radiusMessage, style: .continuous)
+                    .strokeBorder(PastelCards.neutralRim, lineWidth: 2)
+            )
+            HStack(spacing: 8) {
+                Button(PopoverText.tryAgain, action: actions.retryModel)
+                    .buttonStyle(PopoverControlStyle(kind: .primary))
+                Button("Settings…") { actions.openSettings(.speechModel) }
+                    .buttonStyle(PopoverControlStyle(kind: .secondary))
+            }
+        }
+    }
+
+    /// No rim: nothing to do but wait.
+    private func gettingSpeechModel(detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(verbatim: detail)
+                .font(PastelType.popoverMessageTitle.font)
+                .foregroundStyle(PastelCards.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            bodyText(PopoverText.gettingSpeechModelBody)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(PastelCards.raised))
+    }
+
+    private func bodyText(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(PastelType.popoverBody.font)
+            .foregroundStyle(PastelCards.textSecondary)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     // MARK: Idle
 
     @ViewBuilder
     private func idle(showsRecents: Bool) -> some View {
         dictationPanel
         VStack(alignment: .leading, spacing: 10) {
-            Text(verbatim: PopoverText.offerExplanation)
-                .font(PastelType.popoverBody.font)
-                .foregroundStyle(PastelCards.textSecondary)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-            startRecordingButton(kind: .primary)
+            bodyText(PopoverText.offerExplanation)
+            startRecordingButton
         }
+        .padding(.horizontal, 2)
         if showsRecents, !model.recents.isEmpty { recentCards }
     }
 
     private var dictationPanel: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text(verbatim: "Hold")
                 Text(verbatim: model.hotkeyName)
-                    .font(PastelCards.label)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(PastelCards.control))
+                    .font(PastelType.statusLine.font)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(PastelCards.control))
                 Text(verbatim: "to dictate")
             }
-            .font(PastelCards.button)
+            .font(PastelType.popoverCardTitle.font)
             .foregroundStyle(PastelCards.textPrimary)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(PopoverText.dictationHint(hotkey: model.hotkeyName))
             Text(verbatim: PopoverText.dictationDetail)
-                .font(PastelType.popoverBody.font)
+                .font(PastelType.statusLine.font)
                 .foregroundStyle(PastelCards.textTertiary)
         }
         .padding(14)
@@ -296,78 +348,81 @@ struct PopoverBody: View {
         .background(RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(PastelCards.raised))
     }
 
-    /// The manual start. Never drawn with the red dot: red means something is recording now, and
-    /// before this button is pressed nothing is.
-    private func startRecordingButton(kind: PastelButtonStyle.Kind) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+    /// The manual start, as the board draws it: an outlined 40pt control with the red dot, the
+    /// words, and what it will hear. The dot is the record mark, not a status: it goes grey when
+    /// the control cannot be pressed, and nothing here says a recording is running.
+    private var startRecordingButton: some View {
+        let refused = model.startRefusal != nil
+        return VStack(alignment: .leading, spacing: 6) {
             Button(action: actions.startRecording) {
-                Text(verbatim: PopoverText.startRecording)
-                    .font(PastelType.buttonLarge.font)
-                    .frame(maxWidth: .infinity, minHeight: 40)
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(refused ? PastelChrome.stagePending : PastelChrome.recordingRed)
+                        .frame(width: 10, height: 10)
+                        .accessibilityHidden(true)
+                    Text(verbatim: PopoverText.startRecording)
+                        .foregroundStyle(refused ? PastelCards.textQuiet : PastelCards.textPrimary)
+                    Spacer(minLength: 8)
+                    Text(verbatim: PopoverText.startRecordingInputs)
+                        .font(PastelType.statusLine.font)
+                        .foregroundStyle(PastelCards.textQuiet)
+                }
+                .padding(.horizontal, 14)
             }
-            .buttonStyle(PastelButtonStyle(kind: kind))
-            .disabled(model.startRefusal != nil)
+            .buttonStyle(PopoverControlStyle(kind: .outline))
+            .disabled(refused)
             .help(model.startRefusal ?? PopoverText.startRecordingDetail)
             .accessibilityLabel(PopoverText.startRecording)
             .accessibilityHint(model.startRefusal ?? PopoverText.startRecordingDetail)
 
-            Text(verbatim: startRecordingNote)
-                .font(PastelType.cardMetaNarrow.font)
-                .foregroundStyle(PastelCards.textTertiary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let note = startRecordingNote {
+                Text(verbatim: note)
+                    .font(PastelType.cardMetaNarrow.font)
+                    .foregroundStyle(PastelCards.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    private var startRecordingNote: String {
+    /// Only when there is something to say: why it can't be pressed, or what macOS will ask.
+    private var startRecordingNote: String? {
         if let refusal = model.startRefusal { return refusal }
         switch model.screenRecording {
-        case .granted: return PopoverText.startRecordingDetail
+        case .granted: return nil
         case .notGranted: return PopoverText.needsScreenRecording
         case .needsRestart: return PopoverText.screenRecordingNeedsRestart
         }
     }
 
     private var recentCards: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: PopoverText.recentHeading)
-                .font(PastelCards.label)
-                .foregroundStyle(PastelCards.textTertiary)
-                .accessibilityAddTraits(.isHeader)
-            HStack(alignment: .top, spacing: 10) {
-                ForEach(model.recents) { card in
-                    let pastel = PastelChrome.pastel(for: card.tint)
-                    Button(action: actions.openLibrary) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(verbatim: card.title)
-                                .font(PastelType.popoverCardTitle.font)
-                                .foregroundStyle(PastelCards.inkOnCard)
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
-                                .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
-                            // Two lines, as on a Library card: the one-line form is wider than
-                            // the card and lost the duration to an ellipsis.
-                            VStack(alignment: .leading, spacing: 1) {
-                                ForEach(card.metaLines, id: \.self) { line in
-                                    Text(verbatim: line)
-                                        .font(PastelType.cardMetaNarrow.font.monospacedDigit())
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                }
-                            }
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(model.recents) { card in
+                let pastel = PastelChrome.pastel(for: card.tint)
+                Button(action: actions.openLibrary) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(verbatim: card.title)
+                            .font(PastelType.popoverCardTitle.font)
+                            .foregroundStyle(PastelCards.inkOnCard)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
+                        Text(verbatim: card.when)
+                            .font(PastelType.cardMetaNarrow.font.monospacedDigit())
                             .foregroundStyle(pastel.dateInk)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(pastel.fill)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: PastelCards.radiusCard))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(card.title), \(card.meta), notes ready")
-                    .accessibilityAddTraits(.isButton)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: PastelCards.radiusButton, style: .continuous).fill(pastel.fill)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: PastelCards.radiusButton))
                 }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(card.title), \(card.meta), notes ready")
+                .accessibilityAddTraits(.isButton)
             }
         }
     }
@@ -377,54 +432,67 @@ struct PopoverBody: View {
     @ViewBuilder
     private func recording(writeFailure: String?) -> some View {
         let pastel = PastelChrome.unfiled
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: model.recordingSource)
-                    .font(PastelType.popoverCardTitle.font)
-                    .foregroundStyle(PastelCards.inkOnCard)
-                Spacer(minLength: 8)
-                if let started = model.recordingStarted {
-                    Text(verbatim: started)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: model.recordingSource)
+                        .font(PastelType.popoverCardTitle.font)
+                        .foregroundStyle(PastelCards.inkOnCard)
+                    Text(verbatim: PopoverText.recordingMeta(started: model.recordingStarted))
                         .font(PastelType.cardMetaNarrow.font.monospacedDigit())
-                        .foregroundStyle(pastel.dateInk)
+                        .foregroundStyle(PastelChrome.inkOnCardSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            }
-            Text(verbatim: PopoverText.recordingInputs)
-                .font(PastelType.cardMetaNarrow.font)
-                .foregroundStyle(pastel.dateInk)
-            HStack(alignment: .center, spacing: 14) {
+                Spacer(minLength: 0)
                 Text(verbatim: PopoverText.timer(meter.elapsed))
                     .font(PastelType.popoverTimer.font)
                     .tracking(PastelType.popoverTimer.tracking * PastelType.popoverTimer.size)
                     .foregroundStyle(PastelCards.inkOnCard)
                     .fixedSize()
-                LevelBars(levels: meter.levels, colour: PastelCards.inkOnCard)
-                    .frame(height: 30)
             }
-            .padding(.top, 6)
+            if let writeFailure {
+                // The disk has stopped taking the recording. Said inside the card, on ink, because
+                // this is where someone looks to find out whether a class is safe.
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(PastelCards.textPrimary)
+                        .padding(.top, 1)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: MeetingPromptText.writeFailureTitle)
+                            .font(PastelType.popoverInsetTitle.font)
+                            .foregroundStyle(PastelCards.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(verbatim: MeetingPromptText.writeFailureBody(writeFailure))
+                            .font(PastelType.statusLine.font)
+                            .foregroundStyle(PastelCards.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: PastelCards.radiusButton, style: .continuous).fill(PastelCards.sidebar)
+                )
+            } else {
+                LevelBars(levels: meter.levels, colour: PastelCards.inkOnCard, barWidth: 5, spacing: 3)
+                    .frame(height: 26)
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(pastel.fill))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Recording, \(model.recordingSource), \(PopoverText.timer(meter.elapsed))")
+        .accessibilityLabel(
+            "Recording, \(model.recordingSource), \(PopoverText.timer(meter.elapsed))"
+                + (writeFailure.map { _ in ". \(MeetingPromptText.writeFailureTitle)" } ?? "")
+        )
 
-        if let writeFailure {
-            // The disk has stopped taking the recording. Said here as well as on the floating
-            // panel, because this is where someone looks to find out whether a class is safe.
-            PastelBanner(
-                systemImage: "exclamationmark.circle",
-                title: MeetingPromptText.writeFailureTitle,
-                message: MeetingPromptText.writeFailureBody(writeFailure)
-            ) {
-                stopButton(title: MeetingPromptText.stopRecording)
-            }
+        if writeFailure != nil {
+            stopButton(title: MeetingPromptText.stopRecording)
         } else {
-            Text(verbatim: PopoverText.durability)
-                .font(PastelType.popoverBody.font)
-                .foregroundStyle(PastelCards.textSecondary)
-                .lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
+            bodyText(PopoverText.durability).padding(.horizontal, 2)
             stopButton(title: PopoverText.stopAndSave)
         }
     }
@@ -432,7 +500,7 @@ struct PopoverBody: View {
     /// Stop: the primary button, 44pt, with the red square (ringed in ink, since it sits on white).
     private func stopButton(title: String) -> some View {
         Button(action: actions.stopRecording) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                     .fill(PastelChrome.recordingRed)
                     .frame(width: 11, height: 11)
@@ -444,9 +512,8 @@ struct PopoverBody: View {
                     .accessibilityHidden(true)
                 Text(verbatim: title).font(PastelType.buttonLarge.font)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
         }
-        .buttonStyle(PastelButtonStyle(kind: .primary))
+        .buttonStyle(PopoverControlStyle(kind: .primary, height: 44))
         .accessibilityLabel(title)
     }
 
@@ -455,49 +522,69 @@ struct PopoverBody: View {
     @ViewBuilder
     private func writingUp(_ classes: [PopoverClass]) -> some View {
         let pastel = PastelChrome.unfiled
-        Text(verbatim: PopoverText.writingUpLead)
-            .font(PastelType.popoverBody.font)
-            .foregroundStyle(PastelCards.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
+        // The one action sits inside the first card that needs a person, as the board draws it.
+        let actionCard = model.waitingAction == nil ? nil : classes.first(where: \.strip.needsAttention)?.id
+        bodyText(PopoverText.writingUpLead).padding(.horizontal, 2)
 
         // Every one of them, not a count: the question is "is *that* one safe?".
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             ForEach(classes) { item in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(verbatim: item.title)
-                        .font(PastelType.popoverCardTitle.font)
-                        .foregroundStyle(PastelCards.textPrimary)
-                        .lineLimit(2)
-                    Text(verbatim: item.strip.words)
-                        .font(PastelType.statusLine.font)
-                        .foregroundStyle(pastel.fill)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 10) {
+                    // The words sit beside the title when both fit on a line, under it when not.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            classTitle(item).lineLimit(1)
+                            Spacer(minLength: 0)
+                            classWords(item, in: pastel).lineLimit(1)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            classTitle(item).lineLimit(2)
+                            classWords(item, in: pastel).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     StageStripView(strip: item.strip, showsLabels: true)
-                        .padding(.top, 2)
+                    if item.id == actionCard, let action = model.waitingAction {
+                        waitingActionButton(action)
+                    }
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(
-                    // Dashed while it is on its way, solid once it needs a person.
+                    // Dashed pastel while it is on its way; a solid neutral rim once it needs a person.
                     RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
                         .strokeBorder(
-                            pastel.fill,
+                            item.strip.needsAttention ? PastelCards.neutralRim : pastel.fill,
                             style: StrokeStyle(lineWidth: 2, dash: item.strip.needsAttention ? [] : PastelChrome.dash)
                         )
                 )
-                .accessibilityElement(children: .ignore)
+                .accessibilityElement(children: .contain)
                 .accessibilityLabel("\(item.title). \(item.strip.accessibilityLabel)")
             }
         }
 
-        // One button, and only when a person must act. Waiting on the network needs none: the
-        // queue retries by itself.
-        if let action = model.waitingAction {
-            PastelButton(action.title) { actions.perform(action) }
-                .pastelButton(.primary)
-                .disabled(action == .finishTranscribing && model.isFinishingTranscription)
+        // Waiting on the network needs no button: the queue retries by itself.
+        if actionCard == nil, let action = model.waitingAction {
+            waitingActionButton(action)
         }
-        startRecordingButton(kind: .secondary)
+        startRecordingButton.padding(.horizontal, 2)
+    }
+
+    private func classTitle(_ item: PopoverClass) -> some View {
+        Text(verbatim: item.title)
+            .font(PastelType.popoverCardTitle.font)
+            .foregroundStyle(PastelCards.textPrimary)
+    }
+
+    private func classWords(_ item: PopoverClass, in pastel: PastelChrome.Pastel) -> some View {
+        Text(verbatim: item.strip.words)
+            .font(PastelType.statusLine.font)
+            .foregroundStyle(pastel.fill)
+    }
+
+    private func waitingActionButton(_ action: WaitingSectionText.Action) -> some View {
+        PastelButton(action.title) { actions.perform(action) }
+            .pastelButton(.primary)
+            .disabled(action == .finishTranscribing && model.isFinishingTranscription)
     }
 
     // MARK: Footer
@@ -505,14 +592,12 @@ struct PopoverBody: View {
     private var footer: some View {
         HStack(spacing: 8) {
             Button(action: actions.openLibrary) {
-                HStack {
+                HStack(spacing: 8) {
                     Text(verbatim: PopoverText.openLibrary)
-                    Spacer(minLength: 8)
                     Text(verbatim: "⌘L").foregroundStyle(PastelCards.textTertiary)
                 }
-                .frame(maxWidth: .infinity, minHeight: PastelChrome.controlSize)
             }
-            .buttonStyle(PastelButtonStyle(kind: .secondary))
+            .buttonStyle(PopoverControlStyle(kind: .secondary))
             .keyboardShortcut("l", modifiers: .command)
             .accessibilityLabel(PopoverText.openLibrary)
 
@@ -564,6 +649,51 @@ struct PopoverBody: View {
         items.append(.separator)
         items.append(.action("Quit Murmur") { actions.quit() })
         return items
+    }
+}
+
+// MARK: - The popover's full-width controls
+
+/// A full-width popover control at the 40pt control radius (12): white for the one action, grey
+/// for the footer, outlined for Start recording. `PastelButtonStyle` is the 10-radius small
+/// button; these are the boards' 40pt and 44pt ones.
+struct PopoverControlStyle: ButtonStyle {
+    enum Kind { case primary, secondary, outline }
+    var kind: Kind
+    var height: CGFloat = PastelChrome.controlSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        PopoverControlBody(configuration: configuration, kind: kind, height: height)
+    }
+}
+
+private struct PopoverControlBody: View {
+    let configuration: ButtonStyleConfiguration
+    let kind: PopoverControlStyle.Kind
+    let height: CGFloat
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
+        configuration.label
+            .font(PastelType.button.font)
+            .foregroundStyle(kind == .primary ? PastelCards.inkOnCard : PastelCards.textPrimary)
+            .frame(maxWidth: .infinity, minHeight: height)
+            .background(shape.fill(fill))
+            .overlay(shape.strokeBorder(PastelCards.control, lineWidth: kind == .outline ? 1.5 : 0))
+            .contentShape(shape)
+            .onHover { isHovering = $0 }
+    }
+
+    private var fill: Color {
+        let lit = isEnabled && (configuration.isPressed || isHovering)
+        switch kind {
+        case .primary: return lit ? PastelCards.primaryHover : PastelCards.primaryFill
+        case .secondary: return lit ? PastelCards.controlHover : PastelCards.control
+        case .outline: return lit ? PastelCards.raised : .clear
+        }
     }
 }
 

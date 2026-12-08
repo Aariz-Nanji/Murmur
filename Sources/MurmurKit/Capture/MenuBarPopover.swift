@@ -50,6 +50,8 @@ public struct PopoverBadge: Equatable, Sendable {
         case recordingDot
         /// An 8pt swatch in the colour of what is being written up.
         case swatch
+        /// The board's "Ready": an 8pt teal dot. A pastel, so not a new hue.
+        case readyDot
         /// D has no amber: a Mac-level "needs you" is a hollow white ring.
         case hollowRing
     }
@@ -116,15 +118,15 @@ public enum PopoverContent: Equatable, Sendable {
         case .recording:
             return PopoverBadge(text: "Recording", mark: .recordingDot)
         case .writingUp(let classes):
-            return PopoverBadge(text: "Writing up \(classes.count)", mark: .swatch)
+            return PopoverBadge(text: "Writing up \(classes.count)", mark: .none)
         case .notConnected:
             return PopoverBadge(text: "Not connected", mark: .hollowRing)
         case .speechModelMissing:
             return PopoverBadge(text: "Speech model missing", mark: .hollowRing)
         case .gettingSpeechModel:
-            return PopoverBadge(text: "Getting the speech model", mark: .none)
+            return PopoverBadge(text: "Getting the speech model", mark: .hollowRing)
         case .idle:
-            return PopoverBadge(text: "Ready", mark: .none)
+            return PopoverBadge(text: "Ready", mark: .readyDot)
         }
     }
 
@@ -150,8 +152,10 @@ public enum PopoverText {
 
     /// Read before anything records. Says what will happen and what will not.
     public static let offerExplanation =
-        "Murmur offers to record when a call starts. It never starts on its own."
+        "Murmur offers to record when a call starts. It never starts on its own. Missed one? Start it yourself."
     public static let startRecording = "Start recording"
+    /// What a recording started here will hear, at the trailing edge of the Start control.
+    public static let startRecordingInputs = "Mac audio + mic"
     public static let startRecordingDetail = "For a call or lecture Murmur did not notice."
     public static let needsScreenRecording =
         "Hearing a call needs Screen Recording. macOS asks when you start."
@@ -161,7 +165,11 @@ public enum PopoverText {
     public static func recordingSource(appName: String?) -> String {
         appName.map { "\($0) call" } ?? "This Mac"
     }
-    public static let recordingInputs = "This Mac's audio and your mic"
+    public static let recordingInputs = "Mac audio and your mic"
+    /// The line under the recording's name: "Started 09:10 · Mac audio and your mic".
+    public static func recordingMeta(started: String?) -> String {
+        started.map { "\($0) · \(recordingInputs)" } ?? recordingInputs
+    }
     public static let durability =
         "Written to disk as it records. If Murmur quits, you lose seconds, not the class."
     public static let stopAndSave = "Stop and save"
@@ -190,7 +198,7 @@ public enum PopoverText {
     public static let writingUpLead = "Safe on this Mac from the moment you press Stop."
 
     public static let notConnectedBody =
-        "Recordings wait on this Mac until it is connected, then they are written up."
+        "Recordings and dictation work now. Recordings wait safely on this Mac and upload for notes once it's connected."
     public static let connectThisMac = "Connect this Mac…"
 
     public static let speechModelMissingTitle = "The speech model is not on this Mac"
@@ -229,6 +237,9 @@ public struct PopoverRecent: Equatable, Sendable, Identifiable {
         guard let cut = meta.range(of: separator, options: .backwards) else { return [meta] }
         return [String(meta[..<cut.lowerBound]), String(meta[cut.upperBound...])]
     }
+
+    /// When it was, without the length: the one line the popover card draws.
+    public var when: String { metaLines[0] }
 
     /// The first `limit` lectures whose notes can be read, in the order given (the server's
     /// newest first).

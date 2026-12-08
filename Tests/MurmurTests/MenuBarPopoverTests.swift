@@ -29,7 +29,7 @@ final class MenuBarPopoverTests: XCTestCase {
     func testIdleSaysReady() {
         let content = PopoverContent.of(inputs())
         XCTAssertEqual(content, .idle)
-        XCTAssertEqual(content.badge, PopoverBadge(text: "Ready", mark: .none))
+        XCTAssertEqual(content.badge, PopoverBadge(text: "Ready", mark: .readyDot))
     }
 
     func testRecordingWinsOverEverything() {
@@ -55,7 +55,7 @@ final class MenuBarPopoverTests: XCTestCase {
         XCTAssertEqual(classes.map(\.title), ["Zoom call", "Teams call"])
         XCTAssertEqual(classes[0].strip.stages, [.done, .current, .pending, .pending])
         XCTAssertEqual(classes[1].strip.stages, [.done, .done, .current, .pending])
-        XCTAssertEqual(content.badge, PopoverBadge(text: "Writing up 2", mark: .swatch))
+        XCTAssertEqual(content.badge, PopoverBadge(text: "Writing up 2", mark: .none))
     }
 
     func testAClassBeingTranscribedRightNowSaysSo() {
@@ -90,7 +90,7 @@ final class MenuBarPopoverTests: XCTestCase {
     func testAModelOnItsWayIsNotAnError() {
         let content = PopoverContent.of(inputs(model: .preparing("Downloading model (3 of 12 files)…")))
         XCTAssertEqual(content, .gettingSpeechModel(detail: "Downloading model (3 of 12 files)…"))
-        XCTAssertEqual(content.badge, PopoverBadge(text: "Getting the speech model", mark: .none))
+        XCTAssertEqual(content.badge, PopoverBadge(text: "Getting the speech model", mark: .hollowRing))
     }
 
     // MARK: - The manual start (user decision)
@@ -123,7 +123,8 @@ final class MenuBarPopoverTests: XCTestCase {
             PopoverText.writingUpLead, PopoverText.notConnectedBody, PopoverText.connectThisMac,
             PopoverText.speechModelMissingTitle, PopoverText.speechModelMissingBody(reason: "No network."),
             PopoverText.speechModelMissingBody(reason: nil), PopoverText.tryAgain,
-            PopoverText.gettingSpeechModelBody, PopoverText.openLibrary, PopoverText.recentHeading,
+            PopoverText.gettingSpeechModelBody, PopoverText.openLibrary, PopoverText.startRecordingInputs,
+            PopoverText.recordingMeta(started: "Started 09:10"), PopoverText.recordingMeta(started: nil),
         ] + [
             PopoverContent.idle, .notConnected, .speechModelMissing(reason: nil),
             .recording(writeFailure: nil), .gettingSpeechModel(detail: ""), .writingUp([]),
@@ -202,5 +203,32 @@ final class MenuBarPopoverTests: XCTestCase {
         XCTAssertEqual(cards.map(\.tint), [.slate, .none])
         XCTAssertEqual(cards[0].meta, "Today · 09:05 · 52 min")
         XCTAssertEqual(cards[0].metaLines, ["Today · 09:05", "52 min"])
+        // The board's card carries when it was and nothing else.
+        XCTAssertEqual(cards[0].when, "Today · 09:05")
+    }
+
+    // MARK: - The boards' words
+
+    func testTheIdlePopoverSaysAMissedCallCanBeStartedByHand() {
+        XCTAssertEqual(
+            PopoverText.offerExplanation,
+            "Murmur offers to record when a call starts. It never starts on its own. Missed one? Start it yourself."
+        )
+        XCTAssertEqual(PopoverText.startRecordingInputs, "Mac audio + mic")
+    }
+
+    func testTheRecordingPanelSaysWhenItStartedAndWhatItHears() {
+        XCTAssertEqual(PopoverText.recordingInputs, "Mac audio and your mic")
+        XCTAssertEqual(
+            PopoverText.recordingMeta(started: "Started 09:10"), "Started 09:10 · Mac audio and your mic"
+        )
+        XCTAssertEqual(PopoverText.recordingMeta(started: nil), "Mac audio and your mic")
+    }
+
+    func testNotConnectedSaysWhatStillWorks() {
+        XCTAssertEqual(
+            PopoverText.notConnectedBody,
+            "Recordings and dictation work now. Recordings wait safely on this Mac and upload for notes once it's connected."
+        )
     }
 }
