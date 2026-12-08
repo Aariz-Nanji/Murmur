@@ -133,7 +133,7 @@ private struct SettingsTabButton: View {
                     .minimumScaleFactor(0.9)
             }
             .foregroundStyle(isSelected ? PastelCards.textPrimary : PastelCards.textTertiary)
-            .frame(width: 76, height: 52)
+            .frame(width: 84, height: 52)
             .background(
                 RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
                     .fill(isSelected ? PastelCards.control : (isHovering ? PastelCards.raised : .clear))

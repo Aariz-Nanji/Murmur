@@ -344,11 +344,17 @@ struct PopoverBody: View {
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                                 .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
-                            Text(verbatim: card.meta)
-                                .minimumScaleFactor(0.8)
-                                .font(PastelType.cardMetaNarrow.font.monospacedDigit())
-                                .foregroundStyle(pastel.dateInk)
-                                .lineLimit(1)
+                            // Two lines, as on a Library card: the one-line form is wider than
+                            // the card and lost the duration to an ellipsis.
+                            VStack(alignment: .leading, spacing: 1) {
+                                ForEach(card.metaLines, id: \.self) { line in
+                                    Text(verbatim: line)
+                                        .font(PastelType.cardMetaNarrow.font.monospacedDigit())
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                }
+                            }
+                            .foregroundStyle(pastel.dateInk)
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -512,7 +518,7 @@ struct PopoverBody: View {
 
             PastelMenuButton(accessibilityLabel: "More", items: { moreItems }) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 15))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(PastelCards.textPrimary)
                     .frame(width: PastelChrome.controlSize, height: PastelChrome.controlSize)
                     .background(

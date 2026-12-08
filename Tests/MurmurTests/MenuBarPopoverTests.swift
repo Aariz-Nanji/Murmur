@@ -201,5 +201,6 @@ final class MenuBarPopoverTests: XCTestCase {
         XCTAssertEqual(cards.map(\.id), ["b", "c"])
         XCTAssertEqual(cards.map(\.tint), [.slate, .none])
         XCTAssertEqual(cards[0].meta, "Today · 09:05 · 52 min")
+        XCTAssertEqual(cards[0].metaLines, ["Today · 09:05", "52 min"])
     }
 }

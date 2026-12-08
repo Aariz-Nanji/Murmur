@@ -222,6 +222,14 @@ public struct PopoverRecent: Equatable, Sendable, Identifiable {
         self.tint = tint
     }
 
+    /// `meta` as the two lines a narrow card draws: when it was ("Today · 09:05"), then how long
+    /// ("52 min"). A popover card is about 125pt wide, and the one-line form does not fit there.
+    public var metaLines: [String] {
+        let separator = " · "
+        guard let cut = meta.range(of: separator, options: .backwards) else { return [meta] }
+        return [String(meta[..<cut.lowerBound]), String(meta[cut.upperBound...])]
+    }
+
     /// The first `limit` lectures whose notes can be read, in the order given (the server's
     /// newest first).
     public static func pick(

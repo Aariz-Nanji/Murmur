@@ -205,17 +205,25 @@ struct MeetingPromptView: View {
         let row = indexed.filter { !isNever($0.element) }
         let never = indexed.filter { isNever($0.element) }
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                ForEach(row, id: \.offset) { index, action in
-                    PastelButton(action.label) { perform(action) }
-                        .pastelButton(index == 0 && action != .dismiss && action != .notNow ? .primary : .secondary)
-                }
+            // Side by side when the labels fit on one line each; stacked when one is as long as
+            // "Stop and keep what was saved", which otherwise wraps inside its own button.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { rowButtons(row) }
+                VStack(alignment: .leading, spacing: 8) { rowButtons(row) }
             }
             ForEach(never, id: \.offset) { _, action in
                 PastelButton(action.label) { perform(action) }
                     .pastelButton(.tertiary)
                     .padding(.leading, -14)
             }
+        }
+    }
+
+    private func rowButtons(_ row: [(offset: Int, element: MeetingPromptController.Action)]) -> some View {
+        ForEach(row, id: \.offset) { index, action in
+            PastelButton(action.label) { perform(action) }
+                .pastelButton(index == 0 && action != .dismiss && action != .notNow ? .primary : .secondary)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 
