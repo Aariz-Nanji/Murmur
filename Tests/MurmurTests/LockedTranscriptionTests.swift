@@ -764,6 +764,31 @@ final class LockedTranscriptionTests: XCTestCase {
         )
     }
 
+    // MARK: - Asking for background time after it has run out
+
+    /// iOS ends an app that begins a background task after its expiration handlers have fired:
+    /// the new task's handler is never called, so nothing ends it inside the grace period. Seen in
+    /// the simulator on 2026-12-08 — the note-queue nudge after a paused pass got the app
+    /// terminated five seconds later (`0x2182BAD2`).
+    func testNoNewBackgroundWorkIsBegunOnceBackgroundTimeHasRunOut() {
+        XCTAssertFalse(
+            BackgroundTimePolicy.mayBeginWork(isInBackground: true, secondsRemaining: 3.9),
+            "the expiration handlers have fired; a task begun now is never told to end"
+        )
+        XCTAssertFalse(BackgroundTimePolicy.mayBeginWork(isInBackground: true, secondsRemaining: 0))
+    }
+
+    func testBackgroundWorkIsStillBegunWhileThereIsTimeForIt() {
+        XCTAssertTrue(BackgroundTimePolicy.mayBeginWork(isInBackground: true, secondsRemaining: 28))
+        XCTAssertTrue(
+            BackgroundTimePolicy.mayBeginWork(isInBackground: false, secondsRemaining: 0),
+            "in the foreground the remaining time does not apply"
+        )
+        XCTAssertTrue(BackgroundTimePolicy.mayBeginWork(
+            isInBackground: false, secondsRemaining: .greatestFiniteMagnitude
+        ))
+    }
+
     // MARK: - The Live Activity after Stop
 
     func testTheLiveActivityWordsFollowTheDesign() {
