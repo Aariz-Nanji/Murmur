@@ -58,6 +58,7 @@ struct FolderSidebar: View {
             if let exportFooter {
                 footer(exportFooter)
             }
+            privacyCard
         }
         .frame(width: LibraryMetrics.sidebarWidth)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -178,6 +179,36 @@ struct FolderSidebar: View {
         .padding(.top, 2)
     }
 
+    // MARK: - Privacy card
+
+    /// What happens to a recording today, in `PrivacyCopy`'s words and no others: the short line
+    /// on the card, the whole data flow in its tooltip and to VoiceOver. A description, never a
+    /// promise.
+    private var privacyCard: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "lock")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(LibraryPalette.textTertiary)
+                .accessibilityHidden(true)
+            Text(verbatim: PrivacyCopy.statusLine(on: .mac))
+                .pastelText(PastelType.statusLine)
+                .foregroundStyle(LibraryPalette.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                .fill(LibraryPalette.raised)
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
+        .help(PrivacyCopy.whereItGoes(on: .mac))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(PrivacyCopy.whereItGoes(on: .mac))
+    }
+
     // MARK: - Drive export footer
 
     /// A button, so it is reachable by keyboard and VoiceOver reads it as something to press.
@@ -200,7 +231,9 @@ struct FolderSidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
         .accessibilityLabel(text)
         .accessibilityHint(DriveExportText.progressHeading)
     }
