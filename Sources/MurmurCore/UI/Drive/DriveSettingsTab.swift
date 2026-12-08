@@ -1,11 +1,14 @@
+import AppKit
 import MurmurKit
 import SwiftUI
 
 /// Settings → Drive: the Google account, the default folder, the pairings and "Export all".
 ///
-/// The existing `Form` and `Section` style, as every other tab. Each state of the connection is
-/// its own screen: not registered, not set up on the server, not connected, connected, and
-/// needs-reconnect. Connected with no default folder goes straight to "Choose a default folder".
+/// Drawn in Design D like every other tab: groups on `#2F2F2F`, D buttons and menus. Each state
+/// of the connection is its own screen: not registered, not set up on the server, not connected,
+/// connected, and needs-reconnect. Connected with no default folder goes straight to "Choose a
+/// default folder". The pairing rows here are this tab's own; `FolderMappingTable` stays as it is
+/// for the export sheets, which sit on the Library window.
 struct DriveSettingsTab: View {
     @Bindable var model: DriveSettingsModel
 
@@ -19,22 +22,25 @@ struct DriveSettingsTab: View {
     }
 
     var body: some View {
-        Form {
-            accountSection
+        Group {
+            accountGroup
 
             if let connection = model.connection.googleConnection {
-                defaultFolderSection(connection)
-                if connection.defaultFolder != nil {
-                    Section(DriveExportText.foldersInDrive) {
-                        FolderMappingTable(
-                            model: model, destinationName: connection.defaultFolder?.name ?? ""
-                        )
+                defaultFolderGroup(connection)
+                if let folder = connection.defaultFolder {
+                    SettingsGroup(DriveExportText.foldersInDrive) {
+                        if model.murmurFolders.isEmpty {
+                            note(DriveExportText.noMurmurFolders)
+                        } else {
+                            ForEach(model.murmurFolders) { murmurFolder in
+                                DriveFolderRow(model: model, folder: murmurFolder, destinationName: folder.name)
+                            }
+                        }
                     }
-                    exportSection
+                    exportGroup
                 }
             }
         }
-        .formStyle(.grouped)
         .task { await model.refresh() }
         .confirmationDialog(
             DriveExportText.disconnectConfirmationTitle, isPresented: $confirmsDisconnect
@@ -56,115 +62,94 @@ struct DriveSettingsTab: View {
     // MARK: - Google account
 
     @ViewBuilder
-    private var accountSection: some View {
-        Section(DriveExportText.googleAccountSection) {
+    private var accountGroup: some View {
+        SettingsGroup(DriveExportText.googleAccountSection, footnote: accountFootnote) {
             switch model.connection {
             case .unknown, .loading:
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(DriveExportText.checkingDriveVisible).foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
+                note(DriveExportText.checkingDriveVisible)
             case .notEnrolled:
-                Text(verbatim: LibraryModel.notConnected)
-                    .foregroundStyle(.secondary)
+                note(LibraryModel.notConnected)
             case .notConfigured:
-                Label {
-                    Text(verbatim: DriveExportText.message(for: .notConfigured))
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle")
-                }
-                .foregroundStyle(.secondary)
+                statement(DriveExportText.message(for: .notConfigured), systemImage: "exclamationmark.circle")
             case .failed(let message):
-                Text(verbatim: message).foregroundStyle(.secondary)
-                Button(DriveExportText.tryAgain) { Task { await model.refresh() } }
+                statement(message, systemImage: "exclamationmark.circle")
+                PastelButton(DriveExportText.tryAgain) { Task { await model.refresh() } }
+                    .pastelButton(.primary)
             case .notConnected:
-                Button(DriveExportText.connectButton) { Task { await model.connect() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.isWorking)
-                privacyFootnote
-            case .connected(let connection):
-                Text(verbatim: DriveExportText.accountRow(email: connection.email))
-                LabeledContent(DriveExportText.statusRowLabel, value: DriveExportText.connectedStatus)
-                disconnectButton
-                privacyFootnote
-            case .needsReconnect(let connection):
-                Text(verbatim: DriveExportText.accountRow(email: connection.email))
-                LabeledContent(DriveExportText.statusRowLabel) {
-                    DriveChip(text: DriveExportText.needsReconnectChip)
+                SettingsRow(DriveExportText.statusRowLabel) {
+                    PastelButton(DriveExportText.connectButton) { Task { await model.connect() } }
+                        .pastelButton(.primary)
+                        .disabled(model.isWorking)
                 }
-                Text(verbatim: DriveExportText.message(for: .needsReconnect))
-                    .font(.caption)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button(DriveExportText.connectAgain) { Task { await model.connect() } }
-                        .buttonStyle(.borderedProminent)
+            case .connected(let connection):
+                SettingsRow(DriveExportText.accountRow(email: connection.email)) {
+                    SettingsStatus(text: DriveExportText.connectedStatus, systemImage: "checkmark.circle")
+                }
+                SettingsRow(DriveExportText.disconnectButton) { disconnectButton }
+            case .needsReconnect(let connection):
+                SettingsRow(
+                    DriveExportText.accountRow(email: connection.email),
+                    detail: DriveExportText.message(for: .needsReconnect)
+                ) {
+                    PastelChip(text: DriveExportText.needsReconnectChip, systemImage: "exclamationmark.circle")
+                }
+                HStack(spacing: 8) {
+                    PastelButton(DriveExportText.connectAgain) { Task { await model.connect() } }
+                        .pastelButton(.primary)
                     disconnectButton
                 }
                 .disabled(model.isWorking)
-                privacyFootnote
             }
 
             if let notice = model.notice {
-                Label { Text(verbatim: notice) } icon: { Image(systemName: "exclamationmark.triangle") }
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                statement(notice, systemImage: "exclamationmark.circle")
             }
         }
     }
 
-    private var disconnectButton: some View {
-        Button(DriveExportText.disconnectButton, role: .destructive) { confirmsDisconnect = true }
-            .disabled(model.isWorking)
+    /// The privacy footnote, under the states where an account can be or is connected.
+    private var accountFootnote: String? {
+        switch model.connection {
+        case .notConnected, .connected, .needsReconnect: return DriveExportText.privacyFootnote
+        case .unknown, .loading, .notEnrolled, .notConfigured, .failed: return nil
+        }
     }
 
-    private var privacyFootnote: some View {
-        Text(verbatim: DriveExportText.privacyFootnote)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+    private var disconnectButton: some View {
+        PastelButton(DriveExportText.disconnectButton) { confirmsDisconnect = true }
+            .pastelButton(.secondary)
+            .disabled(model.isWorking)
     }
 
     // MARK: - Default folder
 
     @ViewBuilder
-    private func defaultFolderSection(_ connection: GoogleConnection) -> some View {
-        Section(DriveExportText.defaultFolderSection) {
+    private func defaultFolderGroup(_ connection: GoogleConnection) -> some View {
+        SettingsGroup(DriveExportText.defaultFolderSection) {
             if let folder = connection.defaultFolder {
-                LabeledContent {
-                    HStack {
-                        Link(DriveExportText.open, destination: folder.url)
-                        Menu(DriveExportText.chooseEllipsis) {
-                            Button(DriveExportText.chooseDriveFolder) {
-                                Task { await model.chooseDefaultFolder() }
-                            }
-                            if model.driveFolders.count > 1 {
-                                Section(DriveExportText.knownFoldersHeading) {
-                                    ForEach(model.driveFolders.filter { $0.id != folder.id }) { other in
-                                        Button { Task { await model.setDefaultFolder(other) } } label: {
-                                            Text(verbatim: other.name)
-                                        }
-                                    }
-                                }
-                            }
+                SettingsRow(DriveExportText.defaultFolderRow(name: folder.name)) {
+                    HStack(spacing: 8) {
+                        PastelButton(DriveExportText.open) { NSWorkspace.shared.open(folder.url) }
+                            .pastelButton(.secondary)
+                        PastelMenuButton(accessibilityLabel: DriveExportText.chooseDefaultFolderTitle) {
+                            defaultFolderItems(excluding: folder)
+                        } label: {
+                            PastelPopupLabel(title: DriveExportText.chooseEllipsis)
                         }
                         .fixedSize()
-                        .accessibilityLabel(DriveExportText.chooseDefaultFolderTitle)
                     }
-                } label: {
-                    Text(verbatim: DriveExportText.defaultFolderRow(name: folder.name))
                 }
             } else {
-                Text(verbatim: DriveExportText.chooseDefaultFolderTitle)
-                    .font(.headline)
-                HStack {
-                    Button(DriveExportText.chooseDriveFolder) {
+                SettingsRow(DriveExportText.chooseDefaultFolderTitle)
+                HStack(spacing: 8) {
+                    PastelButton(DriveExportText.chooseDriveFolder) {
                         Task { await model.chooseDefaultFolder() }
                     }
-                    .buttonStyle(.borderedProminent)
-                    Button(DriveExportText.makeMurmurFolder) {
+                    .pastelButton(.primary)
+                    PastelButton(DriveExportText.makeMurmurFolder) {
                         Task { await model.makeMurmurFolder() }
                     }
+                    .pastelButton(.secondary)
                 }
                 .disabled(model.isWorking)
             }
@@ -172,26 +157,138 @@ struct DriveSettingsTab: View {
         .disabled(connection.status == .needsReconnect)
     }
 
+    private func defaultFolderItems(excluding folder: DriveFolderRef) -> [PastelMenuItem] {
+        var items: [PastelMenuItem] = [
+            .action(DriveExportText.chooseDriveFolder) { Task { await model.chooseDefaultFolder() } },
+        ]
+        let others = model.driveFolders.filter { $0.id != folder.id }
+        if !others.isEmpty {
+            items.append(.heading(DriveExportText.knownFoldersHeading))
+            items += others.map { other in
+                .action(other.name) { Task { await model.setDefaultFolder(other) } }
+            }
+        }
+        return items
+    }
+
     // MARK: - Export
 
-    private var exportSection: some View {
-        Section(DriveExportText.exportSection) {
+    private var exportGroup: some View {
+        SettingsGroup(
+            DriveExportText.exportSection,
+            footnote: DriveExportText.reExportReplacesEdits + " " + DriveExportText.progressFootnote
+        ) {
             if let footer = model.sidebarFooter {
-                LabeledContent {
-                    Button(DriveExportText.progressHeading) { sheet = .progress }
-                } label: {
-                    Text(verbatim: footer).monospacedDigit()
+                SettingsRow(footer) {
+                    PastelButton(DriveExportText.progressHeading) { sheet = .progress }
+                        .pastelButton(.secondary)
                 }
             } else {
-                Button(DriveExportText.exportAllLecturesEllipsis) { sheet = .export }
-                    .disabled(!model.canExport)
+                SettingsRow(DriveExportText.exportSection) {
+                    PastelButton(DriveExportText.exportAllLecturesEllipsis) { sheet = .export }
+                        .pastelButton(.primary)
+                        .disabled(!model.canExport)
+                }
             }
-            Text(DriveExportText.reExportReplacesEdits)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(verbatim: DriveExportText.progressFootnote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
+    }
+
+    // MARK: - Pieces
+
+    private func note(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(PastelChrome.settingsValue)
+            .foregroundStyle(PastelCards.textSecondary)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func statement(_ text: String, systemImage: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14))
+                .foregroundStyle(PastelCards.textPrimary)
+                .accessibilityHidden(true)
+            note(text)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One Murmur folder and where it goes in Drive: its pastel swatch, its name and count, the
+/// pairing in words, and the two ways to change it.
+private struct DriveFolderRow: View {
+    @Bindable var model: DriveSettingsModel
+    let folder: Folder
+    let destinationName: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                .fill(PastelChrome.pastel(for: folder.displayTint).fill)
+                .frame(width: 12, height: 12)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(verbatim: folder.name)
+                        .font(PastelChrome.settingsRowTitle)
+                        .foregroundStyle(PastelCards.textPrimary)
+                        .lineLimit(1)
+                    Text(verbatim: String(folder.captureCount))
+                        .font(PastelChrome.settingsValue.monospacedDigit())
+                        .foregroundStyle(PastelCards.textQuiet)
+                }
+                Text(verbatim: pairing)
+                    .font(PastelChrome.settingsRowDetail)
+                    .foregroundStyle(PastelCards.textTertiary)
+                    .lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            PastelMenuButton(accessibilityLabel: "\(DriveExportText.chooseEllipsis) \(folder.name)") {
+                pairingItems
+            } label: {
+                PastelPopupLabel(title: DriveExportText.chooseEllipsis)
+            }
+            .fixedSize()
+            .disabled(model.isWorking)
+            PastelButton(DriveExportText.createEllipsis) {
+                Task { await model.createMapping(folderId: folder.id, name: folder.name) }
+            }
+            .pastelButton(.secondary)
+            .help(DriveExportText.createFolderChoice(folderName: folder.name, in: destinationName))
+            .disabled(model.isWorking || model.defaultFolder == nil)
+        }
+    }
+
+    private var pairing: String {
+        if let mapping = model.mapping(for: folder.id) {
+            return DriveExportText.pairedLine(driveFolderName: mapping.driveFolder.name)
+        }
+        return DriveExportText.unpairedLine(defaultFolderName: destinationName)
+    }
+
+    /// The same choices `FolderPairingMenu` offers, as a D menu.
+    private var pairingItems: [PastelMenuItem] {
+        var items: [PastelMenuItem] = [
+            .action(DriveExportText.chooseDriveFolder) { Task { await model.pickMapping(folderId: folder.id) } },
+        ]
+        if !model.driveFolders.isEmpty {
+            items.append(.heading(DriveExportText.knownFoldersHeading))
+            items += model.driveFolders.map { drive in
+                .action(drive.name) { Task { await model.setMapping(folderId: folder.id, to: drive) } }
+            }
+        }
+        items.append(.separator)
+        items.append(.action(
+            DriveExportText.createFolderChoice(folderName: folder.name, in: destinationName),
+            isEnabled: model.defaultFolder != nil
+        ) { Task { await model.createMapping(folderId: folder.id, name: folder.name) } })
+        if model.mapping(for: folder.id) != nil {
+            items.append(.action(DriveExportText.putInChoice(defaultFolderName: destinationName)) {
+                Task { await model.removeMapping(folderId: folder.id) }
+            })
+        }
+        return items
     }
 }

@@ -2,29 +2,161 @@ import AppKit
 import MurmurKit
 import SwiftUI
 
-/// The Settings window (FR-7). Everything persisted through `Settings`, except the Drive tab, whose
+/// The Settings window's tabs, in the order the tab bar draws them.
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general, dictation, recording, speechModel, permissions, thisMac, drive, advanced
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .dictation: return "Dictation"
+        case .recording: return "Recording"
+        case .speechModel: return "Speech model"
+        case .permissions: return "Permissions"
+        case .thisMac: return "This Mac"
+        case .drive: return DriveExportText.settingsTab
+        case .advanced: return "Advanced"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .general: return "gearshape"
+        case .dictation: return "mic"
+        case .recording: return "record.circle"
+        case .speechModel: return "waveform"
+        case .permissions: return "hand.raised"
+        case .thisMac: return "laptopcomputer"
+        case .drive: return "externaldrive"
+        case .advanced: return "slider.horizontal.3"
+        }
+    }
+}
+
+/// Which tab Settings is on, so the popover's "Connect this Mac…" and "Get the speech model" can
+/// open the window on the tab that holds the control.
+@MainActor
+@Observable
+final class SettingsNavigation {
+    static let shared = SettingsNavigation()
+    var tab: SettingsTab = .general
+}
+
+/// The Settings window (FR-7), in Design D · Pastel Cards: a centred tab bar on `#1C1C1C`, then
+/// groups on `#2F2F2F`. Everything is persisted through `AppSettings`, except the Drive tab, whose
 /// state is the server's and lives in `DriveSettingsModel`.
 struct SettingsView: View {
     @Bindable var state: AppState
+    @Bindable var navigation: SettingsNavigation = .shared
+    var drive: DriveSettingsModel = .shared
+    /// Given only by the design snapshots, which must not read the Keychain. See
+    /// `AccountSettingsTab.init`.
+    var enrolledOverride: Bool?
 
     var body: some View {
-        TabView {
-            GeneralSettingsTab(state: state)
-                .tabItem { Label("General", systemImage: "gearshape") }
-            DictationSettingsTab(state: state)
-                .tabItem { Label("Dictation", systemImage: "mic") }
-            PermissionsSettingsTab(state: state).tabItem { Label("Permissions", systemImage: "hand.raised") }
-            ModelSettingsTab(state: state)
-                .tabItem { Label("Model", systemImage: "brain") }
-            AccountSettingsTab(state: state)
-                .tabItem { Label("Account", systemImage: "person.crop.circle") }
-            DriveSettingsTab(model: .shared)
-                .tabItem { Label(DriveExportText.settingsTab, systemImage: "externaldrive") }
-            AdvancedSettingsTab(state: state)
-                .tabItem { Label("Advanced", systemImage: "slider.horizontal.3") }
+        VStack(spacing: 0) {
+            SettingsTabBar(selection: $navigation.tab)
+            Rectangle().fill(PastelCards.hairline).frame(height: 1)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) { pane }
+                    .padding(.horizontal, 40)
+                    .padding(.vertical, 28)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
-        .frame(width: 520)
+        .frame(width: PastelChrome.settingsWidth)
+        .background(PastelCards.charcoal)
+        .background(DarkWindowAppearance())
         .onDisappear { state.engine.applySettings() }
+    }
+
+    @ViewBuilder
+    private var pane: some View {
+        switch navigation.tab {
+        case .general: GeneralSettingsTab(state: state)
+        case .dictation: DictationSettingsTab(state: state)
+        case .recording: RecordingSettingsTab(state: state)
+        case .speechModel: ModelSettingsTab(state: state)
+        case .permissions: PermissionsSettingsTab(state: state)
+        case .thisMac: AccountSettingsTab(state: state, enrolled: enrolledOverride)
+        case .drive: DriveSettingsTab(model: drive)
+        case .advanced: AdvancedSettingsTab(state: state)
+        }
+    }
+}
+
+/// 76pt tabs, centred, on the sidebar colour. The selected tab is a `#3B3B3B` rounded square with
+/// white glyph and label; the others are `#B5B5B5`.
+private struct SettingsTabBar: View {
+    @Binding var selection: SettingsTab
+    @FocusState private var focused: SettingsTab?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(SettingsTab.allCases) { tab in
+                SettingsTabButton(tab: tab, isSelected: tab == selection, isFocused: focused == tab) {
+                    selection = tab
+                }
+                .focused($focused, equals: tab)
+            }
+        }
+        // The window opens with focus on the tab it is showing, not always on the first one.
+        .defaultFocus($focused, selection)
+        .onAppear { focused = selection }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(PastelCards.sidebar)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Settings sections")
+    }
+}
+
+private struct SettingsTabButton: View {
+    let tab: SettingsTab
+    let isSelected: Bool
+    let isFocused: Bool
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: tab.systemImage)
+                    .font(.system(size: 17, weight: .regular))
+                    .frame(height: 20)
+                Text(verbatim: tab.title)
+                    .font(PastelChrome.settingsTab)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+            }
+            .foregroundStyle(isSelected ? PastelCards.textPrimary : PastelCards.textTertiary)
+            .frame(width: 76, height: 52)
+            .background(
+                RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
+                    .fill(isSelected ? PastelCards.control : (isHovering ? PastelCards.raised : .clear))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: PastelChrome.radiusControl))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(.space) {
+            action()
+            return .handled
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: PastelChrome.radiusControl + 3, style: .continuous)
+                .strokeBorder(PastelCards.textPrimary, lineWidth: 2)
+                .padding(-3)
+                .opacity(isFocused ? 1 : 0)
+                .allowsHitTesting(false)
+        )
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
@@ -33,121 +165,77 @@ struct SettingsView: View {
 private struct GeneralSettingsTab: View {
     @Bindable var state: AppState
     @State private var launchAtLogin = false
-    /// Mirrored so the picker redraws on a click: `AppSettings` reads straight from UserDefaults,
+    /// Mirrored so the controls redraw on a click: `AppSettings` reads straight from UserDefaults,
     /// which Observation cannot see change.
+    @State private var playSounds = false
+    @State private var showInDock = false
     @State private var appIcon = AppSettings.shared.appIcon
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Launch Murmur at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, newValue in
-                        state.settings.launchAtLogin = newValue
-                    }
-                Toggle("Play a sound when recording starts and stops", isOn: Binding(
-                    get: { state.settings.playSounds },
-                    set: { state.settings.playSounds = $0 }
-                ))
-
-                Toggle("Show Murmur in the Dock", isOn: Binding(
-                    get: { state.settings.showInDock },
-                    set: {
-                        state.settings.showInDock = $0
-                        state.applyActivationPolicy()
-                    }
-                ))
-                Text("Off by default so Murmur stays out of the way. Turn this on to reach it from the Dock and ⌘-Tab instead of the menu bar.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section(AppIconText.sectionTitle) {
-                AppIconPicker(selection: Binding(
-                    get: { appIcon },
-                    set: {
-                        appIcon = $0
-                        AppIconDock.choose($0, settings: state.settings)
-                    }
-                ))
-                Text(AppIconText.macFootnote)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("Meetings") {
-                // The undo for a "Never" clicked by mistake. One click on a panel that appears
-                // mid-sentence turns capture off for that app for good, and before this there was
-                // no way back: the next lecture in it is simply never offered.
-                let never = state.meetingWatcher.suppressedAppNames
-                if never.isEmpty {
-                    Text("Murmur offers to record when a call starts. It never starts on its own.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    LabeledContent("Never offered for", value: never.joined(separator: ", "))
-                    Button("Offer for these again") {
-                        state.meetingWatcher.clearSuppressions()
-                    }
+        SettingsGroup("Murmur on this Mac") {
+            SettingsToggleRow("Launch Murmur at login", isOn: $launchAtLogin)
+                .onChange(of: launchAtLogin) { _, newValue in
+                    if state.settings.launchAtLogin != newValue { state.settings.launchAtLogin = newValue }
                 }
-            }
-
-            UpdateSettingsSection()
-            Section("Recording indicator") {
-                Picker("Position", selection: Binding(
-                    get: { state.settings.hudPosition },
-                    set: {
-                        state.settings.hudPosition = $0
-                        state.engine.applySettings()
-                    }
-                )) {
-                    ForEach(HUDPosition.allCases) { position in
-                        Text(position.displayName).tag(position)
-                    }
-                }
+            SettingsToggleRow("Play a sound when recording starts and stops", isOn: $playSounds)
+                .onChange(of: playSounds) { _, newValue in state.settings.playSounds = newValue }
+            SettingsToggleRow(
+                "Show Murmur in the Dock",
+                detail: "Off by default so Murmur stays out of the way. Turn this on to reach it from the Dock and ⌘-Tab instead of the menu bar.",
+                isOn: $showInDock
+            )
+            .onChange(of: showInDock) { _, newValue in
+                guard state.settings.showInDock != newValue else { return }
+                state.settings.showInDock = newValue
+                state.applyActivationPolicy()
             }
         }
-        .formStyle(.grouped)
         .onAppear {
             launchAtLogin = state.settings.launchAtLogin
+            playSounds = state.settings.playSounds
+            showInDock = state.settings.showInDock
             appIcon = state.settings.appIcon
         }
+
+        SettingsGroup(AppIconText.sectionTitle, footnote: AppIconText.macFootnote) {
+            AppIconPicker(selection: Binding(
+                get: { appIcon },
+                set: {
+                    appIcon = $0
+                    AppIconDock.choose($0, settings: state.settings)
+                }
+            ))
+        }
+
+        UpdateSettingsSection()
     }
 }
 
-/// Icon 4's colourways as a row of Dock-style tiles, Default first. The chosen one carries the
-/// system accent ring and a check, like the swatches in System Settings › Appearance.
+/// Icon 4's colourways as a grid of Dock-style tiles, Default first. The chosen one carries the D
+/// selection ring (2pt white outside a 3pt charcoal gap) and its name in white.
 private struct AppIconPicker: View {
     @Binding var selection: AppIconVariant
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top), count: 4)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top), count: 8)
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: 14) {
             ForEach(AppIconVariant.allCases) { variant in
                 let isSelected = variant == selection
                 Button { selection = variant } label: {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 8) {
                         Image(nsImage: AppIconDock.image(for: variant))
                             .resizable()
                             .interpolation(.high)
-                            .frame(width: 56, height: 56)
-                            .padding(3)
+                            .frame(width: 52, height: 52)
+                            .padding(5)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .strokeBorder(isSelected ? Color.accentColor : .clear, lineWidth: 2.5)
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .strokeBorder(isSelected ? PastelCards.textPrimary : .clear, lineWidth: 2)
                             )
-                            .overlay(alignment: .topTrailing) {
-                                if isSelected {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .symbolRenderingMode(.palette)
-                                        .foregroundStyle(.white, Color.accentColor)
-                                        .font(.system(size: 16))
-                                        .offset(x: 3, y: -3)
-                                }
-                            }
                         Text(variant.pickerTitle)
-                            .font(.caption)
-                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .font(PastelChrome.settingsTab)
+                            .foregroundStyle(isSelected ? PastelCards.textPrimary : PastelCards.textTertiary)
                             .multilineTextAlignment(.center)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -161,7 +249,6 @@ private struct AppIconPicker: View {
                 .accessibilityAddTraits(.isButton)
             }
         }
-        .padding(.vertical, 4)
     }
 }
 
@@ -170,90 +257,106 @@ private struct AppIconPicker: View {
 private struct DictationSettingsTab: View {
     @Bindable var state: AppState
     @State private var isRecordingShortcut = false
+    @State private var hotkey = AppSettings.shared.hotkey
+    @State private var holdEnabled = true
+    @State private var toggleEnabled = true
+    @State private var minDuration: TimeInterval = 0.3
+    @State private var maxDuration: TimeInterval = 300
+
+    private var hotkeyOptions: [(value: HotkeyConfig, title: String)] {
+        var options = HotkeyConfig.presets.map { (value: $0, title: $0.displayName) }
+        if case .custom = hotkey { options.append((value: hotkey, title: hotkey.displayName)) }
+        return options
+    }
 
     var body: some View {
-        Form {
-            Section("Hotkey") {
-                Picker("Hold to dictate", selection: Binding(
-                    get: { state.settings.hotkey },
-                    set: { applyPreset($0) }
-                )) {
-                    ForEach(HotkeyConfig.presets, id: \.self) { preset in
-                        Text(preset.displayName).tag(preset)
-                    }
-                    if case .custom = state.settings.hotkey {
-                        Text(state.settings.hotkey.displayName).tag(state.settings.hotkey)
-                    }
-                }
-                Text(state.settings.hotkey.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
+        SettingsGroup("Hotkey") {
+            SettingsRow("Hold to dictate", detail: hotkey.subtitle) {
+                PastelPopup(label: "Hold to dictate", selection: Binding(
+                    get: { hotkey },
+                    set: { apply($0) }
+                ), options: hotkeyOptions)
+            }
+            SettingsRow("Or record your own") {
                 ShortcutRecorder(isRecording: $isRecordingShortcut) { keyCode, modifiers in
-                    state.settings.hotkey = .custom(keyCode: keyCode, modifiers: modifiers)
+                    apply(.custom(keyCode: keyCode, modifiers: modifiers))
+                }
+            }
+            SettingsRow("Event tap") {
+                let alive = state.engine.hotkeys.isTapAlive
+                SettingsStatus(
+                    text: alive ? "Listening" : "Not listening",
+                    systemImage: alive ? "checkmark.circle" : "circle.dashed",
+                    isQuiet: !alive
+                )
+            }
+        }
+        .onAppear {
+            hotkey = state.settings.hotkey
+            holdEnabled = state.settings.holdEnabled
+            toggleEnabled = state.settings.toggleEnabled
+            minDuration = state.settings.minRecordingDuration
+            maxDuration = state.settings.maxRecordingDuration
+        }
+
+        SettingsGroup("Modes") {
+            SettingsToggleRow("Hold the key to talk", isOn: $holdEnabled)
+                .onChange(of: holdEnabled) { _, newValue in state.settings.holdEnabled = newValue }
+            SettingsToggleRow("Double-tap for hands-free mode", isOn: $toggleEnabled)
+                .onChange(of: toggleEnabled) { _, newValue in
+                    guard state.settings.toggleEnabled != newValue else { return }
+                    state.settings.toggleEnabled = newValue
                     state.engine.startHotkeys()
                 }
+        }
 
-                LabeledContent("Event tap") {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(state.engine.hotkeys.isTapAlive ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
-                        Text(state.engine.hotkeys.isTapAlive ? "Listening" : "Not listening")
-                            .font(.caption)
-                    }
-                }
+        SettingsGroup("Limits") {
+            SettingsRow("Ignore recordings shorter than") {
+                SettingsSlider(
+                    label: "Ignore recordings shorter than", value: $minDuration,
+                    range: 0.1...1.5, step: 0.05
+                )
+                .onChange(of: minDuration) { _, newValue in state.settings.minRecordingDuration = newValue }
             }
-
-            Section("Modes") {
-                Toggle("Hold the key to talk", isOn: Binding(
-                    get: { state.settings.holdEnabled },
-                    set: { state.settings.holdEnabled = $0 }
-                ))
-                Toggle("Double-tap for hands-free mode", isOn: Binding(
-                    get: { state.settings.toggleEnabled },
+            SettingsRow("Stop recording after") {
+                PastelPopup(label: "Stop recording after", selection: Binding(
+                    get: { maxDuration },
                     set: {
-                        state.settings.toggleEnabled = $0
-                        state.engine.startHotkeys()
-                    }
-                ))
-            }
-
-            Section("Limits") {
-                LabeledContent("Ignore recordings shorter than") {
-                    HStack {
-                        Slider(
-                            value: Binding(
-                                get: { state.settings.minRecordingDuration },
-                                set: { state.settings.minRecordingDuration = $0 }
-                            ),
-                            in: 0.1...1.5,
-                            step: 0.05
-                        )
-                        Text("\(Int(state.settings.minRecordingDuration * 1000)) ms")
-                            .monospacedDigit()
-                            .frame(width: 60, alignment: .trailing)
-                    }
-                }
-                Picker("Stop recording after", selection: Binding(
-                    get: { state.settings.maxRecordingDuration },
-                    set: {
+                        maxDuration = $0
                         state.settings.maxRecordingDuration = $0
                         state.engine.applySettings()
                     }
-                )) {
-                    Text("1 minute").tag(TimeInterval(60))
-                    Text("5 minutes").tag(TimeInterval(300))
-                    Text("15 minutes").tag(TimeInterval(900))
-                }
+                ), options: [(60, "1 minute"), (300, "5 minutes"), (900, "15 minutes")])
             }
         }
-        .formStyle(.grouped)
     }
 
-    private func applyPreset(_ config: HotkeyConfig) {
+    private func apply(_ config: HotkeyConfig) {
+        hotkey = config
         state.settings.hotkey = config
         state.engine.startHotkeys()
+    }
+}
+
+/// A slider with its value in milliseconds beside it.
+private struct SettingsSlider: View {
+    let label: String
+    @Binding var value: TimeInterval
+    let range: ClosedRange<TimeInterval>
+    let step: TimeInterval
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Slider(value: $value, in: range, step: step)
+                .tint(PastelCards.textPrimary)
+                .controlSize(.small)
+                .frame(width: 180)
+                .accessibilityLabel(label)
+            Text(verbatim: "\(Int((value * 1000).rounded())) ms")
+                .font(PastelChrome.settingsValue.monospacedDigit())
+                .foregroundStyle(PastelCards.textTertiary)
+                .frame(width: 56, alignment: .trailing)
+        }
     }
 }
 
@@ -269,15 +372,11 @@ private struct ShortcutRecorder: View {
     @State private var monitor: Any?
 
     var body: some View {
-        HStack {
-            Text("Or record your own")
-            Spacer()
-            Button(isRecording ? "Press keys…" : "Record") {
-                isRecording.toggle()
-                isRecording ? startMonitoring() : stopMonitoring()
-            }
-            .buttonStyle(.bordered)
+        PastelButton(isRecording ? "Press keys…" : "Record") {
+            isRecording.toggle()
+            isRecording ? startMonitoring() : stopMonitoring()
         }
+        .pastelButton(.secondary)
         .onDisappear(perform: stopMonitoring)
     }
 
@@ -305,70 +404,165 @@ private struct ShortcutRecorder: View {
     }
 }
 
-// MARK: - Model
+// MARK: - Recording
 
-private struct ModelSettingsTab: View {
+/// Recording a class: when Murmur offers, where the dictation indicator sits, and where a
+/// recording goes. The offer and the indicator used to sit in General.
+private struct RecordingSettingsTab: View {
     @Bindable var state: AppState
+    @State private var hudPosition = HUDPosition.bottomCenter
+    /// Bumped after "Offer again", so the list is read again: the watcher is not observable.
+    @State private var suppressionsVersion = 0
 
     var body: some View {
-        Form {
-            Section("Speech engine") {
-                Picker("Engine", selection: Binding(
-                    get: { state.settings.engine },
-                    set: {
-                        state.settings.engine = $0
-                        state.engine.models.use($0)
+        SettingsGroup("When a call starts") {
+            SettingsRow(
+                "Murmur offers to record",
+                detail: "It notices a call in Zoom, Teams, Webex or a browser and asks. It never starts recording on its own. For anything it does not notice, use Start recording in the menu bar."
+            )
+            // The undo for a "Never" clicked by mistake. One click on a panel that appears
+            // mid-sentence turns the offer off for that app for good, and before this there was
+            // no way back: the next lecture in it is simply never offered.
+            let never = neverOfferedFor
+            if !never.isEmpty {
+                SettingsRow("Never offered for", detail: never.joined(separator: ", ")) {
+                    PastelButton("Offer again") {
+                        state.meetingWatcher.clearSuppressions()
+                        suppressionsVersion += 1
                     }
-                )) {
-                    ForEach(TranscriptionEngine.allCases) { engine in
-                        Text(engine.displayName)
-                            .tag(engine)
-                    }
-                }
-                Text(state.settings.engine.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if !state.settings.engine.isAvailable {
-                    Label("This engine isn't compiled into this build.", systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-            }
-
-            Section("Storage") {
-                LabeledContent("Status", value: state.engine.models.state.summary)
-                LabeledContent("On disk", value: state.engine.models.diskUsageDescription)
-                LabeledContent("Location") {
-                    Button(AppPaths.models.lastPathComponent) {
-                        NSWorkspace.shared.activateFileViewerSelecting([AppPaths.models])
-                    }
-                    .buttonStyle(.link)
-                }
-
-                if case .downloading(let progress) = state.engine.models.state {
-                    ProgressView(value: progress.fraction) {
-                        Text(progress.description).font(.caption)
-                    }
-                }
-
-                HStack {
-                    Button("Re-download model") {
-                        state.engine.models.redownload()
-                    }
-                    .disabled(state.engine.models.state.isBusy)
-
-                    if case .failed = state.engine.models.state {
-                        Button("Try again") { state.engine.models.load() }
-                    }
+                    .pastelButton(.secondary)
                 }
             }
         }
-        .formStyle(.grouped)
+
+        SettingsGroup("Dictation indicator") {
+            SettingsRow("Position", detail: "Where the indicator sits while you dictate.") {
+                PastelPopup(label: "Indicator position", selection: Binding(
+                    get: { hudPosition },
+                    set: {
+                        hudPosition = $0
+                        state.settings.hudPosition = $0
+                        state.engine.applySettings()
+                    }
+                ), options: HUDPosition.allCases.map { ($0, $0.displayName) })
+            }
+        }
+        .onAppear { hudPosition = state.settings.hudPosition }
+
+        WhereItGoesGroup()
+    }
+
+    private var neverOfferedFor: [String] {
+        _ = suppressionsVersion
+        return state.meetingWatcher.suppressedAppNames
     }
 }
 
-// MARK: - Account
+/// The privacy statement row: a lock glyph and the current-behaviour sentence from `PrivacyCopy`.
+/// A statement, not a control, and never a promise.
+struct WhereItGoesGroup: View {
+    var body: some View {
+        SettingsGroup("Where it goes") {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "lock")
+                    .font(.system(size: 14))
+                    .foregroundStyle(PastelCards.textPrimary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(verbatim: PrivacyCopy.whereItGoes(on: .mac))
+                    .font(PastelChrome.settingsValue)
+                    .foregroundStyle(PastelCards.textSecondary)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+// MARK: - Speech model
+
+private struct ModelSettingsTab: View {
+    @Bindable var state: AppState
+    @State private var engine = AppSettings.shared.engine
+
+    var body: some View {
+        SettingsGroup("Speech engine") {
+            SettingsRow("Engine", detail: engine.detail) {
+                PastelPopup(label: "Engine", selection: Binding(
+                    get: { engine },
+                    set: {
+                        engine = $0
+                        state.settings.engine = $0
+                        state.engine.models.use($0)
+                    }
+                ), options: TranscriptionEngine.allCases.map { ($0, $0.displayName) })
+            }
+            if !engine.isAvailable {
+                SettingsStatus(
+                    text: "This engine isn't compiled into this build.", systemImage: "exclamationmark.circle"
+                )
+            }
+        }
+        .onAppear { engine = state.settings.engine }
+
+        SettingsGroup("Storage") {
+            SettingsRow("Status") { value(state.engine.models.state.summary) }
+            SettingsRow("On disk") { value(state.engine.models.diskUsageDescription) }
+            SettingsRow("Location") {
+                PastelButton(AppPaths.models.lastPathComponent) {
+                    NSWorkspace.shared.activateFileViewerSelecting([AppPaths.models])
+                }
+                .pastelButton(.secondary)
+                .help("Show in Finder")
+            }
+            if case .downloading(let progress) = state.engine.models.state {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: progress.description)
+                        .font(PastelChrome.settingsRowDetail)
+                        .foregroundStyle(PastelCards.textSecondary)
+                    DownloadBar(fraction: progress.fraction)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(progress.description)
+            }
+            HStack(spacing: 8) {
+                PastelButton("Re-download model") { state.engine.models.redownload() }
+                    .pastelButton(.secondary)
+                    .disabled(state.engine.models.state.isBusy)
+                if case .failed = state.engine.models.state {
+                    PastelButton("Try again") { state.engine.models.load() }.pastelButton(.primary)
+                }
+            }
+        }
+    }
+
+    private func value(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(PastelChrome.settingsValue)
+            .foregroundStyle(PastelCards.textTertiary)
+            .multilineTextAlignment(.trailing)
+            .lineLimit(3)
+    }
+}
+
+/// How far a download has got, as a bar with no number beside it.
+private struct DownloadBar: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3, style: .continuous).fill(PastelChrome.stagePending)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(PastelCards.textPrimary)
+                    .frame(width: geometry.size.width * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: 5)
+    }
+}
+
+// MARK: - This Mac
 
 /// Connecting this Mac to the same account the phone uses.
 ///
@@ -376,7 +570,7 @@ private struct ModelSettingsTab: View {
 /// was no way to get one on a Mac. It is the same registration the phone does — one `POST` gated
 /// by a bootstrap secret the user types once and which is never stored — against the same
 /// production alias, which is what makes a lecture recorded on the Mac appear on the phone.
-private struct AccountSettingsTab: View {
+struct AccountSettingsTab: View {
     @Bindable var state: AppState
 
     @State private var deviceName = Host.current().localizedName ?? "Mac"
@@ -385,62 +579,98 @@ private struct AccountSettingsTab: View {
     @State private var failure: String?
     /// Read once when the tab appears and after a change, rather than on every redraw: the answer
     /// is a Keychain lookup, and SwiftUI redraws far more often than this can change.
-    @State private var isEnrolled = MacEnrolment.isEnrolled
+    @State private var isEnrolled: Bool
+    private let readsOutbox: Bool
+
+    /// `enrolled` is given only by the design snapshots, which must not read the Keychain: with
+    /// it set, neither the enrolment nor the outbox is looked up.
+    init(state: AppState, enrolled: Bool? = nil) {
+        self.state = state
+        _isEnrolled = State(initialValue: enrolled ?? MacEnrolment.isEnrolled)
+        readsOutbox = enrolled == nil
+    }
 
     var body: some View {
-        Form {
-            Section("This Mac") {
-                if isEnrolled {
-                    LabeledContent("Status", value: "Connected")
-                    Text("Classes recorded here are written up and appear in your library, on "
-                         + "this Mac's account, alongside the ones recorded on your phone.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        if isEnrolled {
+            SettingsGroup("This Mac") {
+                SettingsRow(
+                    "Status",
+                    detail: "Classes recorded here are written up and appear in your library, on this Mac's account, alongside the ones recorded on your phone."
+                ) {
+                    SettingsStatus(text: "Connected", systemImage: "checkmark.circle")
+                }
+                SettingsRow("Disconnect", detail: "Recordings made afterwards wait on this Mac until it is connected again.") {
                     // Through `AppState`, never `MacEnrolment.signOut()` directly: deleting the
                     // key without dropping the sync built from it leaves a live client pointed at
                     // the account the user has just left. See `AppState.disconnectFromServer`.
-                    Button("Disconnect this Mac") {
+                    PastelButton("Disconnect this Mac") {
                         state.disconnectFromServer()
                         isEnrolled = false
                     }
-                } else {
-                    TextField("Name", text: $deviceName)
-                    SecureField("Setup key", text: $bootstrapSecret)
-                    Text("The setup key is the one you used to connect your phone. It is used "
-                         + "once, to register this Mac, and is never stored.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button(isConnecting ? "Connecting…" : "Connect this Mac") { connect() }
-                        .disabled(isConnecting || bootstrapSecret.isEmpty || deviceName.isEmpty)
-                }
-
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    .pastelButton(.secondary)
                 }
             }
-
-            // The same list the menu bar draws, in a window that has room for it. A user who has
-            // just connected wants to see that the classes recorded before they did are now on
-            // their way, and this is where that becomes visible.
-            if !state.waitingMeetings.isEmpty {
-                Section(WaitingSectionText.heading(state.waitingMeetings, on: .mac).capitalized) {
-                    ForEach(state.waitingMeetings, id: \.payload.clientId) { item in
-                        LabeledContent(
-                            item.payload.title,
-                            value: WaitingSectionText.status(for: item, on: .mac).label
-                        )
+        } else {
+            SettingsGroup(
+                "This Mac",
+                footnote: "The setup key is the one you used to connect your phone. It is used once, to register this Mac, and is never stored."
+            ) {
+                SettingsRow("Status", detail: PopoverText.notConnectedBody) {
+                    SettingsStatus(text: "Not connected", systemImage: "circle", isQuiet: true)
+                }
+                SettingsRow("Name") {
+                    TextField("Name", text: $deviceName)
+                        .settingsField()
+                        .accessibilityLabel("Name")
+                }
+                SettingsRow("Setup key") {
+                    SecureField("Setup key", text: $bootstrapSecret)
+                        .settingsField()
+                        .accessibilityLabel("Setup key")
+                        .onSubmit { if canConnect { connect() } }
+                }
+                HStack(spacing: 12) {
+                    PastelButton(isConnecting ? "Connecting…" : "Connect this Mac") { connect() }
+                        .pastelButton(.primary)
+                        .disabled(!canConnect)
+                    if let failure {
+                        Label {
+                            Text(verbatim: failure)
+                        } icon: {
+                            Image(systemName: "exclamationmark.circle")
+                        }
+                        .font(PastelChrome.settingsRowDetail)
+                        .foregroundStyle(PastelCards.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(WaitingSectionText.footnote(state.waitingMeetings, on: .mac))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
             }
         }
-        .formStyle(.grouped)
-        .task { await state.refreshWaiting() }
+
+        // The same list the popover draws, in a window that has room for it. A user who has
+        // just connected wants to see that the classes recorded before they did are now on
+        // their way, and this is where that becomes visible.
+        if !state.waitingMeetings.isEmpty {
+            SettingsGroup(
+                WaitingSectionText.heading(state.waitingMeetings, on: .mac).capitalized,
+                footnote: WaitingSectionText.footnote(state.waitingMeetings, on: .mac)
+            ) {
+                ForEach(state.waitingMeetings, id: \.payload.clientId) { item in
+                    SettingsRow(item.payload.title) {
+                        Text(verbatim: WaitingSectionText.status(for: item, on: .mac).label)
+                            .font(PastelChrome.settingsValue)
+                            .foregroundStyle(PastelCards.textTertiary)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+            }
+        }
+
+        WhereItGoesGroup()
+            .task { if readsOutbox { await state.refreshWaiting() } }
     }
+
+    private var canConnect: Bool { !isConnecting && !bootstrapSecret.isEmpty && !deviceName.isEmpty }
 
     private func connect() {
         isConnecting = true
@@ -465,96 +695,108 @@ private struct AccountSettingsTab: View {
     }
 }
 
+private extension View {
+    /// A text field on `#3B3B3B`, radius 10, white text.
+    func settingsField() -> some View {
+        textFieldStyle(.plain)
+            .font(PastelChrome.settingsValue)
+            .foregroundStyle(PastelCards.textPrimary)
+            .padding(.horizontal, 10)
+            .frame(width: 260, height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: PastelCards.radiusButton, style: .continuous)
+                    .fill(PastelCards.control)
+            )
+    }
+}
+
 // MARK: - Advanced
 
 private struct AdvancedSettingsTab: View {
     @Bindable var state: AppState
     @State private var diagnostics = ""
     @State private var showingDiagnostics = false
+    @State private var strategy = AppSettings.shared.insertionStrategy
+    @State private var restoreDelay: TimeInterval = 0.15
+    @State private var requireSameTarget = false
+    @State private var verboseLogging = false
 
     var body: some View {
-        Form {
-            Section("Text insertion") {
-                Picker("Strategy", selection: Binding(
-                    get: { state.settings.insertionStrategy },
+        SettingsGroup("Text insertion") {
+            SettingsRow("Strategy", detail: strategy.detail) {
+                PastelPopup(label: "Strategy", selection: Binding(
+                    get: { strategy },
                     set: {
+                        strategy = $0
                         state.settings.insertionStrategy = $0
                         state.engine.applySettings()
                     }
-                )) {
-                    ForEach(InjectionStrategy.allCases) { strategy in
-                        Text(strategy.displayName).tag(strategy)
-                    }
-                }
-                Text(state.settings.insertionStrategy.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                LabeledContent("Clipboard restore delay") {
-                    HStack {
-                        Slider(
-                            value: Binding(
-                                get: { state.settings.pasteboardRestoreDelay },
-                                set: {
-                                    state.settings.pasteboardRestoreDelay = $0
-                                    state.engine.applySettings()
-                                }
-                            ),
-                            in: 0.05...0.6,
-                            step: 0.05
-                        )
-                        Text("\(Int(state.settings.pasteboardRestoreDelay * 1000)) ms")
-                            .monospacedDigit()
-                            .frame(width: 60, alignment: .trailing)
-                    }
-                }
-                Text("Raise this if pasting comes out empty in a slow app such as Slack or VS Code.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Toggle("Only insert if the original app is still focused", isOn: Binding(
-                    get: { state.settings.requireSameTarget },
-                    set: {
-                        state.settings.requireSameTarget = $0
+                ), options: InjectionStrategy.allCases.map { ($0, $0.displayName) })
+            }
+            SettingsRow(
+                "Clipboard restore delay",
+                detail: "Raise this if pasting comes out empty in a slow app such as Slack or VS Code."
+            ) {
+                SettingsSlider(label: "Clipboard restore delay", value: $restoreDelay, range: 0.05...0.6, step: 0.05)
+                    .onChange(of: restoreDelay) { _, newValue in
+                        guard state.settings.pasteboardRestoreDelay != newValue else { return }
+                        state.settings.pasteboardRestoreDelay = newValue
                         state.engine.applySettings()
                     }
-                ))
             }
-
-            Section("Diagnostics") {
-                Toggle("Verbose logging", isOn: Binding(
-                    get: { state.settings.verboseLogging },
-                    set: { state.settings.verboseLogging = $0 }
-                ))
-
-                HStack {
-                    Button("Run Diagnostics") {
-                        diagnostics = Diagnostics.report(for: state.engine, settings: state.settings)
-                        showingDiagnostics = true
-                    }
-                    Button("Open Log Folder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([LogFile.shared.currentFileURL()])
-                    }
+            SettingsToggleRow("Only insert if the original app is still focused", isOn: $requireSameTarget)
+                .onChange(of: requireSameTarget) { _, newValue in
+                    guard state.settings.requireSameTarget != newValue else { return }
+                    state.settings.requireSameTarget = newValue
+                    state.engine.applySettings()
                 }
+        }
+        .onAppear {
+            strategy = state.settings.insertionStrategy
+            restoreDelay = state.settings.pasteboardRestoreDelay
+            requireSameTarget = state.settings.requireSameTarget
+            verboseLogging = state.settings.verboseLogging
+        }
 
-                if showingDiagnostics {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ScrollView {
-                            Text(diagnostics)
-                                .font(.system(size: 11, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(height: 180)
+        SettingsGroup("Diagnostics") {
+            SettingsToggleRow("Verbose logging", isOn: $verboseLogging)
+                .onChange(of: verboseLogging) { _, newValue in
+                    if state.settings.verboseLogging != newValue { state.settings.verboseLogging = newValue }
+                }
+            HStack(spacing: 8) {
+                PastelButton("Run Diagnostics") {
+                    diagnostics = Diagnostics.report(for: state.engine, settings: state.settings)
+                    showingDiagnostics = true
+                }
+                PastelButton("Open Log Folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([LogFile.shared.currentFileURL()])
+                }
+            }
+            .pastelButton(.secondary)
 
-                        Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(diagnostics, forType: .string)
-                        }
+            if showingDiagnostics {
+                VStack(alignment: .leading, spacing: 8) {
+                    ScrollView {
+                        Text(diagnostics)
+                            .font(PastelCards.mono)
+                            .foregroundStyle(PastelCards.textSecondary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
                     }
+                    .frame(height: 180)
+                    .background(
+                        RoundedRectangle(cornerRadius: PastelCards.radiusButton, style: .continuous)
+                            .fill(PastelCards.sidebar)
+                    )
+
+                    PastelButton("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnostics, forType: .string)
+                    }
+                    .pastelButton(.secondary)
                 }
             }
         }
-        .formStyle(.grouped)
     }
 }

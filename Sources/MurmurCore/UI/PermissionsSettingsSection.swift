@@ -10,10 +10,7 @@ struct PermissionsSettingsTab: View {
     @Bindable var state: AppState
 
     var body: some View {
-        Form {
-            PermissionsSettingsSection(state: state)
-        }
-        .formStyle(.grouped)
+        PermissionsSettingsSection(state: state)
     }
 }
 
@@ -23,18 +20,15 @@ struct PermissionsSettingsSection: View {
     private var permissions: PermissionsManager { state.engine.permissions }
 
     var body: some View {
-        Section {
+        SettingsGroup(
+            "Permissions",
+            footnote: "Microphone, Accessibility and Input Monitoring are what dictation needs. Screen Recording is only for recording classes. Murmur notices when you change one; Screen Recording takes effect after Murmur reopens."
+        ) {
             ForEach(PermissionRowModel.all(from: permissions)) { row in
                 PermissionSettingsRow(row: row) { action in
                     Task { await permissions.perform(action, for: row.pane) }
                 }
             }
-        } header: {
-            Text("Permissions")
-        } footer: {
-            Text("Microphone, Accessibility and Input Monitoring are what dictation needs. Screen Recording is only for recording classes. Murmur notices when you change one; Screen Recording takes effect after Murmur reopens.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
         .rechecksPermissionsOnReturn(permissions, source: "settings")
         // Accessibility or Input Monitoring just turned on: rebuild the event tap in place.
@@ -52,35 +46,23 @@ private struct PermissionSettingsRow: View {
     let perform: (PermissionAction) -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(row.title)
-                Text(row.why)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Label(row.statusText, systemImage: row.condition.statusSymbol)
-                .font(.caption)
-                .foregroundStyle(statusColour)
-                .labelStyle(.titleAndIcon)
-                .fixedSize()
+        SettingsRow(row.title, detail: row.why) {
+            HStack(spacing: 12) {
+                // Words and a glyph, never a colour: D has no green or amber. A permission that
+                // is in force reads in white; one that still needs something reads quieter and
+                // has its button beside it.
+                SettingsStatus(
+                    text: row.statusText, systemImage: row.condition.statusSymbol,
+                    isQuiet: !row.condition.isEffective
+                )
                 .accessibilityLabel("\(row.title): \(row.statusText)")
-            ForEach(row.actions, id: \.title) { action in
-                Button(action.title(for: row.pane)) { perform(action) }
-                    .fixedSize()
-                    .help(help(for: action))
+                ForEach(row.actions, id: \.title) { action in
+                    PastelButton(action.title(for: row.pane)) { perform(action) }
+                        .pastelButton(action == row.actions.first ? .primary : .secondary)
+                        .fixedSize()
+                        .help(help(for: action))
+                }
             }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private var statusColour: Color {
-        switch row.condition {
-        case .allowed: return .green
-        case .needsRestart: return .orange
-        case .notAsked, .notAllowed, .restricted: return .secondary
         }
     }
 

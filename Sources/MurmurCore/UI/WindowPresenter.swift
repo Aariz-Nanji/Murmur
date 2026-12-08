@@ -24,7 +24,7 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
 
     public static let settings = WindowPresenter(
         title: "Murmur Settings",
-        size: CGSize(width: 560, height: 560),
+        size: CGSize(width: 760, height: 640),
         identity: .settings
     ) { SettingsView(state: AppState.shared) }
 
