@@ -3,10 +3,10 @@ import SwiftUI
 
 /// What the floating dictation indicator draws (FR-5), in Design D · Pastel Cards.
 ///
-/// Kept deliberately small and quiet: this appears over whatever the user is working in, so it
-/// reads as a status light, not a window. A charcoal panel at the popover's radius, white type,
-/// and the one red in Murmur beside the word "Recording" while the microphone is open. Nothing
-/// else is coloured: a problem is a white glyph and words, never amber.
+/// The board's recording indicator: a charcoal panel, radius 16, 56pt tall, as wide as what it
+/// says. While the microphone is open it shows the red dot, the live level and the elapsed time;
+/// VoiceOver reads "Recording". Nothing else is coloured: a problem is a white glyph, words and
+/// a neutral rim, never amber. It takes no clicks, so the board's 40pt Stop is not drawn.
 ///
 /// No looping animation except the live level (DESIGN.md › Motion); under Reduce Motion the bars
 /// hold still.
@@ -15,23 +15,30 @@ struct HUDContentView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: PastelChrome.radiusPanel, style: .continuous)
-                .fill(PastelCards.charcoal)
-                .overlay(
-                    RoundedRectangle(cornerRadius: PastelChrome.radiusPanel, style: .continuous)
-                        .strokeBorder(PastelCards.control, lineWidth: 1)
-                )
-                // It floats over other apps, which is the one case D allows a shadow.
-                .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+    /// Room around the panel for its shadow, inside the floating window.
+    static let shadowMargin: CGFloat = 14
+    static let panelHeight: CGFloat = 56
 
-            content
-                .padding(.horizontal, 16)
-        }
-        .padding(8)
-        .environment(\.colorScheme, .dark)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.presentation)
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PastelChrome.radiusPanel, style: .continuous)
+        content
+            .padding(.horizontal, 18)
+            .frame(minHeight: Self.panelHeight)
+            .background(
+                // It floats over other apps, which is the one case D allows a shadow.
+                shape.fill(PastelCards.charcoal).shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+            )
+            .overlay(shape.strokeBorder(PastelCards.neutralRim, lineWidth: isProblem ? 2 : 0))
+            .fixedSize()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(Self.shadowMargin)
+            .environment(\.colorScheme, .dark)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.presentation)
+    }
+
+    private var isProblem: Bool {
+        if case .error = model.presentation { return true }
+        return false
     }
 
     @ViewBuilder
@@ -40,59 +47,77 @@ struct HUDContentView: View {
         case .recording(let isToggle):
             recording(isToggle: isToggle)
         case .transcribing:
-            message(symbol: "waveform", label: "Transcribing…")
+            message(label: "Transcribing…") { ProgressArc() }
         case .inserting:
-            message(symbol: "text.cursor", label: "Inserting…")
+            message(label: "Inserting…") { glyph("text.cursor") }
         case .empty:
-            message(symbol: "ear", label: "Didn't catch that")
+            message(label: "Didn't catch that", colour: PastelCards.textSecondary) {
+                glyph("questionmark", colour: PastelCards.textSecondary)
+            }
         case .error(let text):
-            message(symbol: "exclamationmark.circle", label: text)
+            message(label: text) { glyph("exclamationmark.circle") }
         }
     }
 
     // MARK: - States
 
     private func recording(isToggle: Bool) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                RecordingDot()
-                Text(verbatim: "Recording")
-                    .font(PastelCards.label)
-                    .foregroundStyle(PastelCards.textPrimary)
+        HStack(spacing: 12) {
+            RecordingDot(size: 10)
+            LevelBars(levels: Array(model.levels.suffix(isToggle ? 5 : 8)), barWidth: 3, spacing: 3)
+                .frame(width: isToggle ? 27 : 45, height: 22)
+            Text(verbatim: PopoverText.timer(model.elapsed))
+                .font(PastelType.indicator.font)
+                .foregroundStyle(PastelCards.textPrimary)
+                .fixedSize()
+            if isToggle {
+                Text(verbatim: "tap to stop")
+                    .font(PastelType.statusLine.font)
+                    .foregroundStyle(PastelCards.textTertiary)
                     .fixedSize()
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Recording")
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "Recording, \(PopoverText.timer(model.elapsed))" + (isToggle ? ", tap to stop" : "")
+        )
+    }
 
-            LevelBars(levels: Array(model.levels.suffix(isToggle ? 8 : 16)), barWidth: 2.5, spacing: 2.5)
-                .frame(height: 22)
-
-            if isToggle {
-                VStack(alignment: .trailing, spacing: 1) {
-                    Text(verbatim: PopoverText.timer(model.elapsed))
-                        .font(PastelCards.label.monospacedDigit())
-                        .foregroundStyle(PastelCards.textPrimary)
-                    Text(verbatim: "tap to stop")
-                        .font(PastelType.stageLabel.font)
-                        .foregroundStyle(PastelCards.textTertiary)
-                }
+    private func message<Glyph: View>(
+        label: String, colour: Color = PastelCards.textPrimary, @ViewBuilder glyph: () -> Glyph
+    ) -> some View {
+        HStack(spacing: 10) {
+            glyph().accessibilityHidden(true)
+            Text(verbatim: label)
+                .font(PastelType.indicator.font)
+                .foregroundStyle(colour)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: 240, alignment: .leading)
                 .fixedSize()
-            }
         }
     }
 
-    private func message(symbol: String, label: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(PastelCards.textPrimary)
-                .accessibilityHidden(true)
-            Text(verbatim: label)
-                .font(PastelCards.label)
-                .foregroundStyle(PastelCards.textPrimary)
-                .lineLimit(2)
-                .minimumScaleFactor(0.8)
-            Spacer(minLength: 0)
-        }
+    private func glyph(_ symbol: String, colour: Color = PastelCards.textPrimary) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(colour)
+            .frame(width: 18, height: 18)
     }
 }
+
+/// The board's "working" mark: a grey ring with a white quarter. It holds still: the only motion
+/// D allows here is the live level.
+private struct ProgressArc: View {
+    var body: some View {
+        ZStack {
+            Circle().stroke(PastelChrome.stagePending, lineWidth: 2)
+            Circle().trim(from: 0, to: 0.25)
+                .stroke(PastelCards.textPrimary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 14, height: 14)
+        .padding(2)
+    }
+}
+
