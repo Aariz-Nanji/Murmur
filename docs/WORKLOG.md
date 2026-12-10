@@ -607,3 +607,6 @@ The simulator run on 2026-11-24 covered the rest (see section 9). These need a r
   3. At the end of a successful iOS 26 background run the nudge may be skipped (if `backgroundTimeRemaining` is under 8 s there), so notes can wait for the next open. Unknown until tried on a phone.
   4. `BackgroundTranscription.finish` replaces `inlineTask` without checking for one still unwinding; only reachable with a recording shorter than a chunk's inference or a pass stuck in model load.
   5. Stop from the Lock Screen with a full disk: the enqueue error is not shown anywhere; the audio stays and is adopted on a later refresh.
+
+### 2026-12-10
+- Merged the Mac Design D work, the iOS screen-off transcription fix and the D gap-fill docs into `main` and pushed. The old checkout and its worktrees were deleted; see `docs/HANDOFF.md` for open decisions, unverified items and working rules.
