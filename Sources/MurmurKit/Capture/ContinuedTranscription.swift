@@ -160,6 +160,34 @@ public enum TranscriptionResumePolicy {
     }
 }
 
+// MARK: - When background time has run out
+
+/// Whether the app may begin something that takes a `beginBackgroundTask` assertion right now.
+///
+/// iOS warns an app that its background time is ending by calling every task's expiration handler,
+/// once, with about five seconds left. **A task begun after that is never told to end** — its
+/// handler is not called — so its assertion is still held when the grace period closes and the
+/// system terminates the app. That is what the note-queue nudge did after a pass paused by that
+/// same expiry: the pass stopped correctly, then the run's tidy-up began a new task, and the app
+/// was killed five seconds later instead of being suspended.
+///
+/// The remaining time is the test, not a remembered "it expired" flag, because the budget comes
+/// back whenever iOS wakes the app again (an intent, a background task, the foreground) and a flag
+/// would have to learn about each of those.
+public enum BackgroundTimePolicy {
+
+    /// Above the ~5 seconds at which iOS fires the expiration handlers, with a margin. Anything
+    /// begun with less is begun too late to be ended properly, and too late to be useful.
+    public static let minimumSecondsToBegin: Double = 8
+
+    /// - Parameters:
+    ///   - isInBackground: the app is not on screen (`UIApplication.State.background`).
+    ///   - secondsRemaining: `UIApplication.backgroundTimeRemaining`.
+    public static func mayBeginWork(isInBackground: Bool, secondsRemaining: Double) -> Bool {
+        !isInBackground || secondsRemaining >= minimumSecondsToBegin
+    }
+}
+
 // MARK: - The Live Activity after Stop
 
 /// What the recording's Live Activity says once the recording has stopped.

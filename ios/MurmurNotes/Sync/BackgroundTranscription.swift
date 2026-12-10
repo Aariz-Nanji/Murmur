@@ -176,7 +176,15 @@ final class BackgroundTranscription {
     /// library's refresh). Never with a recording running, never while a run is going, and never
     /// without the speech model — `TranscriptionResumePolicy` is the rule.
     func resumeIfNeeded() async {
+        // A pass cancelled as background time ran out can still be unwinding when the app comes
+        // back: iOS suspends the process mid-chunk, and the cancellation is only acted on once it
+        // runs again. Wait for it, or this would see "working", give up, and leave the row saying
+        // "picks up where it left off" with nothing to pick it up until the next refresh.
+        if let inlineTask, inlineTask.isCancelled { _ = await inlineTask.value }
         guard !isWorking, !RecordingRemote.shared.recorder.isCapturing else { return }
+        // Never from the background with no time left: the library refreshes when a Stop's pass
+        // ends, including when it ended *because* the time ran out. See `BackgroundTimePolicy`.
+        guard mayBeginBackgroundWork else { return }
         let ready = SpeechModelFiles.isDownloadedOnThisDevice
         let waiting = await CaptureCoordinator.shared.pendingUploads()
         guard !TranscriptionResumePolicy.automatic(waiting, isSpeechModelReady: ready).isEmpty else {
@@ -232,6 +240,21 @@ final class BackgroundTranscription {
                 this.endAssertion()
             }
         }
+    }
+
+    /// Whether something that takes a `beginBackgroundTask` assertion may start now. False in the
+    /// background once the expiration handlers have fired (or are about to): a task begun then is
+    /// never told to end, and iOS terminates the app for holding it. See `BackgroundTimePolicy`.
+    var mayBeginBackgroundWork: Bool {
+        let application = UIApplication.shared
+        let remaining = application.backgroundTimeRemaining
+        let allowed = BackgroundTimePolicy.mayBeginWork(
+            isInBackground: application.applicationState == .background, secondsRemaining: remaining
+        )
+        if !allowed {
+            Self.log.notice("background time is up (\(remaining, format: .fixed(precision: 1), privacy: .public) s left); not starting new background work")
+        }
+        return allowed
     }
 
     private func inlineFinished() {

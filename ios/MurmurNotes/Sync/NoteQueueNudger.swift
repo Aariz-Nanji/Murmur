@@ -78,6 +78,10 @@ final class NoteQueueNudger {
             Task { await NoteJobDriver.shared.requestRerun() }
             return
         }
+        // Not from the background once its time has run out. A pass paused by that expiry ends by
+        // nudging, and an assertion taken then is never told to expire: iOS terminated the app
+        // for it five seconds later. Nothing is lost by waiting; the next refresh nudges.
+        guard BackgroundTranscription.shared.mayBeginBackgroundWork else { return }
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
 
         assertion = UIApplication.shared.beginBackgroundTask(withName: "murmur.note-queue") { [weak self] in
