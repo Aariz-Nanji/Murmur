@@ -45,6 +45,12 @@ final class QuitDuringRecordingTests: XCTestCase {
         }
     }
 
+    /// Given its folder, so a `start` that gets past the guard it should not still writes to a
+    /// temporary directory.
+    private static func recorder(_ audio: HangingSystemAudio) -> MeetingRecorder {
+        MeetingRecorder(makeSystemAudio: { audio }, recordingsDirectory: { TestRecordings.directory })
+    }
+
     private static func samples(of url: URL) throws -> Int {
         Int(try AVAudioFile(forReading: url).length)
     }
@@ -83,10 +89,10 @@ final class QuitDuringRecordingTests: XCTestCase {
     /// `isRecording` is already false by then, and the audio both sources had not yet covered is
     /// still in the mixer: the termination flush has to write it.
     func testAQuitDuringAHungStopStillFlushesWhatWasCaptured() async throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
         let audio = HangingSystemAudio(hangs: true)
-        let recorder = MeetingRecorder(makeSystemAudio: { audio })
+        let recorder = Self.recorder(audio)
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
         recorder.adoptForTesting(mixer: mixer, url: url)
 
@@ -116,10 +122,10 @@ final class QuitDuringRecordingTests: XCTestCase {
     /// A recorder still finalising one class must not be handed another: `start` would replace the
     /// mixer the first file is waiting on.
     func testARecorderStillFinishingAClassRefusesToStartAnother() async throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
         let audio = HangingSystemAudio(hangs: true)
-        let recorder = MeetingRecorder(makeSystemAudio: { audio })
+        let recorder = Self.recorder(audio)
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: false)
         recorder.adoptForTesting(mixer: mixer, url: url)
 
@@ -148,9 +154,9 @@ final class QuitDuringRecordingTests: XCTestCase {
     /// The mixer's queue is stuck in a write. `stop()` must wait for it without holding the main
     /// thread, or the quit deadline (which runs on the main actor) can never fire.
     func testTheQuitDeadlineFiresWhileTheFlushIsStalled() async throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = MeetingRecorder(makeSystemAudio: { HangingSystemAudio(hangs: false) })
+        let recorder = Self.recorder(HangingSystemAudio(hangs: false))
         recorder.adoptForTesting(mixer: try stalledMixer(at: url, for: 3), url: url)
 
         let started = Date()
@@ -166,9 +172,9 @@ final class QuitDuringRecordingTests: XCTestCase {
     /// `applicationWillTerminate` runs on the main thread and returns into `exit`. Its flush is
     /// given a bound and then left: what is already on disk is what the next launch adopts.
     func testTheTerminationFlushGivesUpOnAStalledQueue() async throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = MeetingRecorder(makeSystemAudio: { HangingSystemAudio(hangs: false) })
+        let recorder = Self.recorder(HangingSystemAudio(hangs: false))
         recorder.adoptForTesting(mixer: try stalledMixer(at: url, for: 3), url: url)
 
         let started = Date()
@@ -183,9 +189,9 @@ final class QuitDuringRecordingTests: XCTestCase {
     // MARK: - A normal Stop and save is unchanged
 
     func testAnOrdinaryStopFlushesClosesAndReturnsTheFile() async throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
-        let recorder = MeetingRecorder(makeSystemAudio: { HangingSystemAudio(hangs: false) })
+        let recorder = Self.recorder(HangingSystemAudio(hangs: false))
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
         recorder.adoptForTesting(mixer: mixer, url: url)
         mixer.appendSystem([Float](repeating: 0.5, count: 16_000))

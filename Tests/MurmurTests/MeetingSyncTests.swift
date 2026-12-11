@@ -108,7 +108,7 @@ final class MeetingSyncTests: XCTestCase {
     /// finds a recording by reading exactly this name back.
     func testAMeetingFileIsNamedByTheOneRuleThatReadsItBack() throws {
         let id = UUID()
-        let name = MeetingAudioFile.url(for: id).lastPathComponent
+        let name = MeetingAudioFile.url(for: id, in: FileManager.default.temporaryDirectory).lastPathComponent
         XCTAssertEqual(name, RecordingFile.name(for: id))
         XCTAssertEqual(RecordingFile.clientId(forFileName: name), id)
     }

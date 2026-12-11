@@ -104,9 +104,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the recorder still owns its mixer, so `applicationWillTerminate` flushes and closes the
     /// file, and orphan adoption picks the class up at the next launch.
     ///
-    /// The deadline is a main-actor task, so it only fires if the stop it bounds never holds the
-    /// main thread. `MeetingRecorder.stop` awaits its flush instead of blocking on the mixer's
-    /// queue for that reason, and `QuitDuringRecordingTests` holds it to it.
+    /// **What the bound covers.** The two ways a stop is known to hang, both tested in
+    /// `QuitDuringRecordingTests`: a stop that is suspended (the system-audio stream never
+    /// answering), and a mixer queue stuck in a write. The deadline is a main-actor task, so it
+    /// fires only while the main thread is free; `MeetingRecorder.stop` awaits its flush instead
+    /// of blocking on the mixer's queue for that reason. It does not cover some other call
+    /// blocking the main thread itself (`AVAudioEngine.stop`, say): nothing here force-exits.
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let state = AppState.shared
         guard QuitGuard.needsConfirmation(isRecordingMeeting: state.isRecordingMeeting) else {

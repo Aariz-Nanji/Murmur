@@ -94,15 +94,26 @@ public final class MeetingRecorder {
     public var onWriteFailure: (@MainActor (Error) -> Void)?
 
     private let makeSystemAudio: @MainActor () -> any MeetingSystemAudio
+    /// Where `start` puts a new recording. Asked at `start`, so constructing a recorder creates
+    /// no folder.
+    private let recordingsDirectory: @MainActor () -> URL
 
     public convenience init() {
-        self.init(makeSystemAudio: { SystemAudioCapture() })
+        self.init(
+            makeSystemAudio: { SystemAudioCapture() },
+            recordingsDirectory: { MeetingAudioFile.directory() }
+        )
     }
 
     /// The seam the quit tests use: a stream whose `stop()` never returns cannot be had from
-    /// ScreenCaptureKit on demand.
-    init(makeSystemAudio: @escaping @MainActor () -> any MeetingSystemAudio) {
+    /// ScreenCaptureKit on demand, and a test must never write where the installed app keeps its
+    /// recordings, including on the path where the thing it tests has failed.
+    init(
+        makeSystemAudio: @escaping @MainActor () -> any MeetingSystemAudio,
+        recordingsDirectory: @escaping @MainActor () -> URL
+    ) {
         self.makeSystemAudio = makeSystemAudio
+        self.recordingsDirectory = recordingsDirectory
     }
 
     /// Tests only: put the recorder where the bottom of `start` leaves it, around a mixer the test
@@ -139,7 +150,7 @@ public final class MeetingRecorder {
         isStarting = true
         defer { isStarting = false }
 
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = MeetingAudioFile.url(for: UUID(), in: recordingsDirectory())
         let writer = try MeetingAudioFile.open(at: url)
 
         wantsMicrophone = captureMicrophone
