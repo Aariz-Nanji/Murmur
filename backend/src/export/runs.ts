@@ -1,9 +1,10 @@
 import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import type { DbClient } from '@/db/client'
 import {
-  captures, devices, users, exportRuns, googleConnections, folderMappings, ACTIVE_EXPORT_RUN_STATUSES,
-  type ExportRunRow,
+  captures, devices, users, exportRuns, folderMappings, ACTIVE_EXPORT_RUN_STATUSES,
+  type ExportRunRow, type GoogleConnectionRow,
 } from '@/db/schema'
+import { withUserFence, type Fenced } from '@/google/fence'
 import { isUuid } from '@/api/ids'
 import type { ExportDeps } from '@/export/deps'
 import { driveFolderByRef, ROOT_REF } from '@/export/destinations'
@@ -124,22 +125,39 @@ const isUniqueViolation = (e: unknown) => {
 export async function createRun(deps: ExportDeps, userId: string, deviceId: string, req: ExportRequest): Promise<
   { ok: true; run: ExportRunRow } | { ok: false; status: 404 | 409; error: string; runId?: string }
 > {
-  const [connection] = await deps.db.select().from(googleConnections)
-    .where(eq(googleConnections.userId, userId)).limit(1)
+  try {
+    // Admission is fenced (`google/fence.ts`): it decides from the connection as it is now and
+    // inserts the run before a disconnect or a replace can run. A run therefore either exists
+    // before they cancel, and is cancelled, or finds no connection at all.
+    return await withUserFence(deps.db, userId, (tx, connection) => admit(tx, connection, userId, deviceId, req))
+  } catch (error) {
+    // Two devices pressing "Export all" at once are serial under the fence, and the second is
+    // refused in `admit`. The partial unique index is the backstop behind that.
+    if (req.kind === 'bulk' && isUniqueViolation(error)) {
+      const active = await activeBulkRun(deps.db, userId)
+      return { ok: false, status: 409, error: 'export_in_progress', runId: active?.id }
+    }
+    throw error
+  }
+}
+
+async function admit(
+  db: Fenced, connection: GoogleConnectionRow | null, userId: string, deviceId: string, req: ExportRequest,
+): Promise<{ ok: true; run: ExportRunRow } | { ok: false; status: 404 | 409; error: string; runId?: string }> {
   if (!connection) return { ok: false, status: 409, error: 'not_connected' }
   if (connection.status === 'needs_reconnect') return { ok: false, status: 409, error: 'needs_reconnect' }
 
   if (req.destination && req.destination !== ROOT_REF) {
-    const row = await driveFolderByRef(deps.db, userId, connection.id, req.destination)
+    const row = await driveFolderByRef(db, userId, connection.id, req.destination)
     if (!row) return { ok: false, status: 404, error: 'not_found' }
   }
   if (req.kind === 'single') {
-    const capture = await userCapture(deps.db, userId, req.captureId)
+    const capture = await userCapture(db, userId, req.captureId)
     if (!capture) return { ok: false, status: 404, error: 'not_found' }
     // With no destination and no default, the folder's pairing is the only place it can go.
     if (!req.destination && !connection.defaultDriveFolderId) {
       const paired = capture.folderId
-        ? (await deps.db.select().from(folderMappings).where(and(
+        ? (await db.select().from(folderMappings).where(and(
           eq(folderMappings.userId, userId), eq(folderMappings.connectionId, connection.id),
           eq(folderMappings.folderId, capture.folderId),
         )).limit(1))[0]
@@ -151,23 +169,14 @@ export async function createRun(deps: ExportDeps, userId: string, deviceId: stri
   }
 
   if (req.kind === 'bulk') {
-    const active = await activeBulkRun(deps.db, userId)
+    const active = await activeBulkRun(db, userId)
     if (active) return { ok: false, status: 409, error: 'export_in_progress', runId: active.id }
   }
 
-  try {
-    const [run] = await deps.db.insert(exportRuns).values({
-      userId, connectionId: connection.id, googleAccountId: connection.googleAccountId,
-      kind: req.kind, mode: req.kind === 'single' ? 'single' : req.mode,
-      request: req as unknown as Record<string, unknown>, createdByDeviceId: deviceId,
-    }).returning()
-    return { ok: true, run }
-  } catch (error) {
-    // Two devices pressing "Export all" at once: the partial unique index lets one through.
-    if (req.kind === 'bulk' && isUniqueViolation(error)) {
-      const active = await activeBulkRun(deps.db, userId)
-      return { ok: false, status: 409, error: 'export_in_progress', runId: active?.id }
-    }
-    throw error
-  }
+  const [run] = await db.insert(exportRuns).values({
+    userId, connectionId: connection.id, googleAccountId: connection.googleAccountId,
+    kind: req.kind, mode: req.kind === 'single' ? 'single' : req.mode,
+    request: req as unknown as Record<string, unknown>, createdByDeviceId: deviceId,
+  }).returning()
+  return { ok: true, run }
 }

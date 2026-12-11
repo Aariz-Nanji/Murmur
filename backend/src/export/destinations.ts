@@ -30,10 +30,10 @@ export async function driveFolderByRef(
 
 /** The connection's default folder, checked in Drive; null when none is set. */
 export async function resolveDefaultFolder(
-  deps: ExportDeps, userId: string, connection: GoogleConnectionRow,
+  deps: ExportDeps, userId: string, connection: GoogleConnectionRow, account?: string,
 ): Promise<ResolvedFolder | null> {
   const row = await defaultFolderFor(deps.db, connection)
-  return row ? resolveFolder(deps, userId, row.id) : null
+  return row ? resolveFolder(deps, userId, row.id, { account }) : null
 }
 
 /**
@@ -42,14 +42,14 @@ export async function resolveDefaultFolder(
  * the caller can treat it as unmapped and say so.
  */
 export async function resolvePairing(
-  deps: ExportDeps, userId: string, connection: GoogleConnectionRow, folderId: string,
+  deps: ExportDeps, userId: string, connection: GoogleConnectionRow, folderId: string, account?: string,
 ): Promise<{ mapped: false } | { mapped: true; resolved: ResolvedFolder }> {
   const [mapping] = await deps.db.select().from(folderMappings).where(and(
     eq(folderMappings.userId, userId), eq(folderMappings.connectionId, connection.id),
     eq(folderMappings.folderId, folderId),
   )).limit(1)
   if (!mapping) return { mapped: false }
-  return { mapped: true, resolved: await resolveFolder(deps, userId, mapping.driveFolderRef) }
+  return { mapped: true, resolved: await resolveFolder(deps, userId, mapping.driveFolderRef, { account }) }
 }
 
 /** The spec's `DriveFolderRef`. My Drive has no row, so it is described by its alias. */

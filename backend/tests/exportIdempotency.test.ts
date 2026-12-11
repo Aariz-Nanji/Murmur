@@ -44,9 +44,9 @@ async function one(captureId: string, over: Partial<Parameters<typeof exportOne>
  * Drive create and the record write would look to the next attempt.
  */
 function failNextRecordWrite(): void {
-  const real = db
   let armed = true
-  deps.db = new Proxy(real, {
+  // The record is written inside a transaction, so the handle a transaction hands out is wrapped too.
+  const wrap = <T extends object>(real: T): T => new Proxy(real, {
     get(target, prop, receiver) {
       if (prop === 'insert') {
         return (table: unknown) => {
@@ -54,12 +54,18 @@ function failNextRecordWrite(): void {
             armed = false
             throw new Error('simulated crash before the record write')
           }
-          return target.insert(table as never)
+          return (target as unknown as Database).insert(table as never)
         }
+      }
+      if (prop === 'transaction') {
+        return (fn: (tx: object) => Promise<unknown>, ...rest: unknown[]) =>
+          (target as unknown as { transaction: (...a: unknown[]) => Promise<unknown> })
+            .transaction((tx: object) => fn(wrap(tx)), ...rest)
       }
       return Reflect.get(target, prop, receiver)
     },
   })
+  deps.db = wrap(db)
 }
 
 describe('exportOne', () => {

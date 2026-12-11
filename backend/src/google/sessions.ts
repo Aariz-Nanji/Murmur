@@ -9,9 +9,10 @@ import { DriveError, FOLDER_MIME, type DriveFile } from '@/google/drive'
 import { GoogleOAuthError } from '@/google/oauth'
 import type { ExportErrorCode } from '@/google/errors'
 import {
-  getConnection, cacheAccessToken, invalidateAccessToken, resumePausedRuns, cancelActiveRuns,
+  getConnection, cacheAccessToken, invalidateAccessToken, resumeRunsIn, cancelRunsIn,
   type GoogleDeps,
 } from '@/google/connection'
+import { withUserFence, lockUserRuns } from '@/google/fence'
 import { recordPickedFolder } from '@/google/folders'
 
 /**
@@ -173,7 +174,6 @@ type Account = { email: string; permissionId: string }
  */
 async function completeConnect(deps: GoogleDeps, session: OAuthSessionRow, grant: Grant, account: Account): Promise<string[]> {
   const { userId } = session
-  const existing = await getConnection(deps.db, userId)
   const enc = encryptRefreshToken(grant.refreshToken, userId, deps.config.tokenKey)
   const fields = {
     googleAccountId: account.permissionId,
@@ -185,30 +185,29 @@ async function completeConnect(deps: GoogleDeps, session: OAuthSessionRow, grant
     updatedAt: new Date(),
   }
 
-  if (existing && existing.googleAccountId === account.permissionId) {
-    invalidateAccessToken(existing.id)
-    await deps.db.transaction(async (tx) => {
-      await tx.update(googleConnections).set(fields)
-        .where(and(eq(googleConnections.id, existing.id), eq(googleConnections.userId, userId)))
-      await resumePausedRuns(tx, userId)
-    })
-    cacheAccessToken(existing.id, enc, grant.accessToken, grant.expiresInS)
-    return []
-  }
-
-  if (existing && existing.status === 'needs_reconnect') throw new CallbackFailure('account_mismatch')
-
-  const row = await deps.db.transaction(async (tx) => {
+  // One fenced transaction (`google/fence.ts`). Which of the four cases this is is decided from
+  // the connection as it is now, under its lock, not from a read made before the token exchange.
+  const { row, replaced } = await withUserFence(deps.db, userId, async (tx, existing) => {
+    if (existing && existing.googleAccountId === account.permissionId) {
+      const [updated] = await tx.update(googleConnections).set(fields)
+        .where(and(eq(googleConnections.id, existing.id), eq(googleConnections.userId, userId))).returning()
+      await resumeRunsIn(tx, updated)
+      return { row: updated, replaced: null }
+    }
+    if (existing && existing.status === 'needs_reconnect') throw new CallbackFailure('account_mismatch')
     if (existing) {
-      invalidateAccessToken(existing.id)
-      await cancelActiveRuns(tx, userId)
+      // Runs before the delete, in id order: the delete nulls `connection_id` on every run that
+      // names this connection (ON DELETE SET NULL), and must find those rows already locked.
+      await lockUserRuns(tx, userId)
+      await cancelRunsIn(tx, userId)
       await tx.delete(googleConnections)
         .where(and(eq(googleConnections.id, existing.id), eq(googleConnections.userId, userId)))
     }
     const [inserted] = await tx.insert(googleConnections)
       .values({ userId, ...fields, connectedAt: new Date() }).returning()
-    return inserted
+    return { row: inserted, replaced: existing?.id ?? null }
   })
+  if (replaced) invalidateAccessToken(replaced)
   cacheAccessToken(row.id, enc, grant.accessToken, grant.expiresInS)
   return []
 }
@@ -251,30 +250,38 @@ async function completePick(
     if (!folder) throw new CallbackFailure('unknown')
   }
 
+  // Everything stored, in one fenced transaction, against the connection as it is now. The
+  // checks above were made before the Drive calls; a disconnect or a replace may have landed
+  // since, and a folder of this account must never be recorded on another account's connection.
   const enc = encryptRefreshToken(grant.refreshToken, userId, deps.config.tokenKey)
-  invalidateAccessToken(connection.id)
-  await deps.db.transaction(async (tx) => {
-    await tx.update(googleConnections)
+  const stored = await withUserFence(deps.db, userId, async (tx, current) => {
+    if (!current) throw new CallbackFailure('not_connected')
+    if (current.googleAccountId !== account.permissionId) throw new CallbackFailure('account_mismatch')
+    const [active] = await tx.update(googleConnections)
       .set({ refreshTokenEnc: enc, scopes: grant.scope, googleEmail: account.email, status: 'active', lastError: null, updatedAt: new Date() })
-      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
-    if (connection.status === 'needs_reconnect') await resumePausedRuns(tx, userId)
+      .where(and(eq(googleConnections.id, current.id), eq(googleConnections.userId, userId))).returning()
+    // A pick over a `needs_reconnect` connection is a reconnect: its paused runs resume. Over an
+    // active one there is none to resume.
+    await resumeRunsIn(tx, active)
+
+    const rows = []
+    for (const file of accepted) rows.push(await recordPickedFolder(tx, active, file))
+
+    if (target.kind === 'default') {
+      await tx.update(googleConnections)
+        .set({ defaultDriveFolderId: rows[0].driveFolderId, updatedAt: new Date() })
+        .where(and(eq(googleConnections.id, active.id), eq(googleConnections.userId, userId)))
+    } else if (target.kind === 'mapping') {
+      await tx.insert(folderMappings)
+        .values({ userId, connectionId: active.id, folderId: target.folderId, driveFolderRef: rows[0].id })
+        .onConflictDoUpdate({
+          target: [folderMappings.connectionId, folderMappings.folderId],
+          set: { driveFolderRef: rows[0].id, updatedAt: new Date() },
+        })
+    }
+    return { connectionId: active.id, rows }
   })
-  cacheAccessToken(connection.id, enc, grant.accessToken, grant.expiresInS)
-
-  const rows = []
-  for (const file of accepted) rows.push(await recordPickedFolder(deps, userId, file))
-
-  if (target.kind === 'default') {
-    await deps.db.update(googleConnections)
-      .set({ defaultDriveFolderId: rows[0].driveFolderId, updatedAt: new Date() })
-      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
-  } else if (target.kind === 'mapping') {
-    await deps.db.insert(folderMappings)
-      .values({ userId, connectionId: connection.id, folderId: target.folderId, driveFolderRef: rows[0].id })
-      .onConflictDoUpdate({
-        target: [folderMappings.connectionId, folderMappings.folderId],
-        set: { driveFolderRef: rows[0].id, updatedAt: new Date() },
-      })
-  }
-  return rows.map((r) => r.id)
+  invalidateAccessToken(stored.connectionId)
+  cacheAccessToken(stored.connectionId, enc, grant.accessToken, grant.expiresInS)
+  return stored.rows.map((r) => r.id)
 }

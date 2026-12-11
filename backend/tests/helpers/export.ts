@@ -156,3 +156,18 @@ export function request(path: string, method: string, key: string | false, body?
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
 }
+
+/**
+ * The `nth` call (1-based) of `obj[method]` first awaits `before`, then does what it would have
+ * done (or throws, if `before` does). The interleaving of another request landing while a drain
+ * is awaiting Google.
+ */
+export function interceptCall<T extends object>(obj: T, method: keyof T & string, nth: number, before: () => Promise<unknown>): void {
+  const original = (obj[method] as (...a: unknown[]) => Promise<unknown>).bind(obj)
+  let n = 0
+  ;(obj as Record<string, unknown>)[method] = async (...args: unknown[]) => {
+    n += 1
+    if (n === nth) await before()
+    return original(...args)
+  }
+}

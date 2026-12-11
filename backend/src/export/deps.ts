@@ -15,4 +15,6 @@ export type ExportDeps = GoogleDeps
 export {
   withDriveRetryOn401 as withDrive,
   ConnectionUnavailableError as ConnectionLostError,
+  AccountMismatchError,
+  type DriveCallGuard,
 } from '@/google/connection'
