@@ -238,11 +238,14 @@ final class CaptureMutations {
     static let shared = CaptureMutations()
 
     private var pending: [CaptureMutation] = []
+    /// Every lecture whose delete was confirmed this session, for Search (which does not `take`).
+    private(set) var removedIds: Set<String> = []
 
     init() {}
 
     func post(_ mutation: CaptureMutation) {
         pending.append(mutation)
+        if case .removed(let id) = mutation { removedIds.insert(id) }
     }
 
     /// Every mutation posted since the last call, oldest first.

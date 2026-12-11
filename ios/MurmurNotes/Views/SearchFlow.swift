@@ -54,3 +54,39 @@ enum SearchFlow {
         return Array(([trimmed] + recents.filter { $0.caseInsensitiveCompare(trimmed) != .orderedSame }).prefix(3))
     }
 }
+
+/// The whole-library snapshot Search looks through, kept current while Search is open.
+///
+/// Refetched when a lecture changes and when its detail screen closes, so a lecture renamed,
+/// moved or deleted there is not still offered. A fetch begun before a newer one cannot publish
+/// over it, and a deletion the server confirmed is applied here at once: a refetch that fails (and
+/// falls back to the Library's rows) or that was asked before the delete cannot bring it back.
+struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
+    private(set) var rows: [Row]?
+    private var generation = 0
+    private var removed: Set<String> = []
+
+    /// Call before fetching; hand the result to `publish(_:for:)`.
+    mutating func beginFetch() -> Int {
+        generation += 1
+        return generation
+    }
+
+    /// Takes `fetched` only if no newer fetch has begun since `ticket`. Returns whether it did.
+    @discardableResult
+    mutating func publish(_ fetched: [Row], for ticket: Int) -> Bool {
+        guard ticket == generation else { return false }
+        rows = fetched
+        return true
+    }
+
+    /// Deletions the server confirmed. Kept for the life of Search.
+    mutating func noteRemoved(_ ids: Set<String>) {
+        removed.formUnion(ids)
+    }
+
+    /// What to search: the snapshot when there is one, else `fallback`, minus confirmed deletions.
+    func pool(fallback: [Row]) -> [Row] {
+        (rows ?? fallback).filter { !removed.contains($0.id) }
+    }
+}

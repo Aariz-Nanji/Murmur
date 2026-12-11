@@ -35,7 +35,8 @@ struct SearchView: View {
     /// The query results are computed for, 150ms behind `query`.
     @State private var settled = ""
     @State private var scope: Folder?
-    @State private var everything: [CaptureSummary]?
+    /// The whole library, refetched while Search is open; see `SearchSnapshot`.
+    @State private var everything = SearchSnapshot<CaptureSummary>()
     @State private var recent: [String] = RecentSearches.load()
     /// The lecture a result opened. A button sets it, not a link, so the search is saved by the
     /// result's own action: a tap, VoiceOver and Switch Control all go through it.
@@ -90,7 +91,15 @@ struct SearchView: View {
                     .onAppear { NewNotes.shared.markSeen(lecture.capture) }
             }
         }
-        .task { everything = await loadAll() }
+        .task { await refetch() }
+        // A lecture changed (renamed, moved, deleted, new notes) while Search is open, or its
+        // detail screen closed: look again, so Search does not offer what is no longer there.
+        .task {
+            for await _ in await SyncActivity.shared.events() { await refetch() }
+        }
+        .onChange(of: opened) { _, now in
+            if now == nil { Task { await refetch() } }
+        }
         .task(id: query) {
             // Debounce: results follow the typing 150ms behind, so a fast typist is not shown a
             // flicker of intermediate result sets.
@@ -102,6 +111,16 @@ struct SearchView: View {
             if let initialQuery { query = initialQuery }
             isFieldFocused = true
         }
+    }
+
+    /// Fetch the whole library again. A deletion confirmed on a lecture screen is applied first,
+    /// so it is gone even if this fetch fails; an answer overtaken by a newer fetch is dropped.
+    private func refetch() async {
+        everything.noteRemoved(CaptureMutations.shared.removedIds)
+        let ticket = everything.beginFetch()
+        let fetched = await loadAll()
+        everything.noteRemoved(CaptureMutations.shared.removedIds)
+        everything.publish(fetched, for: ticket)
     }
 
     // MARK: - The field
@@ -257,7 +276,7 @@ struct SearchView: View {
     // MARK: - Results
 
     private var pool: [CaptureSummary] {
-        let all = everything ?? localCaptures
+        let all = everything.pool(fallback: localCaptures)
         guard let scope else { return all }
         return all.filter { $0.folderId == scope.id }
     }
@@ -435,7 +454,7 @@ struct SearchView: View {
             settled = ""
         }
         if let id = outcome.openLectureId,
-           let capture = (everything ?? localCaptures).first(where: { $0.id == id }) {
+           let capture = everything.pool(fallback: localCaptures).first(where: { $0.id == id }) {
             opened = OpenedLecture(capture: capture, query: outcome.openQuery ?? "")
         }
     }
