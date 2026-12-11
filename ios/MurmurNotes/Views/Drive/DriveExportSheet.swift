@@ -71,6 +71,9 @@ struct DriveExportSheet: View {
     }
 
     private var destinationFolder: DriveFolderRef? { destination ?? center.connection?.defaultFolder }
+    private var hasUnpairedFolders: Bool {
+        library.folders.contains { center.mapping(for: $0.id) == nil }
+    }
 
     @ViewBuilder
     private var setupContent: some View {
@@ -82,14 +85,16 @@ struct DriveExportSheet: View {
         .frame(minHeight: 44)
         .padding(.horizontal, theme.metrics.gutter)
 
-        GroupSurface {
-            DriveRow(
-                title: DriveExportText.intoLine(destinationFolder?.name ?? DriveExportText.chooseDriveFolder)
-            ) {
-                if center.connection?.defaultFolder == nil && destination == nil {
-                    isChoosingDefault = true
-                } else {
-                    isChoosingDestination = true
+        if mode == .mirror || destinationFolder == nil || library.folders.isEmpty {
+            GroupSurface {
+                DriveRow(
+                    title: DriveExportText.intoLine(destinationFolder?.name ?? DriveExportText.chooseDriveFolder)
+                ) {
+                    if center.connection?.defaultFolder == nil && destination == nil {
+                        isChoosingDefault = true
+                    } else {
+                        isChoosingDestination = true
+                    }
                 }
             }
         }
@@ -125,8 +130,7 @@ struct DriveExportSheet: View {
                 DriveErrorNote(text: error)
             }
 
-            GroupFootnote(DriveExportText.bulkUpdatesInPlace)
-            GroupFootnote(DriveExportText.progressFootnote)
+            GroupFootnote("Existing Docs are updated in place. Exporting runs while Murmur is open and resumes next time you open it.")
         }
     }
 
@@ -150,17 +154,27 @@ struct DriveExportSheet: View {
                         .accessibilityElement(children: .combine)
                     }
                     DriveRowDivider()
-                    DriveInfoRow(text: DriveExportText.unfiledLine(defaultFolderName: into), style: .captionMuted)
+                    DriveRow(
+                        title: DriveExportText.unfiledLine(defaultFolderName: into)
+                    ) {
+                        if center.connection?.defaultFolder == nil && destination == nil {
+                            isChoosingDefault = true
+                        } else {
+                            isChoosingDestination = true
+                        }
+                    }
                 }
             }
 
-            GroupLabel(DriveExportText.unpairedFoldersHeading.uppercased())
-            GroupSurface {
-                unmappedChoice(.default, title: DriveExportText.putInChoice(defaultFolderName: into))
-                DriveRowDivider()
-                unmappedChoice(.create, title: DriveExportText.createFolderForEach)
-                DriveRowDivider()
-                unmappedChoice(.skip, title: DriveExportText.dontExportChoice)
+            if hasUnpairedFolders {
+                GroupLabel(DriveExportText.unpairedFoldersHeading.uppercased())
+                GroupSurface {
+                    unmappedChoice(.default, title: DriveExportText.putInChoice(defaultFolderName: into))
+                    DriveRowDivider()
+                    unmappedChoice(.create, title: DriveExportText.createFolderForEach)
+                    DriveRowDivider()
+                    unmappedChoice(.skip, title: DriveExportText.dontExportChoice)
+                }
             }
         }
     }

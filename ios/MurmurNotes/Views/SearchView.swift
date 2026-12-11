@@ -37,7 +37,21 @@ struct SearchView: View {
     @State private var scope: Folder?
     @State private var everything: [CaptureSummary]?
     @State private var recent: [String] = RecentSearches.load()
+    /// The lecture a result opened. A button sets it, not a link, so the search is saved by the
+    /// result's own action: a tap, VoiceOver and Switch Control all go through it.
+    @State private var opened: OpenedLecture?
     @FocusState private var isFieldFocused: Bool
+
+    /// Hashable by id and query, for `navigationDestination(item:)`.
+    private struct OpenedLecture: Hashable {
+        let capture: CaptureSummary
+        let query: String
+        static func == (a: Self, b: Self) -> Bool { a.capture.id == b.capture.id && a.query == b.query }
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(capture.id)
+            hasher.combine(query)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -55,10 +69,10 @@ struct SearchView: View {
                                 OfflineBar(message: "You’re offline. Searching what is on this phone: titles, folders and summaries.")
                                     .padding(.top, 12)
                             }
-                            if settled.count < 2 {
-                                entry
-                            } else {
-                                results
+                            switch SearchFlow.mode(settledQuery: settled, hasScope: scope != nil) {
+                            case .entry: entry
+                            case .folderContents: folderContents
+                            case .results: results
                             }
                         }
                         .padding(.horizontal, PastelMetrics.screenMargin)
@@ -69,6 +83,9 @@ struct SearchView: View {
                 }
             }
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(item: $opened) { lecture in
+                CaptureDetailView(summary: lecture.capture, searchQuery: lecture.query)
+            }
         }
         .task { everything = await loadAll() }
         .task(id: query) {
@@ -108,6 +125,8 @@ struct SearchView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(theme.palette.chipFill, in: RoundedRectangle(cornerRadius: 8))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Searching in \(scope.name). Remove")
@@ -125,7 +144,7 @@ struct SearchView: View {
                 .submitLabel(.search)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
-                .onSubmit { remember(query) }
+                .onSubmit { recent = SearchFlow.remembering(query, in: recent); RecentSearches.save(recent) }
                 .accessibilityLabel("Search lectures")
 
                 if !query.isEmpty {
@@ -161,7 +180,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private var entry: some View {
-        Text("Searches lecture titles, folders and summaries on this phone. Note text and transcripts aren’t searched yet.")
+        Text("Titles, folders and summaries.")
             .murmurText(.footnote)
             .foregroundStyle(theme.palette.inkQuiet)
             .fixedSize(horizontal: false, vertical: true)
@@ -253,19 +272,24 @@ struct SearchView: View {
     }
 
     private var waitingMatches: [QueuedCapture] {
-        scope == nil ? waiting.filter { matches($0.payload.title) } : []
+        waiting.filter { item in
+            guard matches(item.payload.title) else { return false }
+            if let scope { return item.filing == .folder(scope.id) }
+            return true
+        }
     }
 
     @ViewBuilder
     private var results: some View {
         let lectures = Set(titleMatches.map(\.id)).union(summaryMatches.map(\.id)).count
             + waitingMatches.count
-        let total = titleMatches.count + summaryMatches.count + folderMatches.count + waitingMatches.count
+        let lectureHits = titleMatches.count + summaryMatches.count + waitingMatches.count
+        let total = lectureHits + folderMatches.count
 
         if total == 0 {
             noResults
         } else {
-            Text("\(total) \(total == 1 ? "match" : "matches") in \(lectures) \(lectures == 1 ? "lecture" : "lectures")")
+            Text(resultCountSummary(folders: folderMatches.count, matches: lectureHits, lectures: lectures))
                 .murmurText(.footnote)
                 .foregroundStyle(theme.palette.inkQuiet)
                 .padding(.top, 12)
@@ -275,7 +299,7 @@ struct SearchView: View {
                 groupHeading("Folders")
                 ForEach(folderMatches) { folder in
                     Button {
-                        scope = folder
+                        activate(.folder(id: folder.id))
                     } label: {
                         HStack(spacing: 12) {
                             RoundedRectangle(cornerRadius: 3).fill(theme.palette.fill(for: folder.displayTint))
@@ -291,29 +315,27 @@ struct SearchView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Folder \(folder.name), \(folder.captureCount) lectures. Search in it")
+                    .accessibilityLabel("Folder \(folder.name), \(folder.captureCount) lectures. Show its lectures")
                 }
             }
 
             if !titleMatches.isEmpty {
-                groupHeading("Lectures")
+                if !folderMatches.isEmpty {
+                    groupHeading("Lectures")
+                }
                 VStack(spacing: PastelMetrics.cardGap) {
                     ForEach(titleMatches) { capture in
-                        NavigationLink {
-                            CaptureDetailView(summary: capture)
-                        } label: {
-                            titleResult(capture)
-                        }
-                        .buttonStyle(PressedFill())
+                        lectureButton(capture) { titleResult(capture) }
                     }
                 }
+                .padding(.top, folderMatches.isEmpty ? 12 : 0)
             }
 
             if !summaryMatches.isEmpty {
                 groupHeading("In summaries")
                 ForEach(summaryMatches) { capture in
-                    NavigationLink {
-                        CaptureDetailView(summary: capture)
+                    Button {
+                        activate(.lecture(id: capture.id))
                     } label: {
                         snippetResult(capture)
                     }
@@ -324,28 +346,107 @@ struct SearchView: View {
             if !waitingMatches.isEmpty {
                 groupHeading("On this phone")
                 ForEach(waitingMatches, id: \.payload.clientId) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        highlighted(item.payload.title, style: .row, emphasis: theme.palette.ink)
-                            .foregroundStyle(theme.palette.ink)
-                        Text("Saved on this phone · title only")
-                            .murmurText(.footnote)
-                            .foregroundStyle(theme.palette.inkQuiet)
-                    }
-                    .padding(.vertical, 10)
-                    .accessibilityElement(children: .combine)
+                    waitingRow(item)
                 }
             }
 
-            Text("Note text and transcripts weren’t searched. That needs Murmur’s server search, which isn’t available yet.")
-                .murmurText(.footnote)
-                .foregroundStyle(theme.palette.inkQuiet)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 24)
+            if !isOffline {
+                Text("Note text and transcripts weren’t searched. That needs Murmur’s server search, which isn’t available yet.")
+                    .murmurText(.footnote)
+                    .foregroundStyle(theme.palette.inkQuiet)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 24)
+            }
         }
     }
 
+    // MARK: - A folder, nothing typed
+
+    /// The folder chosen from a result or a chip: its lectures, newest first, before any typing.
+    @ViewBuilder
+    private var folderContents: some View {
+        let lectures = pool.sorted { $0.startedAt > $1.startedAt }
+        let onPhone = waiting.filter { item in scope.map { item.filing == .folder($0.id) } ?? false }
+        let count = lectures.count + onPhone.count
+
+        Text("\(count) \(count == 1 ? "lecture" : "lectures") in \(scope?.name ?? "this folder"). Type to search them.")
+            .murmurText(.footnote)
+            .foregroundStyle(theme.palette.inkQuiet)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 12)
+            .padding(.bottom, 12)
+
+        if count == 0 {
+            Text("No lectures in this folder yet.")
+                .murmurText(.captionMuted)
+                .foregroundStyle(theme.palette.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if !lectures.isEmpty {
+            VStack(spacing: PastelMetrics.cardGap) {
+                ForEach(lectures) { capture in
+                    lectureButton(capture) { titleResult(capture) }
+                }
+            }
+        }
+
+        if !onPhone.isEmpty {
+            groupHeading("On this phone")
+            ForEach(onPhone, id: \.payload.clientId) { item in
+                waitingRow(item)
+            }
+        }
+    }
+
+    private func lectureButton<Label: View>(_ capture: CaptureSummary, @ViewBuilder label: () -> Label) -> some View {
+        Button {
+            activate(.lecture(id: capture.id))
+        } label: {
+            label()
+        }
+        .buttonStyle(PressedFill())
+    }
+
+    private func waitingRow(_ item: QueuedCapture) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            highlighted(item.payload.title, style: .row, emphasis: theme.palette.ink)
+                .foregroundStyle(theme.palette.ink)
+            Text("Saved on this phone · title only")
+                .murmurText(.footnote)
+                .foregroundStyle(theme.palette.inkQuiet)
+        }
+        .padding(.vertical, 10)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Every result's action: save the search that found it, then open the lecture or show the
+    /// folder's lectures.
+    private func activate(_ activation: SearchFlow.Activation) {
+        let outcome = SearchFlow.activate(activation, settledQuery: settled, recents: recent)
+        recent = outcome.recents
+        RecentSearches.save(recent)
+        if let folderId = outcome.scopeFolderId, let folder = folders.first(where: { $0.id == folderId }) {
+            scope = folder
+            query = outcome.query ?? ""
+            settled = ""
+        }
+        if let id = outcome.openLectureId,
+           let capture = (everything ?? localCaptures).first(where: { $0.id == id }) {
+            opened = OpenedLecture(capture: capture, query: outcome.openQuery ?? "")
+        }
+    }
+
+    private func resultCountSummary(folders: Int, matches: Int, lectures: Int) -> String {
+        let folderPart = "\(folders) \(folders == 1 ? "folder" : "folders")"
+        let lecturePart = "\(matches) \(matches == 1 ? "match" : "matches") in \(lectures) \(lectures == 1 ? "lecture" : "lectures")"
+        if folders > 0 && lectures > 0 { return "\(folderPart) · \(lecturePart)" }
+        if folders > 0 { return folderPart }
+        return lecturePart
+    }
+
     private var noResults: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("No lectures match “\(settled)”.")
                 .murmurText(.cardTitleWide)
                 .foregroundStyle(theme.palette.ink)
@@ -358,6 +459,29 @@ struct SearchView: View {
                 .murmurText(.captionMuted)
                 .foregroundStyle(theme.palette.inkQuiet)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if scope != nil {
+                PastelButton(title: "Search all folders", kind: .secondary) {
+                    scope = nil
+                }
+                .padding(.top, 4)
+            }
+
+            if !recent.isEmpty {
+                Text("Recent")
+                    .murmurText(.sectionHeading)
+                    .foregroundStyle(theme.palette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 14)
+
+                FlowLayout(spacing: 8) {
+                    ForEach(recent, id: \.self) { term in
+                        FilterChip(title: term, tint: nil, isSelected: false) {
+                            query = term
+                        }
+                    }
+                }
+            }
         }
         .padding(.top, 28)
     }
@@ -371,26 +495,70 @@ struct SearchView: View {
             .padding(.bottom, 8)
     }
 
-    /// A title match as a filled card in its folder's pastel, the matched word semibold and
-    /// underlined in ink.
+    /// A title match following the card-state rule: filled pastel when ready, dashed outline while
+    /// on its way, rimmed raised card when failed or transcript-only.
     private func titleResult(_ capture: CaptureSummary) -> some View {
+        let palette = theme.palette
         let tint = theme.tint(forFolder: capture.folderId, in: folders)
         let folder = folders.first { $0.id == capture.folderId }?.name ?? "No folder"
-        return VStack(alignment: .leading, spacing: 4) {
-            highlighted(capture.title, style: .cardTitleGrid, emphasis: theme.palette.inkOnCard, underline: true)
-                .foregroundStyle(theme.palette.inkOnCard)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("\(folder) · \(CardMetaText.stamp(for: capture.startedAt))")
-                .murmurText(.cardMeta)
-                .foregroundStyle(theme.palette.mutedInk(on: tint))
+        let treatment = CardTreatment.of(capture)
+        let shape = RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        let isFilled: Bool = {
+            if case .filled = treatment { return true }
+            return false
+        }()
+        let titleColor = isFilled ? palette.inkOnCard : palette.ink
+        let emphasisColor = isFilled ? palette.inkOnCard : palette.fill(for: tint)
+        let metaColor: Color = {
+            switch treatment {
+            case .filled: return palette.mutedInk(on: tint)
+            case .outline: return palette.inkFaint
+            case .rimmed: return palette.inkQuiet
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                highlighted(capture.title, style: .cardTitleGrid, emphasis: emphasisColor, underline: true)
+                    .foregroundStyle(titleColor)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(folder) · \(CardMetaText.stamp(for: capture.startedAt))")
+                    .murmurText(.cardMeta)
+                    .foregroundStyle(metaColor)
+            }
+
+            switch treatment {
+            case .filled(let chip):
+                if let chip { DarkChip(text: chip) }
+            case .outline(let strip):
+                StageStripRow(strip: strip, tint: tint)
+            case .rimmed(let chip, let glyph):
+                DarkChip(text: chip, showsAlertGlyph: glyph)
+            }
         }
         .padding(PastelMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            theme.palette.fill(for: tint),
-            in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
-        )
+        .background {
+            switch treatment {
+            case .filled: shape.fill(palette.fill(for: tint))
+            case .outline: shape.fill(palette.ground)
+            case .rimmed: shape.fill(palette.groundRaised)
+            }
+        }
+        .overlay {
+            switch treatment {
+            case .filled:
+                EmptyView()
+            case .outline:
+                shape.strokeBorder(
+                    palette.fill(for: tint),
+                    style: StrokeStyle(lineWidth: PastelMetrics.outlineWidth, dash: PastelMetrics.dash)
+                )
+            case .rimmed:
+                shape.strokeBorder(palette.fill(for: tint), lineWidth: PastelMetrics.rimWidth)
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 
@@ -454,12 +622,6 @@ struct SearchView: View {
         return Text(attributed).murmurText(style)
     }
 
-    private func remember(_ term: String) {
-        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return }
-        recent = RecentSearches.adding(trimmed, to: recent)
-        RecentSearches.save(recent)
-    }
 }
 
 /// The last three searches, on this phone only.
@@ -472,10 +634,6 @@ private enum RecentSearches {
 
     static func save(_ terms: [String]) {
         UserDefaults.standard.set(terms, forKey: key)
-    }
-
-    static func adding(_ term: String, to terms: [String]) -> [String] {
-        Array(([term] + terms.filter { $0.caseInsensitiveCompare(term) != .orderedSame }).prefix(3))
     }
 }
 
