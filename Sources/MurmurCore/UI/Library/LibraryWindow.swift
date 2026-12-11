@@ -32,6 +32,8 @@ public struct LibraryWindow: View {
     @State private var showsSingleExport = false
     /// The folder a sidebar "Drive folder…" or "Export Folder…" is about.
     @State private var folderSheet: FolderSheet?
+    /// Hides the sidebar and card column while reading so the note fills the window.
+    @State private var isReadingExpanded = false
 
     private struct FolderSheet: Identifiable {
         enum Kind { case pairing, export }
@@ -55,54 +57,68 @@ public struct LibraryWindow: View {
     }
 
     public var body: some View {
-        HStack(spacing: 0) {
-            FolderSidebar(
-                rows: model.sidebarRows,
-                unfiledRow: model.unfiledRow,
-                state: model.folders,
-                selection: model.selection,
-                connection: connection,
-                onSelect: select,
-                onRetry: { Task { await model.reloadFolders() } },
-                exportFooter: drive.sidebarFooter,
-                onExportFooter: { drive.librarySheet = .progress },
-                onDriveFolder: { id in openFolderSheet(.pairing, id) },
-                onExportFolder: { id in openFolderSheet(.export, id) }
+        GeometryReader { proxy in
+            let layout = LibraryPaneLayout.resolve(
+                windowWidth: proxy.size.width,
+                hasSelection: model.selectedCaptureId != nil,
+                isReadingExpanded: isReadingExpanded
             )
+            HStack(spacing: 0) {
+                if layout.showsSidebar {
+                    FolderSidebar(
+                        rows: model.sidebarRows,
+                        unfiledRow: model.unfiledRow,
+                        state: model.folders,
+                        selection: model.selection,
+                        connection: connection,
+                        onSelect: select,
+                        onRetry: { Task { await model.reloadFolders() } },
+                        exportFooter: drive.sidebarFooter,
+                        onExportFooter: { drive.librarySheet = .progress },
+                        onDriveFolder: { id in openFolderSheet(.pairing, id) },
+                        onExportFolder: { id in openFolderSheet(.export, id) }
+                    )
+                }
 
-            if model.selectedCaptureId == nil {
-                HomeGrid(
-                    heading: model.listHeading,
-                    folderTitle: model.selection == .all ? nil : model.listHeading.title,
-                    folderSubject: selectedFolderSubject,
-                    captures: model.captures,
-                    // Recordings waiting on this Mac are not filed anywhere the window knows of,
-                    // so they show in the whole library and under Unfiled, not inside a folder.
-                    waiting: waitingHere,
-                    folderName: { model.folderName(for: $0) },
-                    folderTint: { model.folderTint(for: $0) },
-                    onOpen: open,
-                    onReadTranscript: openTranscript,
-                    onRetry: { Task { await model.reloadCaptures() } },
-                    onConnect: connect,
-                    onShowAll: { select(.all) }
-                )
-            } else {
-                CardColumn(
-                    heading: model.listHeading,
-                    folderSubject: selectedFolderSubject,
-                    captures: model.captures,
-                    selectedCaptureId: model.selectedCaptureId,
-                    folderName: { model.folderName(for: $0) },
-                    folderTint: { model.folderTint(for: $0) },
-                    onOpen: open,
-                    onRetry: { Task { await model.reloadCaptures() } },
-                    onConnect: connect
-                )
-                readingPane
+                if model.selectedCaptureId == nil {
+                    HomeGrid(
+                        heading: model.listHeading,
+                        folderTitle: model.selection == .all ? nil : model.listHeading.title,
+                        folderSubject: selectedFolderSubject,
+                        captures: model.captures,
+                        // Recordings waiting on this Mac are not filed anywhere the window knows of,
+                        // so they show in the whole library and under Unfiled, not inside a folder.
+                        waiting: waitingHere,
+                        folderName: { model.folderName(for: $0) },
+                        folderTint: { model.folderTint(for: $0) },
+                        onOpen: open,
+                        onReadTranscript: openTranscript,
+                        onRetry: { Task { await model.reloadCaptures() } },
+                        onConnect: connect,
+                        onShowAll: { select(.all) }
+                    )
+                } else {
+                    if layout.showsCardColumn {
+                        CardColumn(
+                            heading: model.listHeading,
+                            folderSubject: selectedFolderSubject,
+                            captures: model.captures,
+                            selectedCaptureId: model.selectedCaptureId,
+                            folderName: { model.folderName(for: $0) },
+                            folderTint: { model.folderTint(for: $0) },
+                            onOpen: open,
+                            onRetry: { Task { await model.reloadCaptures() } },
+                            onConnect: connect
+                        )
+                    }
+                    readingPane(layout: layout)
+                }
             }
         }
-        .frame(minWidth: 1160, minHeight: 600)
+        .frame(
+            minWidth: LibraryPaneLayout.minimumSize.width,
+            minHeight: LibraryPaneLayout.minimumSize.height
+        )
         .background(LibraryPalette.charcoal)
         .ignoresSafeArea()
         .background(DarkWindowAppearance())
@@ -130,7 +146,7 @@ public struct LibraryWindow: View {
 
     // MARK: - Reading pane
 
-    private var readingPane: some View {
+    private func readingPane(layout: LibraryPaneLayout) -> some View {
         ReadingPane(
             detail: model.detail,
             folderName: model.folderName(for: openFolderId),
@@ -142,11 +158,17 @@ public struct LibraryWindow: View {
             isWritingNotes: model.isWritingNotes,
             regenerationNote: model.regeneration.note,
             fallbackTitle: model.captures.value?.first { $0.id == model.selectedCaptureId }?.title,
+            isReadingExpanded: isReadingExpanded,
+            clearsTrafficLights: !layout.showsSidebar && !layout.showsCardColumn,
+            onToggleReadingExpanded: { isReadingExpanded.toggle() },
             onShowTranscript: { model.isShowingTranscript = $0 },
             onRegenerate: { Task { await model.regenerate() } },
             onRetry: { Task { await model.select(captureId: model.selectedCaptureId) } },
             onConnect: connect,
-            onClose: { Task { await model.select(captureId: nil) } },
+            onClose: {
+                isReadingExpanded = false
+                Task { await model.select(captureId: nil) }
+            },
             exportControl: { exportControl }
         )
     }
@@ -245,6 +267,45 @@ public struct LibraryWindow: View {
     private func openFolderSheet(_ kind: FolderSheet.Kind, _ folderId: String) {
         guard let folder = model.folders.value?.first(where: { $0.id == folderId }) else { return }
         folderSheet = FolderSheet(kind: kind, folder: folder)
+    }
+}
+
+/// Which panes of the Library window are visible for a given window width and reading state.
+struct LibraryPaneLayout: Equatable, Sendable {
+    static let minimumSize = CGSize(width: 820, height: 600)
+    /// Below this width, the card column collapses automatically so the reading pane stays
+    /// readable in split-screen beside another window.
+    static let cardColumnAutoCollapseWidth: CGFloat = 1080
+
+    let showsSidebar: Bool
+    let showsCardColumn: Bool
+    let cardColumnAutoCollapsed: Bool
+
+    static func resolve(
+        windowWidth: CGFloat,
+        hasSelection: Bool,
+        isReadingExpanded: Bool
+    ) -> LibraryPaneLayout {
+        guard hasSelection else {
+            return LibraryPaneLayout(
+                showsSidebar: true,
+                showsCardColumn: false,
+                cardColumnAutoCollapsed: false
+            )
+        }
+        if isReadingExpanded {
+            return LibraryPaneLayout(
+                showsSidebar: false,
+                showsCardColumn: false,
+                cardColumnAutoCollapsed: windowWidth < cardColumnAutoCollapseWidth
+            )
+        }
+        let autoCollapsed = windowWidth < cardColumnAutoCollapseWidth
+        return LibraryPaneLayout(
+            showsSidebar: true,
+            showsCardColumn: !autoCollapsed,
+            cardColumnAutoCollapsed: autoCollapsed
+        )
     }
 }
 

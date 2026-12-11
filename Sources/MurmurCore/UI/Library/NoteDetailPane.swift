@@ -23,6 +23,11 @@ struct ReadingPane<ExportControl: View>: View {
     let regenerationNote: String?
     /// The open lecture's title from its card, for the page that says it could not be opened.
     var fallbackTitle: String? = nil
+    /// Whether the sidebar and card column are hidden for focused reading.
+    var isReadingExpanded = false
+    /// True when the reading pane sits at the window's leading edge, under the traffic lights.
+    var clearsTrafficLights = false
+    var onToggleReadingExpanded: (() -> Void)? = nil
 
     let onShowTranscript: (Bool) -> Void
     let onRegenerate: () -> Void
@@ -95,12 +100,20 @@ struct ReadingPane<ExportControl: View>: View {
 
     // MARK: - Toolbar
 
-    /// Stays put whichever of the note and the transcript is showing. The controls sit together
-    /// at the trailing end, 10 apart and 20 from the edge, as the boards draw them: Note |
-    /// Transcript, Export, Regenerate, then Close (which the boards do not draw; it is the
-    /// mouse's way back to Home).
+    /// Stays put whichever of the note and the transcript is showing. A quiet pane toggle sits at
+    /// the leading edge (`⌘\`), and the note controls sit together at the trailing end, 10 apart
+    /// and 20 from the edge: Note | Transcript, Export, Regenerate, then Close.
     private var toolbar: some View {
         HStack(spacing: 10) {
+            if let onToggleReadingExpanded {
+                RoundedControl(
+                    systemImage: "sidebar.left",
+                    label: isReadingExpanded ? "Show sidebar and lectures" : "Hide sidebar and lectures",
+                    action: onToggleReadingExpanded
+                )
+                .keyboardShortcut("\\", modifiers: .command)
+            }
+
             Spacer(minLength: 0)
 
             LibrarySegmentedControl(
@@ -135,7 +148,8 @@ struct ReadingPane<ExportControl: View>: View {
             RoundedControl(systemImage: "xmark", label: "Close this lecture", action: onClose)
                 .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 20)
+        .padding(.leading, clearsTrafficLights ? 84 : 20)
+        .padding(.trailing, 20)
         .frame(height: LibraryMetrics.toolbarHeight)
     }
 
