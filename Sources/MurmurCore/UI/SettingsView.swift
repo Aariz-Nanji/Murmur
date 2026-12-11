@@ -466,6 +466,17 @@ enum DictationModesPolicy {
     }
 }
 
+/// The re-download confirmation. `ModelManager.redownload()` deletes every compiled model
+/// directory, not just the current engine's, and what comes back depends on the engine, so the
+/// copy names neither one model nor one size.
+enum SpeechModelText {
+    static let redownloadTitle = "Re-download speech models?"
+
+    static func redownloadMessage(onDisk: String) -> String {
+        "Murmur deletes every speech model downloaded to this Mac (\(onDisk) on disk), then downloads the model for the engine you chose. Dictation and transcription wait until it finishes."
+    }
+}
+
 /// A slider with its value in milliseconds beside it.
 private struct SettingsSlider: View {
     let label: String
@@ -673,12 +684,12 @@ private struct ModelSettingsSection: View {
             }
         }
         .onAppear { engine = state.settings.engine }
-        .confirmationDialog("Re-download speech model?", isPresented: $confirmsRedownload) {
+        .confirmationDialog(SpeechModelText.redownloadTitle, isPresented: $confirmsRedownload) {
             Button("Re-download", role: .destructive) {
                 state.engine.models.redownload()
             }
         } message: {
-            Text(verbatim: "Murmur removes the current model and downloads about 600 MB again. Dictation and transcription wait until it finishes.")
+            Text(verbatim: SpeechModelText.redownloadMessage(onDisk: state.engine.models.diskUsageDescription))
         }
     }
 

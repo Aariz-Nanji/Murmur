@@ -210,4 +210,16 @@ final class SettingsViewTests: XCTestCase {
             permissionGranted: false, hotkeyPermissionsGranted: false, listenerRunning: false, needsRelaunch: false
         ))
     }
+
+    // MARK: - Re-download copy
+
+    /// `ModelManager.redownload()` deletes every compiled model directory and the download size
+    /// depends on the engine, so the confirmation says "every" and names no fixed size.
+    func testRedownloadCopyDescribesEveryModelAndNoFixedSize() {
+        let message = SpeechModelText.redownloadMessage(onDisk: "1.2 GB")
+        XCTAssertTrue(message.contains("every speech model"))
+        XCTAssertTrue(message.contains("1.2 GB on disk"))
+        XCTAssertFalse(message.contains("600 MB"))
+        XCTAssertFalse(SpeechModelText.redownloadTitle.contains("600"))
+    }
 }
