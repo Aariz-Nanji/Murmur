@@ -13,7 +13,7 @@ import WidgetKit
 ///
 /// Mark runs `MarkRecordingIntent`, a `LiveActivityIntent`, which performs in the app's process
 /// (where the recorder is) even with the phone locked. There is deliberately no Stop button: the
-/// Action Button's next press, or the app, stops and saves (decision logged 2026-11-14).
+/// app stops and saves (decision logged 2026-11-14). The Action Button's next press marks too.
 ///
 /// The extension does not compile the app's design files, so the few D tokens it needs are
 /// restated in `LiveActivityTokens` below, by value, from `design-tokens.json`.
@@ -65,10 +65,14 @@ struct RecordingLiveActivityWidget: Widget {
                         .foregroundStyle(LiveActivityTokens.white)
                         .accessibilityLabel("Saved")
                 } else {
+                    // No fixed width: a 52pt cap clipped "1:05:12", and lectures run 50-90
+                    // minutes. The system sizes the compact region; the scale factor keeps an
+                    // hour-plus time on one line.
                     RecordingTimer(state: context.state)
                         .font(.caption.monospacedDigit().weight(.medium))
                         .foregroundStyle(LiveActivityTokens.white)
-                        .frame(maxWidth: 52)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
             } minimal: {
                 RecordingDot(status: context.state.status)
@@ -152,6 +156,9 @@ private struct AfterStopWords: View {
 /// "Mark" — a white rounded control with an ink glyph, as the app's own Mark is drawn. Adds a
 /// mark at this moment, via the app. Disabled unless capturing, so a paused recording's Lock
 /// Screen does not offer something that would not land.
+///
+/// At least 44 by 44pt (`size.minTargetIOS`), drawn at that size as on Paper U1: a miss on a
+/// smaller button lands on the card, which opens the app instead of marking.
 private struct MarkButton: View {
     let state: RecordingActivityAttributes.ContentState
 
@@ -166,7 +173,8 @@ private struct MarkButton: View {
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(isEnabled ? LiveActivityTokens.ink : LiveActivityTokens.quiet)
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .background(
                 isEnabled ? LiveActivityTokens.white : LiveActivityTokens.control,
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -238,7 +246,7 @@ private struct RecordingTimer: View {
             Text(timerInterval: state.timerStart...Date.distantFuture, countsDown: false)
                 .multilineTextAlignment(.trailing)
         } else {
-            Text(Duration.seconds(state.elapsedSeconds), format: .time(pattern: .minuteSecond))
+            Text(state.frozenTimerText)
         }
     }
 }

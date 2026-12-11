@@ -40,5 +40,16 @@ struct RecordingActivityAttributes: ActivityAttributes {
         /// The instant the timer would read zero if it had run uninterrupted — what a running
         /// `Text(timerInterval:)` counts up from.
         var timerStart: Date { capturedAt.addingTimeInterval(-elapsedSeconds) }
+
+        /// The timer frozen at `elapsedSeconds`, for paused and interrupted: "4:07" under an
+        /// hour, "1:05:12" from an hour on — exactly what the running `Text(timerInterval:)`
+        /// shows, so the time does not change shape when a lecture is paused. Whole seconds,
+        /// rounded down, as the running timer counts them.
+        var frozenTimerText: String {
+            let seconds = Int(max(0, elapsedSeconds).rounded(.down))
+            let pattern: Duration.TimeFormatStyle.Pattern =
+                seconds >= 3600 ? .hourMinuteSecond : .minuteSecond
+            return Duration.seconds(seconds).formatted(.time(pattern: pattern))
+        }
     }
 }

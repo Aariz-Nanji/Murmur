@@ -47,7 +47,11 @@ import UIKit
 @Observable
 public final class AudioRecorderService {
 
-    public enum RecordingError: LocalizedError {
+    public enum RecordingError: LocalizedError, Equatable {
+        /// Microphone access is off for Murmur (Settings › Privacy › Microphone, or Screen Time /
+        /// a school restriction). Thrown by `start(type:)` before anything opens, so the UI can
+        /// catch this case and show the "Microphone turned off" recovery screen (Paper F6)
+        /// rather than a generic error — recording on would only have captured silence.
         case microphoneDenied
         case notEnoughSpace(minutesAvailable: Int)
         case engineFailed(String)
@@ -196,6 +200,16 @@ public final class AudioRecorderService {
         RecordingFile.existingURL(for: clientId, in: recordingsDirectory)
     }
 
+    /// The microphone permission right now, as `MicrophoneGate` reads it.
+    static var microphoneAccess: MicrophoneAccess {
+        switch AVAudioApplication.shared.recordPermission {
+        case .granted: return .granted
+        case .denied: return .denied
+        case .undetermined: return .undetermined
+        @unknown default: return .undetermined
+        }
+    }
+
     // MARK: - Lifecycle
 
     /// Takes no title, and used to.
@@ -208,6 +222,13 @@ public final class AudioRecorderService {
     /// audio. What the recording is called is decided once, before the microphone opens, and
     /// carried in a `CapturePlan`.
     public func start(type: CaptureType) throws {
+        // Denied: refuse, typed, before anything opens. iOS would otherwise let the recorder run
+        // and write silence for the whole lecture. Undetermined is let through: activating the
+        // audio session for recording is what raises the system prompt.
+        if MicrophoneGate.refusal(for: Self.microphoneAccess, canAsk: true) == .denied {
+            throw RecordingError.microphoneDenied
+        }
+
         // Refuse before recording rather than dying at minute 70.
         guard guardian.canRecord(forSeconds: 3600) else {
             throw RecordingError.notEnoughSpace(minutesAvailable: guardian.maximumRecordableSeconds / 60)
