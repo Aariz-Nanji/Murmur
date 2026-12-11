@@ -1,5 +1,6 @@
-import { eq, asc, sql } from 'drizzle-orm'
-import { folders, captures, FOLDER_TINTS, FOLDER_SUBJECTS } from '@/db/schema'
+import { eq, asc, inArray, sql } from 'drizzle-orm'
+import { folders, captures, driveFolders, folderMappings, FOLDER_TINTS, FOLDER_SUBJECTS } from '@/db/schema'
+import { withUsersFence, type Reach } from '@/google/fence'
 import type { Database, DbClient } from '@/db/client'
 import { isUuid } from '@/api/ids'
 
@@ -353,7 +354,32 @@ export async function deleteFolder(
 ): Promise<{ unfiled: number } | null> {
   if (!isUuid(id)) return null
 
-  return db.transaction(async (tx) => {
+  // The delete reaches other tables through the folder's foreign keys: `captures.folder_id` and
+  // `drive_folders.murmur_folder_id` are set to null, and `folder_mappings` rows are deleted.
+  // Those rows are written by transactions that hold them and then wait for this folder's row
+  // (a foreign-key check), so deleting the folder first and reaching them second can deadlock.
+  // `withUsersFence` (`google/fence.ts`) takes the Drive export's per-user lock for every user
+  // with a Drive folder or pairing for this folder before the folder row is touched; the
+  // captures filed in it are locked, in id order, before it too, which is the order
+  // `updateCapture` takes them in (capture, then folder).
+  const reach = async (c: DbClient): Promise<Reach> => {
+    const mirrored = await c.selectDistinct({ userId: driveFolders.userId }).from(driveFolders)
+      .where(eq(driveFolders.murmurFolderId, id))
+    const paired = await c.selectDistinct({ userId: folderMappings.userId }).from(folderMappings)
+      .where(eq(folderMappings.folderId, id))
+    const filed = await c.select({ id: captures.id }).from(captures).where(eq(captures.folderId, id))
+    return { userIds: [...mirrored, ...paired].map((r) => r.userId), rows: filed.map((r) => r.id) }
+  }
+  const lockParent = async (tx: DbClient, reached: Reach): Promise<void> => {
+    const filed = reached.rows ?? []
+    if (filed.length > 0) {
+      await tx.select({ id: captures.id }).from(captures)
+        .where(inArray(captures.id, filed)).orderBy(asc(captures.id)).for('update')
+    }
+    await tx.select({ id: folders.id }).from(folders).where(eq(folders.id, id)).for('update')
+  }
+
+  return withUsersFence(db, reach, lockParent, async (tx) => {
     const [counted] = await tx.select({
       unfiled: sql<number>`count(${captures.id})`.mapWith(Number),
     }).from(captures).where(eq(captures.folderId, id))

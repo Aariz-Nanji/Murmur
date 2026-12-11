@@ -1,6 +1,7 @@
 import { eq, desc, inArray, isNull, and, sql } from 'drizzle-orm'
-import { captures, transcripts, bookmarks, notes, noteJobs } from '@/db/schema'
-import type { Database } from '@/db/client'
+import { captures, transcripts, bookmarks, notes, noteJobs, exportItems, captureExports } from '@/db/schema'
+import type { Database, DbClient } from '@/db/client'
+import { withUsersFence, type Reach } from '@/google/fence'
 import type { TranscriptSegment } from '@/db/types'
 import { enqueueNoteJob } from '@/notes/job'
 import { describeNoteFailure } from '@/notes/failure'
@@ -480,7 +481,7 @@ export async function getCapture(
  * Delete a capture and everything that belongs to it. Returns whether a row was actually deleted,
  * so the route can 404 instead of reporting a deletion that did not happen.
  *
- * One statement, no transaction, because there is nothing here to make atomic with anything else:
+ * One statement, because there is nothing here to make atomic with anything else:
  * `transcripts`, `bookmarks`, `notes` and `note_jobs` all declare `onDelete: 'cascade'` on their
  * `capture_id`, so Postgres removes them as part of this same statement. That is asserted in
  * `tests/captureMutations.test.ts` rather than assumed — a cascade that was quietly dropped from
@@ -495,10 +496,28 @@ export async function getCapture(
 export async function deleteCapture(db: Database, id: string): Promise<boolean> {
   if (!isUuid(id)) return false
 
-  const [deleted] = await db.delete(captures)
-    .where(eq(captures.id, id))
-    .returning({ id: captures.id })
-  return !!deleted
+  // The cascade also reaches the Drive export's tables: `export_items` and `capture_exports`
+  // rows for this capture are deleted, and deleting its notes nulls `capture_exports.note_id`.
+  // The export writes those rows in transactions that then wait on this capture (or its note)
+  // for a foreign-key check, so the delete takes the export's per-user lock first, for every
+  // user with such a row, and only then the capture (`withUsersFence` in `google/fence.ts`).
+  // It is still the one statement described above; the transaction is only there for the locks.
+  const reach = async (c: DbClient): Promise<Reach> => {
+    const items = await c.selectDistinct({ userId: exportItems.userId }).from(exportItems)
+      .where(eq(exportItems.captureId, id))
+    const records = await c.selectDistinct({ userId: captureExports.userId }).from(captureExports)
+      .where(eq(captureExports.captureId, id))
+    return { userIds: [...items, ...records].map((r) => r.userId) }
+  }
+  const lockParent = async (tx: DbClient): Promise<void> => {
+    await tx.select({ id: captures.id }).from(captures).where(eq(captures.id, id)).for('update')
+  }
+  return withUsersFence(db, reach, lockParent, async (tx) => {
+    const [deleted] = await tx.delete(captures)
+      .where(eq(captures.id, id))
+      .returning({ id: captures.id })
+    return !!deleted
+  })
 }
 
 /**

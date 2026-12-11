@@ -2,6 +2,7 @@ import { and, asc, eq, sql } from 'drizzle-orm'
 import type { DbClient } from '@/db/client'
 import { captureExports, type CaptureExportRow, type ExportOutcome } from '@/db/schema'
 import { DOC_MIME, DriveError, type DriveFile } from '@/google/drive'
+import { withUserFence } from '@/google/fence'
 import { withDrive, type DriveCallGuard, type ExportDeps } from '@/export/deps'
 
 export type ExportOneInput = {
@@ -110,10 +111,17 @@ export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<Ex
   return { fileId: created.id, outcome: recreating ? 'recreated' : 'created', duplicates: [] }
 }
 
-/** The durable "user, account, lecture, destination → Doc" record, upserted on its unique key. */
+/**
+ * The durable "user, account, lecture, destination → Doc" record, upserted on its unique key.
+ *
+ * Fenced (`google/fence.ts`): the upsert locks an existing record and then checks its foreign
+ * keys to the capture and the note, and a capture delete holds those and reaches for the record.
+ * Under the user's fence, which that delete also takes, the two are serial. If the capture has
+ * been deleted meanwhile the insert fails on its foreign key, as it always did.
+ */
 async function writeRecord(db: DbClient, a: ExportOneInput, driveFileId: string): Promise<void> {
   const now = new Date()
-  await db.insert(captureExports).values({
+  await withUserFence(db, a.userId, (tx) => tx.insert(captureExports).values({
     userId: a.userId, googleAccountId: a.googleAccountId, captureId: a.captureId,
     parentDriveFolderId: a.parentDriveFolderId, driveFileId, noteId: a.noteId, contentHash: a.hash,
     exportedAt: now, updatedAt: now,
@@ -121,7 +129,7 @@ async function writeRecord(db: DbClient, a: ExportOneInput, driveFileId: string)
     target: [captureExports.userId, captureExports.googleAccountId, captureExports.captureId,
       captureExports.parentDriveFolderId],
     set: { driveFileId, noteId: a.noteId, contentHash: a.hash, updatedAt: sql`now()` },
-  })
+  }))
 }
 
 /** Every destination this user has exported one lecture to, oldest first. */

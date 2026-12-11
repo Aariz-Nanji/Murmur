@@ -32,7 +32,7 @@ import {
  * WHY THIS CANNOT DEADLOCK. All of these rows belong to one user, so fenced transactions of
  * different users share no row. Those of one user are serial (1). What runs outside the fence is
  * only a single-row compare-and-set update (an item or a run on its `version`, the stored refresh
- * token on its old value, an OAuth session on `consumed_at`, a folder's name) that changes no key
+ * token on its old value, an OAuth session on `consumed_at`, a Drive folder's name) that changes no key
  * or foreign-key column: it asks for exactly one row lock while holding none, so it can wait on a
  * fenced transaction but nothing can wait on it in turn. The locks Postgres takes implicitly are
  * covered by the same rule: every insert into a table that references `google_connections` or
@@ -49,6 +49,20 @@ import {
  * This relies on READ COMMITTED, Postgres's default and what the pool uses: each statement after
  * the mutex is granted sees everything the previous holder committed.
  *
+ * DELETES FROM OUTSIDE. Two parents of these tables are deleted by other modules: a Murmur
+ * folder (`drive_folders.murmur_folder_id` SET NULL, `folder_mappings` CASCADE), a capture
+ * (`export_items` and `capture_exports` CASCADE, and through its notes `capture_exports.note_id`
+ * SET NULL). Neither belongs to one user, so those deletes run in `withUsersFence`: the fences of
+ * every user who has a row the delete will reach, in user id order, then the parent row FOR
+ * UPDATE, then a second look at who is affected (with the parent locked no new reference can
+ * commit, and if the set grew the transaction starts again). A transaction that holds several
+ * fences takes them in id order and one that holds a single fence waits for no other, so the
+ * argument above is unchanged. Devices and users are never deleted by this backend.
+ *
+ * BACKSTOP. Both helpers run their transaction again, a bounded number of times, if Postgres
+ * aborts it with `deadlock_detected` (40P01). Nothing above relies on it: it is there for a lock
+ * taken by code outside these modules that this argument does not know about.
+ *
  * WHAT HOLDS AT EVERY COMMIT (I1). An active run (`pending`, `preparing`, `running`,
  * `paused_reconnect`) belongs to a user whose connection row is the run's `connection_id` and is
  * for the run's `google_account_id`. Admission, retry and resume establish it under the fence;
@@ -59,19 +73,83 @@ declare const fencedBrand: unique symbol
 /** A transaction handle inside `withUserFence`. Only the fence can make one. */
 export type Fenced = DbClient & { readonly [fencedBrand]: true }
 
+/** How many times a transaction Postgres chose as a deadlock victim is run again. */
+export const DEADLOCK_RETRIES = 2
+
+const isDeadlock = (e: unknown): boolean => {
+  const err = e as { code?: string; cause?: { code?: string } } | null
+  return err?.code === '40P01' || err?.cause?.code === '40P01'
+}
+
+/** The backstop: `run` again if it was aborted as a deadlock victim (it rolled back whole). */
+async function retryingDeadlocks<T>(run: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await run()
+    } catch (error) {
+      if (!isDeadlock(error) || attempt >= DEADLOCK_RETRIES) throw error
+    }
+  }
+}
+
+/** The fence's two locks for one user: the mutex, then the connection row. */
+async function lockUser(tx: DbClient, userId: string): Promise<GoogleConnectionRow | null> {
+  await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update')
+  const [connection] = await tx.select().from(googleConnections)
+    .where(eq(googleConnections.userId, userId)).limit(1).for('update')
+  return connection ?? null
+}
+
 /**
  * Runs `fn` in a transaction holding the user's mutex and connection row (see above). `connection`
- * is the row as it is now, or null when the user has none.
+ * is the row as it is now, or null when the user has none. `fn` must do nothing but database work
+ * through `tx`: it may run more than once (the backstop).
  */
 export async function withUserFence<T>(
   db: DbClient, userId: string, fn: (tx: Fenced, connection: GoogleConnectionRow | null) => Promise<T>,
 ): Promise<T> {
-  return db.transaction(async (tx) => {
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update')
-    const [connection] = await tx.select().from(googleConnections)
-      .where(eq(googleConnections.userId, userId)).limit(1).for('update')
-    return fn(tx as unknown as Fenced, connection ?? null)
-  })
+  return retryingDeadlocks(() => db.transaction(async (tx) => {
+    const connection = await lockUser(tx, userId)
+    return fn(tx as unknown as Fenced, connection)
+  }))
+}
+
+/** What a delete from outside will reach: the users to fence, and any other rows it must find unchanged. */
+export type Reach = { userIds: string[]; rows?: string[] }
+
+/** How many times `withUsersFence` starts again because the delete's reach grew under it. */
+const REACH_ATTEMPTS = 5
+
+/**
+ * For a delete that cascades into several users' rows (see DELETES FROM OUTSIDE above).
+ *
+ * `reach` says whom the delete will touch. It is asked once without locks, the fences of those
+ * users are taken in id order, `lockParent` locks the row to be deleted (and whatever else of
+ * `reach.rows` the caller wants held), and `reach` is asked again inside the transaction. If
+ * anything is there that was not the first time, the transaction rolls back and starts over with
+ * the larger set; it never waits for a row of a user whose fence it does not hold.
+ */
+export async function withUsersFence<T>(
+  db: DbClient,
+  reach: (db: DbClient) => Promise<Reach>,
+  lockParent: (tx: DbClient, reached: Reach) => Promise<void>,
+  fn: (tx: Fenced) => Promise<T>,
+): Promise<T> {
+  const grew = Symbol('reach grew')
+  for (let attempt = 0; attempt < REACH_ATTEMPTS; attempt += 1) {
+    const before = await reach(db)
+    const userIds = [...new Set(before.userIds)].sort()
+    const result = await retryingDeadlocks(() => db.transaction(async (tx) => {
+      for (const userId of userIds) await lockUser(tx, userId)
+      await lockParent(tx, before)
+      const now = await reach(tx)
+      const known = new Set([...userIds, ...(before.rows ?? [])])
+      if ([...now.userIds, ...(now.rows ?? [])].some((id) => !known.has(id))) return grew
+      return fn(tx as unknown as Fenced)
+    }))
+    if (result !== grew) return result as T
+  }
+  throw new Error('withUsersFence: the rows this delete reaches kept changing')
 }
 
 /** One run of the user's, locked FOR UPDATE: its row as it is now. Null if it is not theirs. */

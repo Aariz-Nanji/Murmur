@@ -2,7 +2,9 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { drizzle } from 'drizzle-orm/pglite'
 import { eq } from 'drizzle-orm'
 import * as schema from '@/db/schema'
-import { exportItems, exportRuns, googleConnections } from '@/db/schema'
+import { driveFolders, exportItems, exportRuns, googleConnections } from '@/db/schema'
+import { deleteFolder } from '@/api/folders'
+import { deleteCapture } from '@/api/captures'
 import type { Database } from '@/db/client'
 import { DriveError } from '@/google/drive'
 import { FakeDriveClient } from '@/google/fakeDrive'
@@ -17,7 +19,7 @@ import { cancelRun, drainExports, listRuns, retryRun, runItems, runSummary } fro
 import { STRANDED_AFTER_MS } from '@/notes/job'
 import { createTestDbUpTo, testGoogleConfig } from './helpers/google'
 import {
-  seedDefaultUser, seedConnection, seedFolder, seedLecture, refreshTokenOf, revokeGrant, type SeededUser,
+  seedDefaultUser, seedUser, seedConnection, seedFolder, seedLecture, refreshTokenOf, revokeGrant, type SeededUser,
 } from './helpers/export'
 
 /**
@@ -29,7 +31,9 @@ import {
  * transaction in `export/*` and `google/*` is recorded (Drizzle's logger), with where each
  * transaction begins and ends, and the trace must show that:
  *
- *   1. every transaction starts by taking the user mutex, then the connection row;
+ *   1. every transaction starts by taking the user mutex, then the connection row; a delete of a
+ *      folder or a capture, which cascades into these tables from outside, takes those of every
+ *      user it reaches, in user id order, and then the parent row;
  *   2. no statement anywhere asks for a shared row lock, so no lock is ever upgraded;
  *   3. within a transaction, runs are locked before any item, folder or pairing is written, and
  *      several runs are locked in id order;
@@ -40,7 +44,7 @@ import {
 
 type Event =
   | { kind: 'begin' } | { kind: 'end' }
-  | { kind: 'sql'; query: string; inTx: boolean }
+  | { kind: 'sql'; query: string; params: unknown[]; inTx: boolean }
   | { kind: 'network'; call: string; inTx: boolean }
 
 const trace: Event[] = []
@@ -162,6 +166,19 @@ async function scenario() {
   expect((await ensureChildFolderDetailed(deps, user.userId, mirror)).created).toBe(true)
   expect(await removeMapping(db, user.userId, maths.id)).toBe(true)
 
+  // Deletes from outside the export: a folder another user has mirrored too, a folder, a lecture.
+  const other = await seedUser(seedDb, 'Other')
+  const theirs = await seedConnection(seedDb, other.userId)
+  await seedDb.insert(driveFolders).values({
+    userId: other.userId, connectionId: theirs.connection.id, driveFolderId: 'drv-their-physics', name: 'Physics',
+    origin: 'created', murmurFolderId: physics.id, parentDriveFolderId: 'root',
+  })
+  expect(await deleteFolder(db, physics.id)).toEqual({ unfiled: 1 })
+  expect(await deleteFolder(db, maths.id)).toEqual({ unfiled: 1 })
+  expect(await seedDb.select().from(exportItems).where(eq(exportItems.captureId, unfiled.id))).not.toHaveLength(0)
+  expect(await deleteCapture(db, unfiled.id)).toBe(true)
+  expect(await seedDb.select().from(exportItems).where(eq(exportItems.captureId, unfiled.id))).toHaveLength(0)
+
   // Another account replaces the connection under an active run; then a disconnect.
   const fifth = await start({ kind: 'bulk', mode: 'mirror' })
   await grantFor('other', 'acct-other', 'rt-other')
@@ -175,15 +192,38 @@ async function scenario() {
 
 const sqlOf = (events: Event[]) => events.filter((e): e is Extract<Event, { kind: 'sql' }> => e.kind === 'sql')
 
+type Statement = { query: string; params: unknown[] }
+
 /** The statements of each transaction in the trace, in order. */
-function transactions(): string[][] {
-  const out: string[][] = []
-  let current: string[] | null = null
+function transactionsWithParams(): Statement[][] {
+  const out: Statement[][] = []
+  let current: Statement[] | null = null
   for (const e of trace) {
     if (e.kind === 'begin') current = []
-    else if (e.kind === 'end') { if (current) out.push(current); current = null } else if (e.kind === 'sql' && current) current.push(e.query)
+    else if (e.kind === 'end') { if (current) out.push(current); current = null } else if (e.kind === 'sql' && current) current.push(e)
   }
   return out
+}
+const transactions = (): string[][] => transactionsWithParams().map((t) => t.map((s) => s.query))
+
+const MUTEX = /^select "id" from "users" where "users"\."id" = \$1 for no key update$/
+const CONNECTION = / from "google_connections" where "google_connections"\."user_id" = \$1 limit \$2 for update$/
+/** What a delete from outside locks after its fences: the captures filed in a folder, then the parent row. */
+const PARENT_LOCKS = [
+  /^select "id" from "captures" where "captures"\."id" in \([^)]*\) order by "captures"\."id" asc for update$/,
+  /^select "id" from "folders" where "folders"\."id" = \$1 for update$/,
+  /^select "id" from "captures" where "captures"\."id" = \$1 for update$/,
+]
+
+/** Splits a transaction into the users it fenced (in order) and the statements after the fences. */
+function fences(statements: Statement[]): { users: string[]; rest: string[] } {
+  const users: string[] = []
+  let i = 0
+  while (i + 1 < statements.length && MUTEX.test(statements[i].query) && CONNECTION.test(statements[i + 1].query)) {
+    users.push(String(statements[i].params[0]))
+    i += 2
+  }
+  return { users, rest: statements.slice(i).map((s) => s.query) }
 }
 
 const isWrite = (q: string) => /^(insert|update|delete) /.test(q)
@@ -194,7 +234,7 @@ describe('the lock discipline, on the SQL actually sent', () => {
     close = made.close
     seedDb = made.db
     const logged = drizzle(made.client, {
-      schema, logger: { logQuery: (query) => { trace.push({ kind: 'sql', query, inTx: depth > 0 }) } },
+      schema, logger: { logQuery: (query, params) => { trace.push({ kind: 'sql', query, params, inTx: depth > 0 }) } },
     }) as unknown as Database
     db = new Proxy(logged, {
       get(target, key) {
@@ -229,30 +269,61 @@ describe('the lock discipline, on the SQL actually sent', () => {
   })
 
   it('every transaction first takes the user mutex, then the connection row', () => {
-    for (const statements of transactions()) {
-      expect(statements[0]).toMatch(/^select "id" from "users" where "users"\."id" = \$1 for no key update$/)
-      expect(statements[1]).toMatch(/ from "google_connections" where "google_connections"\."user_id" = \$1 limit \$2 for update$/)
+    for (const statements of transactionsWithParams()) {
+      const { users, rest } = fences(statements)
+      // Only a delete from outside that reaches no user's rows starts without a fence, and then
+      // with the parent's lock.
+      if (users.length === 0) expect(PARENT_LOCKS.some((re) => re.test(rest[0]))).toBe(true)
+      // Nothing after the fences takes the mutex or a connection again.
+      for (const q of rest) expect(MUTEX.test(q) || CONNECTION.test(q)).toBe(false)
     }
+  })
+
+  it('a transaction that fences several users takes them in id order', () => {
+    const several = transactionsWithParams().map((t) => fences(t).users).filter((u) => u.length > 1)
+    expect(several.length).toBeGreaterThanOrEqual(1)
+    for (const users of several) expect(users).toEqual([...new Set(users)].sort())
   })
 
   it('no statement takes a shared row lock, so none is ever upgraded', () => {
     for (const { query } of sqlOf(trace)) expect(query).not.toMatch(/ for (key )?share/)
   })
 
-  it('only the fence locks users and connections, and runs are locked in id order before lower rows are written', () => {
-    for (const statements of transactions()) {
-      const rest = statements.slice(2)
+  it('after the fences, runs are locked in id order before lower rows are written, and a parent only before any write', () => {
+    for (const statements of transactionsWithParams()) {
+      const { rest } = fences(statements)
+      let wrote = false
       let wroteBelowRuns = false
       for (const q of rest) {
         if (/ for (no key )?update$/.test(q)) {
-          // The only explicit locks after the fence's two are on runs, taken before any lower write.
-          expect(q).toMatch(/ from "export_runs" /)
-          expect(wroteBelowRuns).toBe(false)
-          if (!/"export_runs"\."id" = \$/.test(q)) expect(q).toMatch(/ order by "export_runs"\."id" asc for update$/)
+          if (PARENT_LOCKS.some((re) => re.test(q))) {
+            expect(wrote).toBe(false)
+          } else {
+            // The only other explicit locks are on runs, taken before any lower write.
+            expect(q).toMatch(/ from "export_runs" /)
+            expect(wroteBelowRuns).toBe(false)
+            if (!/"export_runs"\."id" = \$/.test(q)) expect(q).toMatch(/ order by "export_runs"\."id" asc for update$/)
+          }
         }
+        if (isWrite(q)) wrote = true
         if (/^(insert into|update|delete from) "(export_items|drive_folders|folder_mappings)"/.test(q)) wroteBelowRuns = true
       }
     }
+  })
+
+  it('a folder or a capture is deleted only inside the fence of every user its cascade reaches', () => {
+    const deletes = transactionsWithParams()
+      .map((t) => ({ ...fences(t), all: t }))
+      .filter((t) => t.rest.some((q) => /^delete from "(folders|captures)"/.test(q)))
+    // Two folders (one reaching two users) and a capture.
+    expect(deletes.map((d) => d.users.length).sort()).toEqual([1, 1, 2])
+    for (const d of deletes) {
+      const at = d.rest.findIndex((q) => /^delete from "(folders|captures)"/.test(q))
+      // The parent row is locked before the delete, after the fences.
+      expect(d.rest.slice(0, at).some((q) => PARENT_LOCKS.slice(1).some((re) => re.test(q)))).toBe(true)
+    }
+    const outside = sqlOf(trace).filter((e) => !e.inTx).map((e) => e.query)
+    expect(outside.filter((q) => /^delete from "(folders|captures)"/.test(q))).toEqual([])
   })
 
   it('a connection is deleted only with every run of the user already locked', () => {
@@ -275,9 +346,8 @@ describe('the lock discipline, on the SQL actually sent', () => {
       /^update "google_connections" set "refresh_token_enc" = \$\d+, "updated_at" = \$\d+ where \("google_connections"\."id" = \$\d+ and "google_connections"\."user_id" = \$\d+ and "google_connections"\."refresh_token_enc" = \$\d+\) returning /,
       // A folder's name as last seen in Drive.
       /^update "drive_folders" set "name" = \$\d+, "updated_at" = \$\d+ where \("drive_folders"\."id" = \$\d+ and "drive_folders"\."user_id" = \$\d+\) returning /,
-      // OAuth sessions and the Doc record: tables no fenced transaction locks.
+      // OAuth sessions: a table no fenced transaction locks.
       /^(insert into|update) "oauth_sessions" /,
-      /^insert into "capture_exports" /,
       // Unpairing: one row, and a delete checks no foreign key.
       /^delete from "folder_mappings" where \("folder_mappings"\."user_id" = \$\d+ and "folder_mappings"\."folder_id" = \$\d+\) returning /,
     ]

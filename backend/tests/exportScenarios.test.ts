@@ -145,17 +145,24 @@ describe('acceptance 4: retry safety', () => {
     // Crash: the Doc is created, then the process dies before the record write.
     let crashArmed = true
     const realDb = deps.db
-    deps.db = new Proxy(realDb, {
+    // The record is written inside a transaction, so the handle a transaction hands out is wrapped too.
+    const wrap = <T extends object>(real: T): T => new Proxy(real, {
       get(target, prop, receiver) {
         if (prop === 'insert') {
           return (table: unknown) => {
             if (crashArmed && table === captureExports) { crashArmed = false; throw new Error('process killed') }
-            return target.insert(table as never)
+            return (target as unknown as typeof realDb).insert(table as never)
           }
+        }
+        if (prop === 'transaction') {
+          return (fn: (tx: object) => Promise<unknown>, ...rest: unknown[]) =>
+            (target as unknown as { transaction: (...a: unknown[]) => Promise<unknown> })
+              .transaction((tx: object) => fn(wrap(tx)), ...rest)
         }
         return Reflect.get(target, prop, receiver)
       },
     })
+    deps.db = wrap(realDb)
     // Timeout: the request never reached Drive. Partial: it reached Drive and the reply was lost.
     const realCreate = drive.createDoc.bind(drive)
     const once = new Set<string>()
