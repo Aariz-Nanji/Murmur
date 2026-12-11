@@ -112,7 +112,7 @@ final class DriveExportTextTests: XCTestCase {
     func testTheSettingsSentenceNamesTheTabAndDoesNotSendYouToSettings() {
         XCTAssertEqual(
             DriveExportText.macNotConnectedInSettings,
-            "This Mac is not connected to Murmur. Connect it in the This Mac tab."
+            "This Mac is not connected to Murmur. Connect it in the Sync & Drive tab."
         )
         XCTAssertFalse(DriveExportText.macNotConnectedInSettings.contains("in Settings"))
     }
