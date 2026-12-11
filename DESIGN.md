@@ -377,10 +377,11 @@ alerts, the share sheet, the system Live Activity frame, native toggles) stays i
   (teal when ready, a hollow white ring otherwise), "Ready" over `PrivacyCopy`'s line, or
   "Offline" / "Not connected" / "Can't reach Murmur" over "Classes wait on this Mac."
 - **Menu-bar popover:** 340pt wide, 16pt padding, 14pt between blocks.
-- **Settings:** 760pt wide, centred tab bar of eight tabs in the gap-fill boards' order (General,
-  Dictation, Recording, Permissions, Speech model, This Mac, Drive, Advanced), content at 40pt side
-  padding, 22pt between groups. The boards draw 76pt tabs; the build uses 84pt so "Speech model"
-  and "Permissions" clear the selection.
+- **Settings:** 760pt wide, centred tab bar of five tabs (General, Dictation, Recording,
+  Permissions, Sync & Drive), content at 40pt side padding, 22pt between groups. The gap-fill
+  boards draw eight tabs; the build folds Speech model and text insertion into Dictation, This Mac
+  and Drive into Sync & Drive, and Advanced's diagnostics into General. The boards draw 76pt tabs;
+  the build uses 108pt so "Sync & Drive" and "Permissions" clear the selection.
 
 ### iPhone
 
