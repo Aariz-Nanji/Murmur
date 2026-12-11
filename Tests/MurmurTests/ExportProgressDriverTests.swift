@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import MurmurKit
 
@@ -18,8 +19,40 @@ private actor FakeExporter: DriveExporting {
     func scriptRuns(_ answers: [Result<ExportDrainReport, any Error>]) { runScript = answers }
     func setActive(_ runs: [ExportRunSummary]) { active = runs }
 
+    // A client that has been called but has not yet handed its request to the network: with
+    // `holdBeforeDispatch()`, each call parks at that point until `releaseParked()`, then does
+    // what `URLSession` does with a cancelled task (does not send) or counts itself dispatched.
+    private var holdsBeforeDispatch = false
+    private var parked: [CheckedContinuation<Void, Never>] = []
+    /// Requests that reached the network.
+    private(set) var dispatched = 0
+    /// Parked requests whose task was cancelled. Outside the actor, so a test can read it in the
+    /// same synchronous stretch as the `invalidate()` that caused it.
+    nonisolated let cancelledWhileParked = OSAllocatedUnfairLock(initialState: 0)
+
+    func holdBeforeDispatch() { holdsBeforeDispatch = true }
+    var parkedCount: Int { parked.count }
+    func releaseParked() {
+        let waiting = parked
+        parked = []
+        for continuation in waiting { continuation.resume() }
+    }
+
+    private func beforeDispatch() async throws {
+        if holdsBeforeDispatch {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { parked.append($0) }
+            } onCancel: {
+                cancelledWhileParked.withLock { $0 += 1 }
+            }
+            try Task.checkCancellation()
+        }
+        dispatched += 1
+    }
+
     func export(id: String, items: ExportItemFilter) async throws -> ExportRunDetail {
         exportCalls[id, default: 0] += 1
+        try await beforeDispatch()
         guard var queue = exportScript[id], let next = queue.first else {
             throw APIError.rejected("not_found")
         }
@@ -29,12 +62,14 @@ private actor FakeExporter: DriveExporting {
 
     func runExports() async throws -> ExportDrainReport {
         runCalls += 1
+        try await beforeDispatch()
         guard !runScript.isEmpty else { return ExportDrainReport(steps: 0, active: 0, runs: []) }
         return try runScript.removeFirst().get()
     }
 
     func activeExports() async throws -> [ExportRunSummary] {
         activeCalls += 1
+        try await beforeDispatch()
         return active
     }
 
@@ -458,5 +493,97 @@ final class ExportProgressDriverTests: XCTestCase {
         let draining = await driver.isDraining
         XCTAssertTrue(followed.isEmpty)
         XCTAssertFalse(draining)
+    }
+
+    /// What `invalidate()` promises when it returns, pinned at the point a request has been
+    /// started but not yet handed to the network: the drain's `POST /api/exports/run` (which
+    /// changes things on the server) and the poll are both parked there. Each has been cancelled
+    /// by the time `invalidate()` returns, with no await in between, so neither is sent.
+    func testInvalidateCancelsRequestsNotYetDispatchedBeforeItReturns() async throws {
+        let api = FakeExporter()
+        await api.script("A", [running()])
+        await api.scriptRuns([report(steps: 1, active: 1, runs: [summary("A", .running, nextPollMs: 2_000)])])
+        await api.holdBeforeDispatch()
+        let driver = makeDriver(api, Sleeper())
+
+        let stream = await driver.follow(runId: "A")
+        await eventually("the poll and the drain to be parked before dispatch") { await api.parkedCount == 2 }
+        XCTAssertEqual(api.cancelledWhileParked.withLock { $0 }, 0)
+
+        driver.invalidate()
+        // No suspension since `invalidate()` returned: this is its own doing, not `stopAll()`'s.
+        XCTAssertEqual(api.cancelledWhileParked.withLock { $0 }, 2)
+
+        await api.releaseParked()
+        let values = try await finishValues(stream)
+        XCTAssertEqual(values, [])
+        for _ in 0..<200 { await Task.yield() }
+        let dispatched = await api.dispatched
+        let runCalls = await api.runCalls
+        let exportCalls = await api.exportCalls
+        XCTAssertEqual(dispatched, 0, "a request with the old key reached the network after invalidate()")
+        XCTAssertEqual(runCalls, 1)
+        XCTAssertEqual(exportCalls, ["A": 1])
+    }
+
+    /// The same for the third place the driver asks: `resumeActive()`.
+    func testInvalidateCancelsAResumeNotYetDispatched() async throws {
+        let api = FakeExporter()
+        await api.setActive([summary("B", .running, nextPollMs: 2_000)])
+        await api.holdBeforeDispatch()
+        let driver = makeDriver(api, Sleeper())
+
+        let resume = Task { await driver.resumeActive() }
+        await eventually("the read to be parked before dispatch") { await api.parkedCount == 1 }
+        driver.invalidate()
+        XCTAssertEqual(api.cancelledWhileParked.withLock { $0 }, 1)
+
+        await api.releaseParked()
+        await resume.value
+        let dispatched = await api.dispatched
+        let followed = await driver.followedRunIds
+        XCTAssertEqual(dispatched, 0)
+        XCTAssertTrue(followed.isEmpty)
+    }
+
+    /// The gate itself. Closing and starting share one lock, so there are only two orders, and
+    /// both are pinned: started first, the request is cancelled before `close()` returns; closed
+    /// first, the request is never called at all, however long ago its caller decided to send it.
+    func testTheGateRefusesAfterCloseAndCancelsWhatItAdmitted() async throws {
+        let gate = ExportRequestGate()
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let admitted = Task {
+            try await gate.send {
+                entered.withLock { $0 = true }
+                try await withTaskCancellationHandler {
+                    try await Task.sleep(for: .seconds(60))
+                } onCancel: {
+                    cancelled.withLock { $0 = true }
+                }
+                return 1
+            }
+        }
+        await eventually("the admitted request to start") { entered.withLock { $0 } }
+        XCTAssertEqual(gate.inFlightCount, 1)
+
+        gate.close()
+        XCTAssertTrue(cancelled.withLock { $0 }, "close() returned with an admitted request not cancelled")
+        XCTAssertFalse(gate.isOpen)
+        do {
+            _ = try await admitted.value
+            XCTFail("the cancelled request answered")
+        } catch {}
+        XCTAssertEqual(gate.inFlightCount, 0)
+
+        let called = OSAllocatedUnfairLock(initialState: false)
+        do {
+            _ = try await gate.send { called.withLock { $0 = true }; return 1 }
+            XCTFail("a closed gate started a request")
+        } catch is CancellationError {
+        } catch {
+            XCTFail("\(error)")
+        }
+        XCTAssertFalse(called.withLock { $0 })
     }
 }
