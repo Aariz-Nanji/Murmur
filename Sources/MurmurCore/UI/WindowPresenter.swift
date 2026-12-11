@@ -78,17 +78,46 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         Task { await open(captureId: captureId, in: libraryModel) }
     }
 
+    /// Counts `open(captureId:in:)` calls, so one that was waiting when a later one arrived
+    /// knows it is no longer the latest.
+    private static var libraryOpenRequests = 0
+
     /// Selects `captureId` in `model`, under All lectures unless the folder on screen already
     /// lists it: a lecture drawn under a folder it is not in would be the window lying.
+    ///
+    /// **The lecture is selected before the All lectures list comes back, not after.** Awaiting
+    /// `select(.all)` first, as this did, put the list request between the click and the note: a
+    /// slow list delayed the note by as long, and when it finally answered this selected its
+    /// lecture over whatever had been chosen in the meantime, a later card or a click in the
+    /// window. So the folder switch runs in its own task and this waits only for the part of it
+    /// that runs before the request goes out (`select(_:)` changes the folder and closes the open
+    /// lecture before its first suspension), then selects. From there the model's own arrival
+    /// check decides between lectures, and a later selection wins as it does for clicks.
     static func open(captureId: String, in model: LibraryModel) async {
+        libraryOpenRequests += 1
+        let request = libraryOpenRequests
+
         let listed: Bool
         if case .loaded(let captures) = model.captures {
             listed = captures.contains { $0.id == captureId }
         } else {
             listed = false
         }
-        if !listed { await model.select(.all) }
+        let shown = model.selection
+        guard !listed, shown != .all else {
+            await model.select(captureId: captureId)
+            return
+        }
+
+        let folderSwitch = Task { @MainActor in await model.select(.all) }
+        // Ends when the switch has happened, or when anything else has moved the window on.
+        while model.selection == shown, request == libraryOpenRequests {
+            await Task.yield()
+        }
+        // A later request owns the selection now, or the user picked another folder: not ours.
+        guard request == libraryOpenRequests, model.selection == .all else { return }
         await model.select(captureId: captureId)
+        await folderSwitch.value
     }
 
     private let title: String
