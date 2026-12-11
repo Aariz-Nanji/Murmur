@@ -35,4 +35,30 @@ final class FloatingPanelTests: XCTestCase {
         XCTAssertNotEqual(HUDContentView.toggleHint(hotkey: "Right ⌥"), "tap to stop")
     }
 
+    // MARK: - Finding 6: the offer's countdown and announcement
+
+    /// The bug: under Reduce Motion the words said "Closes in 30 s" for the whole 30 seconds.
+    func testTheCountdownCountsDown() {
+        let shown = Date(timeIntervalSince1970: 1_000)
+        XCTAssertEqual(MeetingPromptView.secondsLeft(of: 30, shownAt: shown, now: shown), 30)
+        XCTAssertEqual(MeetingPromptView.secondsLeft(of: 30, shownAt: shown, now: shown + 4.2), 26)
+        XCTAssertEqual(MeetingPromptView.secondsLeft(of: 30, shownAt: shown, now: shown + 29.5), 1)
+        XCTAssertEqual(MeetingPromptView.secondsLeft(of: 30, shownAt: shown, now: shown + 45), 0)
+        XCTAssertEqual(MeetingPromptView.countdownText(26), "Closes in 26 s")
+        XCTAssertEqual(MeetingPromptView.countdownLabel(26), "Closes in 26 seconds if you do nothing")
+    }
+
+    /// VoiceOver hears the offer when it appears, and where to answer it from the keyboard.
+    func testTheOfferIsAnnouncedWithWhereToAnswerIt() {
+        let offer = MeetingPromptController.Presentation(
+            title: "Zoom meeting started", body: "Record it and write up notes?",
+            actions: [.record, .notNow], kind: .offer, expiresAfter: 30
+        )
+        let text = MeetingPromptPanelController.announcement(for: offer)
+        XCTAssertTrue(text.hasPrefix("Zoom meeting started. Record it and write up notes?"))
+        XCTAssertTrue(text.contains("menu bar"), text)
+
+        let problem = MeetingPromptController.Presentation(title: "No room", body: "Free some space.", actions: [.dismiss])
+        XCTAssertTrue(MeetingPromptPanelController.announcement(for: problem).hasPrefix("No room. Free some space."))
+    }
 }
