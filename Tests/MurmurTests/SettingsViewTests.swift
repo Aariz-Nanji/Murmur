@@ -174,4 +174,40 @@ final class SettingsViewTests: XCTestCase {
             .connected(Self.account)
         )
     }
+
+    // MARK: - Onboarding relaunch for Accessibility and Input Monitoring
+
+    /// Granted, but rebuilding the event tap failed: macOS often applies the permission only to a
+    /// fresh process, so Quit & Reopen is the way on and must be shown.
+    func testRelaunchShowsWhenGrantedButListenerUnavailable() {
+        XCTAssertTrue(OnboardingRelaunchPolicy.showsRelaunch(
+            permissionGranted: true, hotkeyPermissionsGranted: true, listenerRunning: false, needsRelaunch: false
+        ))
+        XCTAssertTrue(OnboardingRelaunchPolicy.showsRelaunch(
+            permissionGranted: true, hotkeyPermissionsGranted: true, listenerRunning: false, needsRelaunch: true
+        ))
+    }
+
+    func testRelaunchHiddenWhenGrantedAndListening() {
+        XCTAssertFalse(OnboardingRelaunchPolicy.showsRelaunch(
+            permissionGranted: true, hotkeyPermissionsGranted: true, listenerRunning: true, needsRelaunch: true
+        ))
+    }
+
+    /// Accessibility granted with Input Monitoring still off: the tap cannot start yet and a
+    /// relaunch would not change that, so the next step is the next permission, not a relaunch.
+    func testRelaunchHiddenWhileTheOtherHotkeyPermissionIsMissing() {
+        XCTAssertFalse(OnboardingRelaunchPolicy.showsRelaunch(
+            permissionGranted: true, hotkeyPermissionsGranted: false, listenerRunning: false, needsRelaunch: true
+        ))
+    }
+
+    func testRelaunchWhileNotGrantedFollowsNeedsRelaunch() {
+        XCTAssertTrue(OnboardingRelaunchPolicy.showsRelaunch(
+            permissionGranted: false, hotkeyPermissionsGranted: false, listenerRunning: false, needsRelaunch: true
+        ))
+        XCTAssertFalse(OnboardingRelaunchPolicy.showsRelaunch(
+            permissionGranted: false, hotkeyPermissionsGranted: false, listenerRunning: false, needsRelaunch: false
+        ))
+    }
 }
