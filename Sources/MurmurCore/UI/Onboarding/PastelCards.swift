@@ -220,11 +220,12 @@ extension View {
 private struct PastelFocusRing: ViewModifier {
     let title: String
     let onSpace: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
 
     func body(content: Content) -> some View {
         content
-            .focusable()
+            .focusable(isEnabled)
             .focused($isFocused)
             .focusEffectDisabled()
             #if DEBUG
@@ -233,6 +234,7 @@ private struct PastelFocusRing: ViewModifier {
             }
             #endif
             .onKeyPress(.space) {
+                guard isEnabled else { return .ignored }
                 onSpace()
                 return .handled
             }
@@ -240,7 +242,7 @@ private struct PastelFocusRing: ViewModifier {
                 RoundedRectangle(cornerRadius: PastelCards.radiusButton + 5, style: .continuous)
                     .strokeBorder(PastelCards.textPrimary, lineWidth: 2)
                     .padding(-5)
-                    .opacity(isFocused ? 1 : 0)
+                    .opacity(isFocused && isEnabled ? 1 : 0)
                     .allowsHitTesting(false)
             )
     }

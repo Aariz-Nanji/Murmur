@@ -491,9 +491,33 @@ private struct PastelToggleBody: View {
 }
 
 /// Custom `ButtonStyle` that passes its label through without macOS's automatic disabled dimming.
-private struct NonDimmingButtonStyle: ButtonStyle {
+struct NonDimmingButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+    }
+}
+
+/// Shared surface and inset focus border for text inputs in Settings and Onboarding: charcoal
+/// `#252525`, radius 8, 1pt `#4A4A4A` border unfocused, 2pt white inset border when focused.
+struct PastelFieldSurface: ViewModifier {
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+                    .fill(PastelCards.charcoal)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+                    .strokeBorder(
+                        isFocused ? PastelCards.textPrimary : PastelCards.controlHover,
+                        lineWidth: isFocused ? 2 : 1
+                    )
+                    .allowsHitTesting(false)
+            )
+            .focused($isFocused)
+            .focusEffectDisabled()
     }
 }
 

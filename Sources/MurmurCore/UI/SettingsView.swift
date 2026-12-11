@@ -255,6 +255,7 @@ private struct GeneralSettingsTab: View {
 /// the D selection ring (2pt white outside a 3pt charcoal gap) and its name in white.
 private struct AppIconPicker: View {
     @Binding var selection: AppIconVariant
+    @FocusState private var focusedVariant: AppIconVariant?
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
 
@@ -262,6 +263,7 @@ private struct AppIconPicker: View {
         LazyVGrid(columns: columns, spacing: 14) {
             ForEach(AppIconVariant.allCases) { variant in
                 let isSelected = variant == selection
+                let isFocused = focusedVariant == variant
                 Button { selection = variant } label: {
                     VStack(spacing: 8) {
                         Image(nsImage: AppIconDock.image(for: variant))
@@ -280,10 +282,29 @@ private struct AppIconPicker: View {
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(4)
                     .frame(maxWidth: .infinity)
+                    .overlay {
+                        if isFocused {
+                            RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
+                                .strokeBorder(PastelCards.textPrimary, lineWidth: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NonDimmingButtonStyle())
+                .focusable()
+                .focused($focusedVariant, equals: variant)
+                .focusEffectDisabled()
+                .onKeyPress(.space) {
+                    selection = variant
+                    return .handled
+                }
+                .onKeyPress(.return) {
+                    selection = variant
+                    return .handled
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(AppIconText.accessibilityLabel(variant, selected: isSelected))
                 .accessibilityAddTraits(.isButton)
@@ -935,21 +956,15 @@ struct AccountSettingsTab: View {
 }
 
 private extension View {
-    /// A text field as the board draws it: charcoal, a 1pt `#4A4A4A` border, radius 8, 32pt.
+    /// A text field as the board draws it: charcoal, a 1pt `#4A4A4A` border (2pt white when
+    /// focused), radius 8, 32pt.
     func settingsField() -> some View {
         textFieldStyle(.plain)
             .font(PastelType.settingsValue.font)
             .foregroundStyle(PastelCards.textBody)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
-            .background(
-                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
-                    .fill(PastelCards.charcoal)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
-                    .strokeBorder(PastelCards.controlHover, lineWidth: 1)
-            )
+            .modifier(PastelFieldSurface())
     }
 }
 
