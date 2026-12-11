@@ -118,7 +118,7 @@ struct SettingsView: View {
                 SettingsRow(title: "How Murmur handles your recordings") { page = .privacy }
             }
             GroupFootnote(
-                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact and minimal Dynamic Island show the recording dot and time). None of them show the lecture's name or folder."
+                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact Dynamic Island shows the recording dot and time; minimal shows only the dot). None of them show the lecture's name or folder."
             )
         }
     }
@@ -341,7 +341,7 @@ private struct LockScreenSettingsPage: View {
                 DriveInfoRow(text: "Private")
             }
             GroupFootnote(
-                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact and minimal Dynamic Island show the recording dot and time). None of them show the lecture's name or folder."
+                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact Dynamic Island shows the recording dot and time; minimal shows only the dot). None of them show the lecture's name or folder."
             )
         }
     }
