@@ -21,7 +21,7 @@ struct LibraryView: View {
     /// How Action Button / Shortcuts commands reach `startRecording` and `finishRecording`.
     @State private var remoteLink = RecordingRemote.Link()
     @State private var isRecording = false
-    @State private var error: String?
+    @State private var error: LibraryError?
     /// What is being transcribed on this phone, and how far along. Design §4 requires progress be
     /// shown: transcription of a 90-minute lecture takes a couple of minutes even at ~50× real
     /// time, and a Stop button that appears to do nothing for that long reads as a crash.
@@ -231,12 +231,12 @@ struct LibraryView: View {
         // it, and this is a stuck dialog rather than a dead process. A real defect, found
         // alongside, fixed on its own merits.
         .alert(
-            "Something went wrong",
+            error?.title ?? "Couldn’t finish that",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
         ) {
             Button("OK") { error = nil }
         } message: {
-            Text(error ?? "")
+            Text(error?.message ?? "")
         }
     }
 
@@ -690,7 +690,9 @@ struct LibraryView: View {
     private func finishTranscribing() async {
         // Already durable and already visible, whatever this says. See
         // `TranscriptionAttemptFailure` for why the message names the speech model.
-        if let message = await transcription.finishTranscribing() { self.error = message }
+        if let message = await transcription.finishTranscribing() {
+            self.error = LibraryError(title: "Transcription paused", message: message)
+        }
         await reload()
     }
 
@@ -833,24 +835,22 @@ struct LibraryView: View {
         isLoading = true
         defer { isLoading = false; hasLoadedOnce = true }
 
-        // A capture in the outbox is on this phone and the server has never heard of it, so it is
-        // unfiled by definition. It belongs in All and in Unfiled, and in no folder's view — a
-        // folder listing that quietly included it would be showing something the folder does not
-        // contain and cannot be made to contain until it syncs.
+        // Outbox recordings carry their own `filing` choice from when Record was tapped, so each
+        // folder view shows the local recordings filed into it rather than hiding them until sync.
         //
-        // Read into a local and held, rather than assigned to state here. This used to be an
-        // assignment, and it was the half of the delete crash that fired every single time: a
-        // reload triggered while a row-removal animation was still running changed the rows once
-        // here and again, a network round trip later, when the captures came back. One reload,
-        // one change to the rows — see `show(_:)`.
-        let pending = filter.folderId == nil ? await CaptureCoordinator.shared.pendingUploads() : []
+        // Read into a local and held, rather than assigned to state here. One reload, one change
+        // to the rows — see `show(_:)`.
+        let allPending = await CaptureCoordinator.shared.pendingUploads()
+        let pending = allPending.filter { Self.matches($0, filter: filter) }
 
         // Re-read here rather than once at launch: the user can leave for Settings, download the
         // model and come back, and a button still saying "Get the speech model" over a model that
         // has arrived is the same class of stale as the copy this section had before.
         isSpeechModelReady = SpeechModelFiles.isDownloadedOnThisDevice
 
-        guard let client = makeClient() else {
+        // Skip network calls while offline so the OfflineBar speaks on its own instead of popping
+        // a blocking alert over it. Local outbox rows and speech-model state still refresh above.
+        guard !isOffline, let client = makeClient() else {
             show(LibraryContents(waiting: pending, captures: contents.captures))
             return
         }
@@ -896,7 +896,9 @@ struct LibraryView: View {
             // what the user was reading rather than blanking a library. The outbox was read
             // locally and did not fail, so that half is still worth showing.
             show(LibraryContents(waiting: pending, captures: contents.captures))
-            self.error = error.localizedDescription
+            if !(error is CancellationError) && !isOffline && !Self.isOfflineError(error) {
+                self.error = Self.plainError(for: error, title: "Couldn’t update lectures")
+            }
         }
     }
 
@@ -990,7 +992,7 @@ struct LibraryView: View {
             try await client.updateCapture(id: capture.id, CaptureUpdate.rename(to: wanted))
             await settle(after: .renameCapture)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t rename lecture")
         }
     }
 
@@ -1012,7 +1014,7 @@ struct LibraryView: View {
             try await client.updateCapture(id: capture.id, CaptureUpdate.file(filing))
             await settle(after: .fileCapture)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
         }
     }
 
@@ -1044,7 +1046,7 @@ struct LibraryView: View {
             show(contents.removingCapture(id: capture.id))
             await settle(after: .deleteCapture)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t delete lecture")
             // A delete that failed may have failed because the row was already gone. Looking
             // again is how the list stops offering a recording that is not there — and it is one
             // change to the rows, because nothing was removed locally on this path.
@@ -1129,7 +1131,7 @@ struct LibraryView: View {
         do {
             try recorder.start(type: .lecture)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t start recording")
             return
         }
 
@@ -1234,11 +1236,97 @@ struct LibraryView: View {
             if let message = await stop.value {
                 // The audio file is still on disk and the capture keeps its clientId, so this is
                 // recoverable rather than a lost lecture (design §4).
-                self.error = message
+                self.error = LibraryError(title: "Transcription paused", message: message)
             }
             await refresh()
         }
     }
+
+    private static func matches(_ item: QueuedCapture, filter: FolderFilter) -> Bool {
+        switch filter {
+        case .all:
+            return true
+        case .unfiled:
+            switch item.filing {
+            case .unfiled, .unchanged: return true
+            case .folder: return false
+            }
+        case .folder(let id):
+            return item.filing == .folder(id)
+        }
+    }
+
+    private static func isOfflineError(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    private static func plainError(for error: Error, title: String) -> LibraryError {
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .unauthorized:
+                return LibraryError(
+                    title: "Reconnect this iPhone",
+                    message: "This iPhone isn’t authorised with Murmur. Connect it again in Settings."
+                )
+            case .forbidden:
+                return LibraryError(
+                    title: title,
+                    message: "Murmur didn’t accept that request. Check your connection in Settings."
+                )
+            case .transport:
+                return LibraryError(
+                    title: "Can’t reach Murmur",
+                    message: "Check your connection and pull to refresh."
+                )
+            case .server:
+                return LibraryError(
+                    title: "Can’t reach Murmur",
+                    message: "Murmur is having trouble right now. Try again in a moment."
+                )
+            case .notConfigured:
+                return LibraryError(
+                    title: title,
+                    message: "Murmur isn’t set up for that yet."
+                )
+            case .rejected:
+                return LibraryError(
+                    title: title,
+                    message: "Murmur couldn’t complete that request. Try again in a moment."
+                )
+            }
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
+                return LibraryError(
+                    title: "You’re offline",
+                    message: "Check your connection and try again."
+                )
+            default:
+                return LibraryError(
+                    title: "Can’t reach Murmur",
+                    message: "Check your connection and try again."
+                )
+            }
+        }
+        return LibraryError(
+            title: title,
+            message: "Try again in a moment."
+        )
+    }
+}
+
+private struct LibraryError: Equatable {
+    let title: String
+    let message: String
 }
 
 /// The rename alert, as a modifier so the two screens that offer renaming word it identically.
