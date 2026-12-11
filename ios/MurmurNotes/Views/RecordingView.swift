@@ -309,7 +309,7 @@ struct RecordingView: View {
         case .paused:
             // Said before it happens, not apologised for afterwards: a paused recorder can be shut
             // down by iOS, so the pause does not survive leaving the app.
-            return "Paused. Recording restarts by itself if you leave the app or lock the phone — a paused recorder can be shut down by iOS, and that would cost the whole lecture."
+            return "Paused. Resumes automatically if you leave Murmur or lock the phone."
         case .interrupted:
             return "Something else is using the microphone. Recording starts again by itself when it is free."
         default:
@@ -915,7 +915,7 @@ private struct DiscardRecordingDialog: ViewModifier {
             // Named for what it does rather than for the dialog it closes — see the token.
             Button(DiscardRecordingText.cancel, role: .cancel) { isPresented = false }
         } message: {
-            Text(DiscardRecordingText.message)
+            Text("The audio on this phone is deleted straight away and won’t appear in your library. Nothing brings it back.")
         }
     }
 }

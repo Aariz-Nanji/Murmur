@@ -582,7 +582,7 @@ private struct DeviceKeyPage: View {
                         Text(UIDevice.current.name)
                             .murmurText(.row)
                             .foregroundStyle(theme.palette.ink)
-                        Text("This iPhone's key is kept in the Keychain. Murmur uses it to talk to your server.")
+                        Text("This iPhone's key is kept in the Keychain. Murmur uses it to talk to Murmur’s server.")
                             .murmurText(.footnote)
                             .foregroundStyle(theme.palette.inkQuiet)
                             .fixedSize(horizontal: false, vertical: true)

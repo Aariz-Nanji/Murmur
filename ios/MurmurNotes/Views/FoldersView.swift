@@ -110,7 +110,7 @@ struct FoldersView: View {
         }
         // A real binding, not `.constant`, so a dismissal clears it.
         .alert(
-            "Something went wrong",
+            "Couldn’t finish that",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
         ) {
             Button("OK") { error = nil }
@@ -379,7 +379,7 @@ struct FoldersView: View {
             notice = nil
             await settle(.editFolder)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
     }
 
@@ -393,8 +393,38 @@ struct FoldersView: View {
                 : "Deleted “\(folder.name)”. \(Self.countText(result.unfiled)) moved to No folder."
             await settle(.deleteFolder)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
+    }
+
+    private static func plainError(for error: Error) -> String {
+        if case .transport(let detail)? = error as? APIError,
+           OfflineErrors.isOffline(transportDetail: detail) {
+            return "You’re offline. Check your connection and try again."
+        }
+        if OfflineErrors.isOffline(error) {
+            return "You’re offline. Check your connection and try again."
+        }
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .unauthorized:
+                return "This iPhone isn’t authorised with Murmur. Connect it again in Settings."
+            case .forbidden:
+                return "Murmur didn’t accept that request. Check your connection in Settings."
+            case .transport:
+                return "Can’t reach Murmur. Check your connection and try again."
+            case .server:
+                return "Murmur is having trouble right now. Try again in a moment."
+            case .notConfigured:
+                return "Murmur isn’t set up for that yet."
+            case .rejected:
+                return "Murmur couldn’t complete that request. Try again in a moment."
+            }
+        }
+        if error is URLError {
+            return "Can’t reach Murmur. Check your connection and try again."
+        }
+        return "Try again in a moment."
     }
 }
 
