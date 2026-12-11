@@ -112,4 +112,25 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertTrue(toggleOn.toggle)
         XCTAssertNil(toggleOn.note)
     }
+
+    // MARK: - Escape is reserved in every variant
+
+    /// HotkeyManager treats keycode 53 as Escape before it looks at the configured shortcut, so a
+    /// shortcut on ⌘Esc, ⌥Esc, ⌃Esc or ⇧Esc would be saved and then never fire.
+    func testModifiedEscapeIsRejectedAsReserved() {
+        let variants: [UInt64] = [
+            CGEventFlags.maskCommand.rawValue,
+            CGEventFlags.maskAlternate.rawValue,
+            CGEventFlags.maskControl.rawValue,
+            CGEventFlags.maskShift.rawValue,
+            CGEventFlags.maskCommand.rawValue | CGEventFlags.maskShift.rawValue,
+        ]
+        for modifiers in variants {
+            XCTAssertEqual(
+                DictationShortcutValidator.evaluate(keyCode: HotkeyConfig.escapeKeyCode, modifiers: modifiers),
+                .reject(reason: DictationShortcutValidator.escapeReservedMessage),
+                "modifiers \(modifiers)"
+            )
+        }
+    }
 }

@@ -413,6 +413,10 @@ enum DictationShortcutValidator {
 
     static let rejectBareKeyMessage =
         "Include ⌘, ⌥, or ⌃, or use a function key. Press Esc to cancel."
+    /// Escape cancels a recording before the hotkey tap looks at the configured shortcut
+    /// (`HotkeyManager.handle`), so a shortcut on any Escape variant would never fire.
+    static let escapeReservedMessage =
+        "Esc is reserved for cancelling, with or without modifiers. Choose another key."
 
     /// Carbon virtual keycodes for F1–F20, which are safe to bind without a modifier.
     static let functionKeyCodes: Set<UInt16> = [
@@ -426,8 +430,8 @@ enum DictationShortcutValidator {
         | CGEventFlags.maskControl.rawValue
 
     static func evaluate(keyCode: UInt16, modifiers: UInt64) -> Outcome {
-        if keyCode == HotkeyConfig.escapeKeyCode && modifiers == 0 {
-            return .cancel
+        if keyCode == HotkeyConfig.escapeKeyCode {
+            return modifiers == 0 ? .cancel : .reject(reason: escapeReservedMessage)
         }
         if functionKeyCodes.contains(keyCode) || (modifiers & nonShiftModifierMask) != 0 {
             return .accept(keyCode: keyCode, modifiers: modifiers)
