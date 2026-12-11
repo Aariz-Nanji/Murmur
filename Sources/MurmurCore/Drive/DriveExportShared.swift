@@ -12,6 +12,8 @@ extension DriveSettingsModel {
         api: {
             MacEnrolment.deviceKey.map { MurmurAPIClient(baseURL: MacEnrolment.baseURL, deviceKey: $0) }
         },
+        // The device key is what tells one account from the next.
+        accountKey: { MacEnrolment.deviceKey },
         library: { AppState.shared.libraryReader },
         authenticate: { url, scheme in
             // One session object per trip, held by this closure until the trip ends.

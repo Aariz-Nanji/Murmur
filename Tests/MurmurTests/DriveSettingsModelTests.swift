@@ -65,26 +65,45 @@ private actor FakeDrive: DriveExporting {
         connectionGate = nil
     }
 
+    /// Calls (by the prefix of the name they record) that wait, after recording themselves,
+    /// until `release(_:)`: an answer still on its way when something else happens.
+    private var held: Set<String> = []
+    private var gates: [String: CheckedContinuation<Void, Never>] = [:]
+    func hold(_ prefix: String) { held.insert(prefix) }
+    func isHolding(_ prefix: String) -> Bool { gates[prefix] != nil }
+    func release(_ prefix: String) {
+        held.remove(prefix)
+        gates.removeValue(forKey: prefix)?.resume()
+    }
+
+    /// Record a call, then wait if a test is holding it. One-shot per `hold`.
+    private func record(_ call: String) async {
+        calls.append(call)
+        guard let prefix = held.first(where: { call.hasPrefix($0) }) else { return }
+        held.remove(prefix)
+        await withCheckedContinuation { gates[prefix] = $0 }
+    }
+
     func startGoogleConnect() async throws -> GoogleAuthStart {
         calls.append("connect")
         return Self.start("s_connect")
     }
 
     func googleSession(id: String) async throws -> GoogleSessionResult {
-        calls.append("session:\(id)")
+        await record("session:\(id)")
         let result = sessions[id] ?? GoogleSessionResult(status: .pending, error: nil, folders: [])
         if result.status == .ok, let after = connectionAfterTrip { connection = after }
         return result
     }
 
     func disconnectGoogle() async throws -> GoogleDisconnection {
-        calls.append("disconnect")
+        await record("disconnect")
         connection = nil
         return GoogleDisconnection(disconnected: true, revoked: true, cancelledRuns: 0)
     }
 
     func setDefaultFolder(ref: String) async throws -> GoogleConnection {
-        calls.append("default:\(ref)")
+        await record("default:\(ref)")
         let folder = folders.first { $0.id == ref }
         let c = GoogleConnection(
             status: .active, email: connection?.email ?? "a@example.com",
@@ -103,7 +122,7 @@ private actor FakeDrive: DriveExporting {
     }
 
     func driveFolders() async throws -> [DriveFolderRef] {
-        calls.append("folders")
+        await record("folders")
         if failsFolderReads { throw APIError.rejected("unavailable") }
         return folders
     }
@@ -111,7 +130,7 @@ private actor FakeDrive: DriveExporting {
     func createDriveFolder(
         name: String, parent: String, requestId: UUID, mapFolderId: String?
     ) async throws -> DriveFolderRef {
-        calls.append("create:\(name)")
+        await record("create:\(name)")
         createdFolders.append((name, parent, mapFolderId))
         let folder = DriveFolderSettingsFixtures.ref("d_\(name)", name)
         folders.append(folder)
@@ -122,13 +141,13 @@ private actor FakeDrive: DriveExporting {
     }
 
     func mappings() async throws -> [FolderMapping] {
-        calls.append("mappings")
+        await record("mappings")
         if failsFolderReads { throw APIError.rejected("unavailable") }
         return pairs
     }
 
     func setMapping(folderId: String, ref: String) async throws -> DriveFolderRef {
-        calls.append("map:\(folderId):\(ref)")
+        await record("map:\(folderId):\(ref)")
         let folder = folders.first { $0.id == ref }!
         pairs.removeAll { $0.folderId == folderId }
         pairs.append(FolderMapping(folderId: folderId, folderName: folderId, driveFolder: folder))
@@ -136,14 +155,14 @@ private actor FakeDrive: DriveExporting {
     }
 
     func removeMapping(folderId: String) async throws -> Bool {
-        calls.append("unmap:\(folderId)")
+        await record("unmap:\(folderId)")
         pairs.removeAll { $0.folderId == folderId }
         return true
     }
 
     func startExport(_ request: ExportRequest) async throws -> ExportRunSummary {
-        calls.append("start")
         startedRequests.append(request)
+        await record("start")
         if let startError { throw startError }
         switch request.kind {
         case .bulk: return startAnswers["bulk"]!
@@ -152,12 +171,12 @@ private actor FakeDrive: DriveExporting {
     }
 
     func activeExports() async throws -> [ExportRunSummary] {
-        calls.append("active")
+        await record("active")
         return active
     }
 
     func export(id: String, items: ExportItemFilter) async throws -> ExportRunDetail {
-        calls.append("export:\(id)")
+        await record("export:\(id)")
         guard let detail = runs[id] else { throw APIError.rejected("not_found") }
         return detail
     }
@@ -167,12 +186,12 @@ private actor FakeDrive: DriveExporting {
     }
 
     func retryExport(id: String, itemIds: [String]?) async throws -> ExportRunSummary {
-        calls.append("retry:\(id)")
+        await record("retry:\(id)")
         return runs[id]!.run
     }
 
     func cancelExport(id: String) async throws -> ExportRunSummary {
-        calls.append("cancel:\(id)")
+        await record("cancel:\(id)")
         return runs[id]!.run
     }
 
@@ -412,6 +431,540 @@ final class DriveSettingsModelTests: XCTestCase {
         XCTAssertTrue(newCalls.contains("export:r_new"))
         let oldCalls = await old.calls
         XCTAssertFalse(oldCalls.contains("export:r_new"))
+    }
+
+
+    // MARK: - Nothing of an account outlives it
+
+    /// A model whose client and browser the test swaps: `current` is this Mac's device key.
+    private final class Enrolment {
+        var current: FakeDrive?
+        var library = FakeLibrary()
+        /// A browser trip that stays open until the test closes it.
+        var browserGate: CheckedContinuation<Void, Never>?
+        var holdsBrowser = false
+        init(_ drive: FakeDrive?) { current = drive }
+    }
+
+    private func makeModel(_ enrolment: Enrolment, sleep: @escaping ExportProgressDriver.Sleep = { _ in }) -> DriveSettingsModel {
+        DriveSettingsModel(
+            api: { enrolment.current },
+            library: { enrolment.library },
+            authenticate: { _, _ in
+                if enrolment.holdsBrowser {
+                    enrolment.holdsBrowser = false
+                    await withCheckedContinuation { enrolment.browserGate = $0 }
+                }
+                return nil
+            },
+            makeDriver: { ExportProgressDriver(api: $0, sleep: sleep) }
+        )
+    }
+
+    private func wait(
+        _ what: String, file: StaticString = #filePath, line: UInt = #line,
+        until condition: () async -> Bool
+    ) async {
+        for _ in 0..<2_000 {
+            if await condition() { return }
+            await Task.yield()
+        }
+        XCTFail("timed out waiting for \(what)", file: file, line: line)
+    }
+
+    /// Finding 1. A Picker left open by the former account must not keep the buttons off, nor
+    /// its last error on screen, once the account is gone; and when it finally closes it must
+    /// not switch the busy flag off under an action the new account has in flight.
+    func testAPickerLeftOpenByTheFormerAccountDoesNotBlockTheNextOne() async {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection())
+        await old.seedSession("s_connect", GoogleSessionResult(
+            status: .error, error: ExportError(code: .sessionExpired, message: "That took too long. Try again."),
+            folders: []
+        ))
+        let enrolment = Enrolment(old)
+        let model = makeModel(enrolment)
+        await model.refresh()
+        await model.connect()
+        XCTAssertNotNil(model.notice)
+
+        // A Picker the person never closes. (Starting it clears the notice, so put one back
+        // the way a failed read would: the reset must clear it whatever set it.)
+        enrolment.holdsBrowser = true
+        let picker = Task { await model.chooseDefaultFolder() }
+        await wait("the picker to open") { enrolment.browserGate != nil }
+        XCTAssertTrue(model.isWorking)
+
+        // This Mac is disconnected.
+        enrolment.current = nil
+        await model.refresh()
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertFalse(model.isWorking, "the former account's picker still holds the busy flag")
+        XCTAssertNil(model.notice)
+
+        // And connected to another account, which can act straight away.
+        let new = FakeDrive()
+        await new.seed(connection: Self.connection(folder: nil))
+        await new.seedFolders([Self.notes])
+        enrolment.current = new
+        await model.refresh()
+        await new.hold("default:")
+        let action = Task { await model.setDefaultFolder(Self.notes) }
+        await wait("the new account's request") { await new.isHolding("default:") }
+        XCTAssertTrue(model.isWorking)
+
+        // The old picker closes at last: it must not clear the new action's busy flag, nor ask
+        // anything more with the old key.
+        let oldCallsBefore = await old.calls
+        enrolment.browserGate?.resume()
+        await picker.value
+        XCTAssertTrue(model.isWorking, "the old picker's cleanup cleared the new action's busy flag")
+        let oldCallsAfter = await old.calls
+        XCTAssertEqual(oldCallsAfter, oldCallsBefore)
+
+        await new.release("default:")
+        await action.value
+        XCTAssertFalse(model.isWorking)
+        XCTAssertEqual(model.defaultFolder, Self.notes)
+    }
+
+    /// The reset clears an error sentence from the former account even with nothing in flight.
+    func testForgettingTheAccountClearsItsNotice() async {
+        let old = FakeDrive()
+        await old.seedSession("s_connect", GoogleSessionResult(
+            status: .error, error: ExportError(code: .sessionExpired, message: "That took too long. Try again."),
+            folders: []
+        ))
+        let enrolment = Enrolment(old)
+        let model = makeModel(enrolment)
+        await model.refresh()
+        await model.connect()
+        XCTAssertEqual(model.notice, "That took too long. Try again.")
+
+        enrolment.current = nil
+        await model.refresh()
+        XCTAssertNil(model.notice)
+    }
+
+    /// Finding 2. "Make a Murmur folder" is two writes. If the account goes between them, the
+    /// second (and the read after it) is never sent with the old key.
+    func testMakingAMurmurFolderStopsBetweenItsWritesWhenTheAccountGoes() async {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection(folder: nil))
+        let enrolment = Enrolment(old)
+        let model = makeModel(enrolment)
+        await model.refresh()
+
+        await old.hold("create:")
+        let action = Task { await model.makeMurmurFolder() }
+        await wait("the create request") { await old.isHolding("create:") }
+        enrolment.current = nil
+        await model.refresh()
+        let before = await old.calls
+        await old.release("create:")
+        await action.value
+
+        let after = await old.calls
+        XCTAssertEqual(after, before, "a request went out with the old key after the account was gone")
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertNil(model.notice)
+    }
+
+    /// Finding 2, the other chain: "Try these again" on a folder export retries one run per
+    /// failed lecture. The runs after the account went are not retried.
+    func testRetryingAFolderExportStopsBetweenRunsWhenTheAccountGoes() async throws {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection())
+        for id in ["l1", "l2"] {
+            await old.seedStart(id, Self.run("r_\(id)", kind: .single, status: .pending, counts: Self.counts(total: 1), active: true))
+            await old.seedRun(ExportRunDetail(
+                run: Self.run("r_\(id)", kind: .single, counts: Self.counts(total: 1, failed: 1)),
+                items: [Self.item("i_\(id)", status: .failed, code: .storageFull)]
+            ))
+        }
+        let enrolment = Enrolment(old)
+        enrolment.library = FakeLibrary(folders: [Self.math], captures: [Self.lecture("l1"), Self.lecture("l2")])
+        let model = makeModel(enrolment)
+        await model.refresh()
+        await model.startExportFolder(Self.math, includeTranscript: false)
+        await model.settle()
+        XCTAssertEqual(model.progress?.failed.count, 2)
+
+        await old.hold("retry:")
+        let action = Task { await model.retryFailed() }
+        await wait("the first retry") { await old.isHolding("retry:") }
+        enrolment.current = nil
+        await model.refresh()
+        await old.release("retry:")
+        await action.value
+
+        let retries = await old.calls.filter { $0.hasPrefix("retry:") }
+        XCTAssertEqual(retries.count, 1, "the second run was retried with the old key: \(retries)")
+        XCTAssertNil(model.progress)
+    }
+
+    /// Finding 3. The Library's "Export all" sheet holds the destination chosen in it. It is
+    /// dismissed with the account, so the choice cannot be sent for the next one.
+    func testTheLibrarysExportAllSheetIsDismissedWithTheAccount() async {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection())
+        let enrolment = Enrolment(old)
+        let model = makeModel(enrolment)
+        await model.refresh()
+        model.librarySheet = .exportAll
+
+        enrolment.current = nil
+        await model.refresh()
+        XCTAssertNil(model.librarySheet)
+    }
+
+
+    // MARK: - The audit: one rule, each way round
+
+    /// A model told the device key, as the app's is: `key` is this Mac's enrolment.
+    private final class KeyedEnrolment {
+        var key: String?
+        var drives: [String: FakeDrive] = [:]
+        var library = FakeLibrary()
+    }
+
+    private func makeModel(
+        _ enrolment: KeyedEnrolment, sleep: @escaping ExportProgressDriver.Sleep = { _ in }
+    ) -> DriveSettingsModel {
+        DriveSettingsModel(
+            api: { enrolment.key.flatMap { enrolment.drives[$0] } },
+            accountKey: { enrolment.key },
+            library: { enrolment.library },
+            authenticate: { _, _ in nil },
+            makeDriver: { ExportProgressDriver(api: $0, sleep: sleep) }
+        )
+    }
+
+    /// An account with an export that never finishes, a pairing and a folder.
+    private func busyAccount(run id: String, total: Int, email: String = "student@example.com") async -> FakeDrive {
+        let drive = FakeDrive()
+        await drive.seed(connection: GoogleConnection(
+            status: .active, email: email, connectedAt: Date(timeIntervalSince1970: 0),
+            defaultFolder: Self.notes
+        ))
+        await drive.seedFolders([Self.notes])
+        await drive.seedPairs([FolderMapping(folderId: "f_math", folderName: "MATH 2010", driveFolder: Self.notes)])
+        let run = Self.run(id, status: .running, counts: Self.counts(total: total, done: 1), active: true)
+        await drive.seedActive([run])
+        await drive.seedRun(ExportRunDetail(run: run, items: []))
+        return drive
+    }
+
+    private static let slowly: ExportProgressDriver.Sleep = { _ in try await Task.sleep(for: .milliseconds(5)) }
+
+    /// Whether anything more is asked of `drive` over the next moments.
+    private func isQuiet(_ drive: FakeDrive) async throws -> Bool {
+        let before = await drive.calls.count
+        try await Task.sleep(for: .milliseconds(60))
+        let after = await drive.calls.count
+        return before == after
+    }
+
+    /// The Mac goes from one account straight to another with nothing looking in between (the
+    /// Settings window closed before its refresh ran). The next look, from the Library, must
+    /// see a different account, not "still enrolled".
+    func testADifferentDeviceKeyIsADifferentAccountEvenWithNoLookInBetween() async throws {
+        let enrolment = KeyedEnrolment()
+        enrolment.drives["key_a"] = await busyAccount(run: "r_a", total: 10)
+        let b = FakeDrive()
+        await b.seed(connection: GoogleConnection(
+            status: .active, email: "other@example.com", connectedAt: Date(timeIntervalSince1970: 0),
+            defaultFolder: nil
+        ))
+        enrolment.drives["key_b"] = b
+        enrolment.key = "key_a"
+        let model = makeModel(enrolment, sleep: Self.slowly)
+        await model.refresh()
+        XCTAssertEqual(model.progress?.counts.total, 10)
+        model.librarySheet = .exportAll
+        let generation = model.accountGeneration
+
+        enrolment.key = "key_b"
+        await model.refresh()
+
+        XCTAssertEqual(model.connection.googleConnection?.email, "other@example.com")
+        XCTAssertNil(model.progress)
+        XCTAssertNil(model.sidebarFooter)
+        XCTAssertTrue(model.mappings.isEmpty)
+        XCTAssertTrue(model.driveFolders.isEmpty)
+        XCTAssertNil(model.librarySheet)
+        XCTAssertNotEqual(model.accountGeneration, generation)
+        let quiet = try await isQuiet(enrolment.drives["key_a"]!)
+        XCTAssertTrue(quiet, "the first account's export is still being polled")
+    }
+
+    /// `enrolmentChanged()` is what Settings calls the moment the Mac is disconnected: the old
+    /// export stops being asked about then, with no refresh.
+    func testBeingToldTheEnrolmentChangedStopsTheOldAccountAtOnce() async throws {
+        let enrolment = KeyedEnrolment()
+        let a = await busyAccount(run: "r_a", total: 10)
+        enrolment.drives["key_a"] = a
+        enrolment.key = "key_a"
+        let model = makeModel(enrolment, sleep: Self.slowly)
+        await model.refresh()
+        XCTAssertNotNil(model.sidebarFooter)
+
+        enrolment.key = nil
+        model.enrolmentChanged()
+
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertNil(model.progress)
+        XCTAssertNil(model.sidebarFooter)
+        XCTAssertFalse(model.canExport)
+        // Let a request that was already out when the key went come back.
+        try await Task.sleep(for: .milliseconds(20))
+        let quiet = try await isQuiet(a)
+        XCTAssertTrue(quiet, "the old account's export is still being polled")
+    }
+
+    /// What the Library window reads, across a disconnect and a different account: the sidebar
+    /// footer, whether Export is offered, where a lecture would go, and its sheets.
+    func testTheLibrarySeesTheRightAccountAfterADisconnectAndAfterADifferentOne() async throws {
+        let enrolment = KeyedEnrolment()
+        enrolment.drives["key_a"] = await busyAccount(run: "r_a", total: 10)
+        enrolment.library = FakeLibrary(folders: [Self.math])
+        enrolment.key = "key_a"
+        let model = makeModel(enrolment, sleep: Self.slowly)
+
+        // The Library opens (`LibraryWindow` calls `refresh()` when it appears).
+        await model.refresh()
+        XCTAssertEqual(model.sidebarFooter, "Exporting to Drive · 1 of 10")
+        XCTAssertTrue(model.canExport)
+        XCTAssertEqual(model.defaultDestination(forFolderId: "f_math"), Self.notes)
+        model.librarySheet = .progress
+
+        // The Mac is disconnected in Settings while the Library stays open.
+        enrolment.key = nil
+        model.enrolmentChanged()
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertNil(model.sidebarFooter)
+        XCTAssertFalse(model.canExport)
+        XCTAssertNil(model.defaultDestination(forFolderId: "f_math"))
+        XCTAssertNil(model.librarySheet)
+        XCTAssertEqual(model.singleExport, .idle)
+        XCTAssertFalse(model.isWorking)
+
+        // An action from the Library now asks nothing and says the Mac is not connected.
+        await model.startExportAll(mode: .mirror, destination: nil, unmapped: .default, includeTranscript: false)
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertNil(model.progress)
+
+        // A different account, with its own folder and its own run.
+        let other = F.ref("d_b", "B Notes")
+        let b = FakeDrive()
+        await b.seed(connection: GoogleConnection(
+            status: .active, email: "other@example.com", connectedAt: Date(timeIntervalSince1970: 0),
+            defaultFolder: other
+        ))
+        await b.seedFolders([other])
+        let run = Self.run("r_b", status: .running, counts: Self.counts(total: 4, done: 3), active: true)
+        await b.seedActive([run])
+        await b.seedRun(ExportRunDetail(run: Self.run("r_b", counts: Self.counts(total: 4, done: 4)), items: []))
+        enrolment.drives["key_b"] = b
+        enrolment.key = "key_b"
+        model.enrolmentChanged()
+        XCTAssertEqual(model.connection, .unknown, "nothing of either account before the first read")
+
+        await model.refresh()
+        XCTAssertEqual(model.connection.googleConnection?.email, "other@example.com")
+        XCTAssertEqual(model.driveFolders, [other])
+        XCTAssertTrue(model.mappings.isEmpty)
+        XCTAssertEqual(model.defaultDestination(forFolderId: "f_math"), other)
+        XCTAssertTrue(model.canExport)
+        XCTAssertEqual(model.progress?.counts.total, 4)
+        await model.settle()
+        XCTAssertEqual(model.progress?.counts.done, 4)
+        XCTAssertNil(model.sidebarFooter)
+        let asked = await enrolment.drives["key_a"]!.calls
+        XCTAssertFalse(asked.contains { $0.contains("r_b") })
+    }
+
+    /// A destination chosen for one account, still in a view's hands when the next account is
+    /// there, is refused in the model: nothing is sent for it.
+    func testADestinationFromAnotherAccountIsNotSent() async {
+        let drive = FakeDrive()
+        await drive.seed(connection: Self.connection())
+        await drive.seedFolders([Self.notes])
+        await drive.seedStart("bulk", Self.run("r1", counts: Self.counts(total: 0)))
+        await drive.seedStart("c1", Self.run("r_s", kind: .single, counts: Self.counts(total: 1)))
+        let model = makeModel(drive)
+        await model.refresh()
+        let foreign = F.ref("d_from_before", "Old Account Notes")
+        let before = await drive.calls
+
+        await model.startExportAll(mode: .mirror, destination: foreign, unmapped: .default, includeTranscript: false)
+        XCTAssertNil(model.progress)
+        XCTAssertEqual(model.notice, DriveExportText.message(for: .destinationMissing))
+        await model.startSingleExport(captureId: "c1", destination: foreign, includeTranscript: false)
+        XCTAssertEqual(model.singleExport, .failed(DriveExportText.message(for: .destinationMissing)))
+        await model.setDefaultFolder(foreign)
+        await model.setMapping(folderId: "f_math", to: foreign)
+        await model.createMapping(folderId: "f_math", name: "MATH 2010", parent: foreign)
+
+        let after = await drive.calls
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(model.defaultFolder, Self.notes)
+        XCTAssertFalse(model.isWorking)
+    }
+
+    /// A folder the Picker just answered is a destination of this account even before the
+    /// folder list has it (that read can fail).
+    func testAPickedDestinationIsKnownEvenWhenTheFolderListFails() async {
+        let drive = FakeDrive()
+        await drive.seed(connection: Self.connection())
+        let picked = F.ref("d_picked", "Picked")
+        await drive.seedSession("s_pick_dest", GoogleSessionResult(status: .ok, error: nil, folders: [picked]))
+        await drive.seedStart("bulk", Self.run("r1", counts: Self.counts(total: 0)))
+        await drive.seedRun(ExportRunDetail(run: Self.run("r1", counts: Self.counts(total: 0)), items: []))
+        await drive.seedFailingFolderReads()
+        let model = makeModel(drive)
+        await model.refresh()
+
+        let answer = await model.pickDestination()
+        XCTAssertEqual(answer, picked)
+        await model.startExportAll(mode: .mirror, destination: answer, unmapped: .default, includeTranscript: false)
+        await model.settle()
+        let requests = await drive.startedRequests
+        XCTAssertEqual(requests, [.bulk(mode: .mirror, destination: "d_picked")])
+    }
+
+    /// A destination Picker left open by the former account answers nothing to its sheet.
+    func testADestinationPickerLeftOpenByTheFormerAccountAnswersNothing() async {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection())
+        await old.seedSession("s_pick_dest", GoogleSessionResult(
+            status: .ok, error: nil, folders: [F.ref("d_picked", "Picked")]
+        ))
+        let enrolment = Enrolment(old)
+        let model = makeModel(enrolment)
+        await model.refresh()
+        enrolment.holdsBrowser = true
+        let picker = Task { await model.pickDestination() }
+        await wait("the picker to open") { enrolment.browserGate != nil }
+
+        enrolment.current = nil
+        model.enrolmentChanged()
+        let before = await old.calls
+        enrolment.browserGate?.resume()
+        let answer = await picker.value
+
+        XCTAssertNil(answer)
+        let after = await old.calls
+        XCTAssertEqual(after, before, "the session was read with the old key")
+    }
+
+    /// Disconnecting Google Drive is the Google account going: the same whole reset, on the
+    /// same device key. A single export still being followed stops writing its state, sheets
+    /// are dismissed, and Murmur's own folders (not Google's) stay.
+    func testDisconnectingGoogleResetsEverythingReadFromItsDrive() async throws {
+        let drive = await busyAccount(run: "r_a", total: 10)
+        await drive.seedStart("c1", Self.run("r_s", kind: .single, status: .running, counts: Self.counts(total: 1), active: true))
+        await drive.seedRun(ExportRunDetail(
+            run: Self.run("r_s", kind: .single, status: .running, counts: Self.counts(total: 1), active: true),
+            items: []
+        ))
+        let enrolment = Enrolment(drive)
+        enrolment.library = FakeLibrary(folders: [Self.math])
+        let model = makeModel(enrolment, sleep: Self.slowly)
+        await model.refresh()
+        await model.startSingleExport(captureId: "c1", destination: nil, includeTranscript: false)
+        guard case .running = model.singleExport else { return XCTFail("\(model.singleExport)") }
+        model.librarySheet = .exportAll
+        let generation = model.accountGeneration
+
+        await model.disconnect()
+
+        XCTAssertEqual(model.connection, .notConnected)
+        XCTAssertNil(model.progress)
+        XCTAssertEqual(model.singleExport, .idle)
+        XCTAssertTrue(model.driveFolders.isEmpty)
+        XCTAssertTrue(model.mappings.isEmpty)
+        XCTAssertEqual(model.murmurFolders, [Self.math])
+        XCTAssertNil(model.librarySheet)
+        XCTAssertFalse(model.isWorking)
+        XCTAssertNotEqual(model.accountGeneration, generation)
+        try await Task.sleep(for: .milliseconds(20))
+        let quiet = try await isQuiet(drive)
+        XCTAssertTrue(quiet, "an export of the disconnected Google account is still being polled")
+        XCTAssertEqual(model.singleExport, .idle)
+    }
+
+    /// The menu command sets the sheet before any Drive screen has looked at the enrolment.
+    /// The first look is not a change of account and must not dismiss it; nor is connecting a
+    /// Mac that had no account, whose sheet holds no choice.
+    func testTheFirstLookAndAFirstAccountDismissNoSheet() async {
+        let enrolment = KeyedEnrolment()
+        let a = FakeDrive()
+        await a.seed(connection: Self.connection())
+        enrolment.drives["key_a"] = a
+        let model = makeModel(enrolment)
+        model.librarySheet = .exportAll
+
+        await model.refresh()
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertEqual(model.librarySheet, .exportAll)
+
+        enrolment.key = "key_a"
+        await model.refresh()
+        XCTAssertEqual(model.connection, .connected(Self.connection()))
+        XCTAssertEqual(model.librarySheet, .exportAll)
+    }
+
+    /// A refresh that a newer one replaced, on the same account, lands nothing and reads on no
+    /// further.
+    func testARefreshReplacedByANewerOneStopsReading() async {
+        let drive = FakeDrive()
+        await drive.seed(connection: Self.connection())
+        await drive.holdNextConnection()
+        let model = makeModel(drive)
+        let slow = Task { await model.refresh() }
+        await wait("the slow read") { await drive.isHoldingConnection }
+
+        await model.refresh()
+        let before = await drive.calls
+        await drive.releaseConnection()
+        await slow.value
+        let after = await drive.calls
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(model.connection, .connected(Self.connection()))
+    }
+
+    /// A folder export in flight when the account goes starts no further lecture.
+    func testAFolderExportStartsNoMoreLecturesOnceTheAccountGoes() async throws {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection())
+        for id in ["l1", "l2", "l3"] {
+            await old.seedStart(id, Self.run("r_\(id)", kind: .single, status: .pending, counts: Self.counts(total: 1), active: true))
+            await old.seedRun(ExportRunDetail(
+                run: Self.run("r_\(id)", kind: .single, counts: Self.counts(total: 1, done: 1)),
+                items: [Self.item("i_\(id)", status: .done)]
+            ))
+        }
+        let enrolment = Enrolment(old)
+        enrolment.library = FakeLibrary(
+            folders: [Self.math], captures: [Self.lecture("l1"), Self.lecture("l2"), Self.lecture("l3")]
+        )
+        let model = makeModel(enrolment)
+        await model.refresh()
+
+        await old.hold("start")
+        await model.startExportFolder(Self.math, includeTranscript: false)
+        await wait("the first lecture's request") { await old.isHolding("start") }
+        enrolment.current = nil
+        model.enrolmentChanged()
+        await old.release("start")
+        try await Task.sleep(for: .milliseconds(30))
+
+        let started = await old.startedRequests
+        XCTAssertEqual(started, [.single(captureId: "l1")])
+        let calls = await old.calls
+        XCTAssertFalse(calls.contains { $0.hasPrefix("export:") }, "\(calls)")
+        XCTAssertNil(model.progress)
     }
 
     func testNoConnectionIsNotConnected() async {
@@ -743,9 +1296,11 @@ final class DriveSettingsModelTests: XCTestCase {
             run: Self.run("r_s", kind: .single, counts: Self.counts(total: 1, done: 1)),
             items: [Self.item("s", status: .done)]
         ))
+        // A Drive folder this account is known to have: a destination is one of those.
+        let other = F.ref("d_other", "Other")
+        await drive.seedFolders([other])
         let model = makeModel(drive)
         await model.refresh()
-        let other = F.ref("d_other", "Other")
 
         await model.startSingleExport(captureId: "c1", destination: other, includeTranscript: true)
         await model.settle()
