@@ -157,7 +157,7 @@ public actor CaptureFinisher {
     /// The latest name and folder chosen for each recording still being made. Nil on the Mac and
     /// in tests that predate it: adoption then invents a plan, as it always did.
     private let plans: RecordingPlanStore?
-    /// Recordings the student discarded. Never adopted; their deletion is retried here.
+    /// Recordings the student discarded. Never adopted; their discards are finished here.
     private let discards: DiscardedRecordings?
     private let host: (any ContinuedTranscriptionHost)?
     private let betweenChunks: @Sendable () async throws -> Void
@@ -587,9 +587,9 @@ public actor CaptureFinisher {
     /// 3. it is being transcribed by this process → not an orphan, its entry already exists and
     ///    a pass is filling it in.
     ///
-    /// A discarded recording is excluded by the first rule of all — it has no audio, because
-    /// discarding deletes it — so it can never be adopted. That is the guarantee the discard
-    /// button makes, and it survives this unchanged: nothing here ever recreates a file.
+    /// A discarded recording is never adopted: its marker is in the same directory listing as its
+    /// audio, and a marked id is excluded whether or not the audio could be removed yet. See
+    /// `DiscardedRecordings`.
     ///
     /// The one case this cannot distinguish is a recording that synced successfully and whose
     /// audio deletion then failed — a failed `unlink`, which is close to unheard of. Re-adopting
@@ -601,31 +601,27 @@ public actor CaptureFinisher {
     /// Returns what it adopted, so a caller can say something and a test can assert on it.
     @discardableResult
     public func adoptOrphans(excluding busy: Set<UUID> = []) async -> [UUID] {
-        let names = (try? FileManager.default.contentsOfDirectory(
-            atPath: recordingsDirectory.path
-        )) ?? []
+        await completeDiscards()
         let queued = Set(await queue.pending().map(\.payload.clientId))
-        // A discarded recording is never adopted, whether or not its audio could be removed yet.
-        // Its deletion is retried on every pass; the marker goes once nothing of it is left.
-        let discarded = discards?.marked() ?? []
-        for id in discarded where !busy.contains(id) {
-            discards?.finish(id, recordingsDirectory: recordingsDirectory)
-            plans?.remove(for: id)
-        }
+        // One listing, taken after the awaits above, for the audio and the discard markers
+        // together. If it fails nothing is known to exist, so nothing is adopted and nothing is
+        // removed; the next pass tries again.
+        guard let names = recordingNames() else { return [] }
         let candidates = OrphanedRecordings.identify(
-            fileNames: names, queued: queued, busy: busy.union(inFlight).union(discarded)
+            fileNames: names, queued: queued,
+            busy: busy.union(inFlight).union(DiscardedRecordings.marked(in: names))
         )
-        // A plan only matters for audio still waiting for an outbox entry, or a live recording.
-        // Any other plan (the recording never started, was discarded, or is already queued)
-        // creates nothing and goes.
-        let withAudio = Set(names.compactMap(RecordingFile.clientId(forFileName:)))
-        plans?.prune(keeping: withAudio.subtracting(queued).subtracting(discarded).union(busy))
 
         var adopted: [UUID] = []
         for id in candidates {
-            guard let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory) else {
-                continue
-            }
+            // Listed again for each recording, immediately before its entry is written: the
+            // enqueue below suspends, so the listing above is old news for every candidate after
+            // the first. A recording discarded or removed in the meantime is not adopted.
+            guard let fresh = recordingNames(),
+                  !DiscardedRecordings.marked(in: fresh).contains(id),
+                  fresh.contains(where: { RecordingFile.clientId(forFileName: $0) == id }),
+                  let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory)
+            else { continue }
             // The file's creation date, because it is the only record of when the lecture
             // happened that survived: the session that knew `startedAt` died with the process.
             // It is right to within the time it took the recorder to create the file.
@@ -662,7 +658,64 @@ public actor CaptureFinisher {
                 continue
             }
         }
+        // A plan an earlier process left for a recording with no audio creates nothing and goes.
+        // Checked per plan at the moment of removal, never from the listings above.
+        let directory = recordingsDirectory
+        plans?.prune(whereAudioIsConfirmedAbsent: { id in
+            RecordingFile.possibleURLs(for: id, in: directory)
+                .allSatisfy(ConfirmedAbsence.isConfirmed(of:))
+        })
         return adopted
+    }
+
+    /// The recordings directory as it is now, or nil when it cannot be listed.
+    private func recordingNames() -> [String]? {
+        try? FileManager.default.contentsOfDirectory(atPath: recordingsDirectory.path)
+    }
+
+    // MARK: - Discards
+
+    /// Throw away a recording that is in the outbox: its entry, its audio and its stored plan.
+    ///
+    /// The marker first. Removing the entry and then the audio left a window (the app killed
+    /// between the two, or an audio file that would not go) in which the audio had no entry, and
+    /// the next adoption brought the discarded recording back. With the marker written first,
+    /// every later step can fail or be interrupted and `completeDiscards` finishes the job.
+    ///
+    /// Throws when the marker cannot be written, and then nothing has been removed: the recording
+    /// is still in the outbox, exactly as it was.
+    public func discardWaiting(_ clientId: UUID) async throws {
+        guard let discards else {
+            await queue.remove(clientId)
+            RecordingFile.removeAll(for: clientId, in: recordingsDirectory)
+            return
+        }
+        try discards.mark(clientId)
+        await complete(clientId, with: discards)
+    }
+
+    /// Finish every discard that was written down and not completed: the app was killed part-way,
+    /// or the audio could not be removed at the time.
+    ///
+    /// Run before adoption and before the outbox is drained, so a recording whose discard was
+    /// committed is neither adopted nor sent.
+    public func completeDiscards() async {
+        guard let discards, let names = recordingNames() else { return }
+        for id in DiscardedRecordings.marked(in: names) {
+            await complete(id, with: discards)
+        }
+    }
+
+    /// One discard, in the order that keeps the marker until nothing is left to come back: the
+    /// outbox entry, then the audio, then (inside `finish`) the marker.
+    private func complete(_ id: UUID, with discards: DiscardedRecordings) async {
+        await queue.remove(id)
+        plans?.remove(for: id)
+        // The queue does not report a failed removal, so look. While an entry is still there the
+        // marker and the audio stay, and the next pass tries again.
+        let stillQueued = await queue.pending().contains { $0.payload.clientId == id }
+        guard !stillQueued else { return }
+        discards.finish(id)
     }
 }
 

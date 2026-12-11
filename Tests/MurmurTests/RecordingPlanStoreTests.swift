@@ -44,18 +44,78 @@ final class RecordingPlanStoreTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
-        for dir in [plansDirectory!, audioDirectory!] {
+        for dir in [plansDirectory!, audioDirectory!, queueDirectory!] {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
+                chflags(dir.appendingPathComponent(name).path, 0)
+            }
         }
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func makeReadOnly(_ dir: URL) throws {
-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+    private func setMode(_ mode: Int, _ dir: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: dir.path)
     }
 
-    private func makeWritable(_ dir: URL) throws {
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+    /// Listed and read, but nothing in it can be created, replaced or removed.
+    private func makeReadOnly(_ dir: URL) throws { try setMode(0o555, dir) }
+
+    /// Files in it can be reached by name, but it cannot be listed.
+    private func makeUnlistable(_ dir: URL) throws { try setMode(0o300, dir) }
+
+    /// Nothing in it can be looked at or touched; the files are still there.
+    private func makeInaccessible(_ dir: URL) throws { try setMode(0o000, dir) }
+
+    private func makeWritable(_ dir: URL) throws { try setMode(0o755, dir) }
+
+    /// The file cannot be removed, replaced or written, whatever its directory allows.
+    private func makeImmutable(_ url: URL) { XCTAssertEqual(chflags(url.path, UInt32(UF_IMMUTABLE)), 0) }
+    private func makeMutable(_ url: URL) { XCTAssertEqual(chflags(url.path, 0), 0) }
+
+    private func planURL(for id: UUID) -> URL {
+        plansDirectory.appendingPathComponent("\(id.uuidString.lowercased()).plan.json")
+    }
+
+    private func markerURL(for id: UUID) -> URL {
+        audioDirectory.appendingPathComponent("\(id.uuidString.lowercased()).discarded")
+    }
+
+    private func isMarked(_ id: UUID) -> Bool {
+        FileManager.default.fileExists(atPath: markerURL(for: id).path)
+    }
+
+    private var discards: DiscardedRecordings { DiscardedRecordings(recordingsDirectory: audioDirectory) }
+
+    private func makeQueue() -> SyncQueue {
+        SyncQueue(directory: queueDirectory, client: NoNetworkClient())
+    }
+
+    private func makeFinisher(
+        _ queue: SyncQueue, plans: RecordingPlanStore? = nil,
+        adopting adoption: CaptureFinisher.Adoption = .lecture
+    ) -> CaptureFinisher {
+        CaptureFinisher(
+            queue: queue, pipeline: PlanStubPipeline(), recordingsDirectory: audioDirectory,
+            adopting: adoption, plans: plans, discards: discards
+        )
+    }
+
+    private func enqueue(_ id: UUID, in queue: SyncQueue) async throws {
+        try await queue.enqueueAwaitingTranscription(CapturePayload(
+            clientId: id, type: .lecture, title: "Waiting",
+            startedAt: Date(timeIntervalSince1970: 1_000), durationSeconds: 60,
+            transcript: .notYetTranscribed
+        ))
+    }
+
+    private func queuedIds(_ queue: SyncQueue) async -> [UUID] {
+        await queue.pending().map(\.payload.clientId)
+    }
+
+    /// Two ids whose audio files sort in this order, so adoption reaches `first` first.
+    private func orderedIds() -> (first: UUID, second: UUID) {
+        let pair = [UUID(), UUID()].sorted { $0.uuidString.lowercased() < $1.uuidString.lowercased() }
+        return (pair[0], pair[1])
     }
 
     private func writeAudio(for id: UUID) throws -> URL {
@@ -114,62 +174,243 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertEqual(store.plan(for: id, otherwise: older), newer)
     }
 
+    // MARK: - The plan store when the disk refuses
+
+    /// Review finding 4: the first plan was written, the update could be neither written nor
+    /// unlinked (the directory refuses both). After a restart the superseded plan was still read.
+    /// It is emptied in place instead, so a later process finds no plan.
+    func testASupersededPlanDoesNotSurviveARestartWhenWriteAndUnlinkFail() throws {
+        let id = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
+
+        try makeReadOnly(plansDirectory)
+        XCTAssertThrowsError(
+            try store.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
+        ) { error in
+            XCTAssertEqual((error as? RecordingPlanStore.SaveFailure)?.olderPlanRemains, false)
+        }
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertEqual(store.plan(for: id)?.filing, .folder("folder-b"), "this process keeps the newest")
+    }
+
+    /// The one case no store can close: the file can be neither replaced, removed nor emptied.
+    /// The save says so, and this process still files under the newest choice.
+    func testAnOlderPlanThatCannotBeChangedAtAllIsReported() throws {
+        let id = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
+        makeImmutable(planURL(for: id))
+        defer { makeMutable(planURL(for: id)) }
+
+        XCTAssertThrowsError(
+            try store.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
+        ) { error in
+            XCTAssertEqual((error as? RecordingPlanStore.SaveFailure)?.olderPlanRemains, true)
+        }
+        XCTAssertEqual(store.plan(for: id)?.filing, .folder("folder-b"))
+        XCTAssertFalse(store.remove(for: id), "a removal that did not happen is reported")
+    }
+
+    /// Cannot write at all (no plan on disk yet): the save throws, nothing is left behind.
+    func testAFirstSaveThatCannotBeWrittenLeavesNoPlanOnDisk() throws {
+        let id = UUID()
+        try FileManager.default.createDirectory(at: plansDirectory, withIntermediateDirectories: true)
+        try makeReadOnly(plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory)
+        XCTAssertThrowsError(try store.save(CapturePlan(title: "Optics"), for: id))
+        XCTAssertEqual(store.plan(for: id), CapturePlan(title: "Optics"))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+    }
+
+    /// A removal the directory refuses still leaves nothing a later process can read.
+    func testARemovalTheDirectoryRefusesStillInvalidatesThePlan() throws {
+        let id = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        try store.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        try makeReadOnly(plansDirectory)
+        XCTAssertTrue(store.remove(for: id))
+        XCTAssertNil(store.plan(for: id))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+    }
+
+    /// Cannot read, half a file, an empty file: each reads as no plan, never as an error and never
+    /// as some other plan.
+    func testAPlanThatCannotBeReadOrDecodedIsNoPlan() throws {
+        let unreadable = UUID(), torn = UUID(), empty = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        for id in [unreadable, torn, empty] {
+            try store.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: planURL(for: unreadable).path)
+        let whole = try Data(contentsOf: planURL(for: torn))
+        try whole.prefix(whole.count / 2).write(to: planURL(for: torn))
+        try Data().write(to: planURL(for: empty))
+
+        let relaunched = RecordingPlanStore(directory: plansDirectory)
+        XCTAssertNil(relaunched.plan(for: unreadable))
+        XCTAssertNil(relaunched.plan(for: torn))
+        XCTAssertNil(relaunched.plan(for: empty))
+    }
+
+    /// A recording whose plan cannot be read is still adopted, under the suggested name. Losing
+    /// the folder choice is the price of not losing the recording.
+    func testAnOrphanWhosePlanCannotBeReadIsStillAdopted() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        try RecordingPlanStore(directory: plansDirectory)
+            .save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        try Data("{".utf8).write(to: planURL(for: id))
+
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory))
+            .adoptOrphans()
+        XCTAssertEqual(adopted, [id])
+        let entry = await queue.pending().first
+        XCTAssertEqual(entry?.filing, .unchanged)
+        XCTAssertFalse(entry?.payload.title.isEmpty ?? true)
+    }
+
     // MARK: - Pruning
 
-    /// A plan with no audio beside it (the recording never started, or was discarded) creates
-    /// nothing and is removed. A plan for audio still waiting, or for the live recording, stays.
-    func testPlanOnlyRecordsArePrunedOnAdoption() async throws {
+    /// A plan an earlier process left for a recording with no audio creates nothing and is
+    /// removed. A plan for audio that is still there stays.
+    func testPlansLeftForRecordingsWithNoAudioArePruned() async throws {
         let planOnly = UUID()
         let live = UUID()
-        let queued = UUID()
         _ = try writeAudio(for: live)
-        _ = try writeAudio(for: queued)
-        let plans = RecordingPlanStore(directory: plansDirectory)
-        try plans.save(CapturePlan(title: "Never recorded"), for: planOnly)
-        try plans.save(CapturePlan(title: "Live", filing: .folder("f")), for: live)
-        try plans.save(CapturePlan(title: "Queued"), for: queued)
+        let earlier = RecordingPlanStore(directory: plansDirectory)
+        try earlier.save(CapturePlan(title: "Never recorded"), for: planOnly)
+        try earlier.save(CapturePlan(title: "Live", filing: .folder("f")), for: live)
 
-        let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
-        try await queue.enqueueAwaitingTranscription(CapturePayload(
-            clientId: queued, type: .lecture, title: "Queued",
-            startedAt: Date(timeIntervalSince1970: 1_000), durationSeconds: 60,
-            transcript: .notYetTranscribed
-        ))
-        let finisher = CaptureFinisher(
-            queue: queue, pipeline: PlanStubPipeline(), recordingsDirectory: audioDirectory,
-            plans: plans
-        )
-        let adopted = await finisher.adoptOrphans(excluding: [live])
+        // A new process.
+        let adopted = await makeFinisher(makeQueue(), plans: RecordingPlanStore(directory: plansDirectory))
+            .adoptOrphans(excluding: [live])
 
         XCTAssertTrue(adopted.isEmpty)
         let reread = RecordingPlanStore(directory: plansDirectory)
         XCTAssertNil(reread.plan(for: planOnly))
-        XCTAssertNil(reread.plan(for: queued))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: planURL(for: planOnly).path))
         XCTAssertEqual(reread.plan(for: live), CapturePlan(title: "Live", filing: .folder("f")))
     }
 
-    // MARK: - Discard
+    /// Review finding 3, first half: the audio listing was taken before an await, so a plan saved
+    /// meanwhile (for a recording that started after the listing) was pruned as having no audio.
+    /// A plan this process saved is never pruned, whatever any listing says.
+    func testAPlanThisProcessSavedIsNeverPruned() async throws {
+        let id = UUID()
+        let plans = RecordingPlanStore(directory: plansDirectory)
+        try plans.save(CapturePlan(title: "Just started", filing: .folder("f")), for: id)
 
-    /// The review's case: the unlink after a discard failed (or the app died first), so the audio
-    /// survived, and the next adoption brought the discarded recording back.
+        _ = await makeFinisher(makeQueue(), plans: plans).adoptOrphans()
+
+        XCTAssertEqual(
+            RecordingPlanStore(directory: plansDirectory).plan(for: id),
+            CapturePlan(title: "Just started", filing: .folder("f"))
+        )
+    }
+
+    /// Review finding 3, second half: an unreadable recordings directory was read as "no audio",
+    /// and every plan was pruned. Not being able to look is not absence.
+    func testAnUnreadableRecordingsDirectoryPrunesNothing() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        try RecordingPlanStore(directory: plansDirectory)
+            .save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        let relaunched = RecordingPlanStore(directory: plansDirectory)
+        let finisher = makeFinisher(makeQueue(), plans: relaunched)
+
+        for refuse in [makeUnlistable, makeInaccessible] {
+            try refuse(audioDirectory)
+            let adopted = await finisher.adoptOrphans()
+            try makeWritable(audioDirectory)
+            XCTAssertTrue(adopted.isEmpty)
+            XCTAssertEqual(
+                RecordingPlanStore(directory: plansDirectory).plan(for: id),
+                CapturePlan(title: "Optics", filing: .folder("f"))
+            )
+        }
+        // The check itself, with the directory inaccessible: no audio is not confirmed.
+        try makeInaccessible(audioDirectory)
+        relaunched.prune(whereAudioIsConfirmedAbsent: { id in
+            RecordingFile.possibleURLs(for: id, in: self.audioDirectory)
+                .allSatisfy(ConfirmedAbsence.isConfirmed(of:))
+        })
+        try makeWritable(audioDirectory)
+        XCTAssertNotNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+
+        // Once it can be read again the recording is adopted under its plan: nothing was lost.
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue, plans: relaunched).adoptOrphans()
+        XCTAssertEqual(adopted, [id])
+        let entry = await queue.pending().first
+        XCTAssertEqual(entry?.filing, .folder("f"))
+    }
+
+    /// Plans that cannot be listed, or cannot be removed, are left alone without harm.
+    func testPruningThatCannotListOrRemoveLeavesPlansAlone() throws {
+        let id = UUID()
+        try RecordingPlanStore(directory: plansDirectory).save(CapturePlan(title: "Optics"), for: id)
+        let relaunched = RecordingPlanStore(directory: plansDirectory)
+
+        try makeUnlistable(plansDirectory)
+        relaunched.prune(whereAudioIsConfirmedAbsent: { _ in true })
+        try makeReadOnly(plansDirectory)
+        relaunched.prune(whereAudioIsConfirmedAbsent: { _ in true })
+        try makeWritable(plansDirectory)
+        XCTAssertEqual(relaunched.plan(for: id), CapturePlan(title: "Optics"))
+
+        relaunched.prune(whereAudioIsConfirmedAbsent: { _ in false })
+        XCTAssertEqual(relaunched.plan(for: id), CapturePlan(title: "Optics"))
+        relaunched.prune(whereAudioIsConfirmedAbsent: { _ in true })
+        XCTAssertNil(relaunched.plan(for: id))
+    }
+
+    // MARK: - Discard markers
+
+    func testFinishingADiscardRemovesTheAudioAndTheMarker() throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        try discards.mark(id)
+        XCTAssertTrue(isMarked(id))
+        XCTAssertEqual(DiscardedRecordings.marked(in: try FileManager.default.contentsOfDirectory(atPath: audioDirectory.path)), [id])
+        XCTAssertNil(RecordingFile.clientId(forFileName: markerURL(for: id).lastPathComponent),
+                     "a marker is never mistaken for audio")
+
+        XCTAssertEqual(discards.finish(id), .complete)
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(isMarked(id))
+        XCTAssertEqual(discards.finish(id), .complete, "repeating a finished discard is harmless")
+    }
+
+    /// Cannot write the marker: the discard is refused, and the audio is untouched.
+    func testAMarkerThatCannotBeWrittenRefusesTheDiscard() throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        try makeReadOnly(audioDirectory)
+        XCTAssertThrowsError(try discards.mark(id))
+        try makeWritable(audioDirectory)
+        XCTAssertFalse(isMarked(id))
+        XCTAssertNotNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+    }
+
+    /// The unlink after a discard failed (or the app died first), so the audio survived, and the
+    /// next adoption brought the discarded recording back.
     func testADiscardedRecordingWhoseAudioSurvivedIsNeverAdopted() async throws {
         let id = UUID()
         _ = try writeAudio(for: id)
-        let discards = DiscardedRecordings(directory: root.appendingPathComponent("Discarded"))
         try discards.mark(id)
 
         // The unlink fails: the recordings directory cannot be written.
         try makeReadOnly(audioDirectory)
-        let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
-        let finisher = CaptureFinisher(
-            queue: queue, pipeline: PlanStubPipeline(), recordingsDirectory: audioDirectory,
-            discards: discards
-        )
+        XCTAssertEqual(discards.finish(id), .audioRemains)
+        let queue = makeQueue()
+        let finisher = makeFinisher(queue)
         var adopted = await finisher.adoptOrphans()
         XCTAssertTrue(adopted.isEmpty)
         var pending = await queue.pending()
         XCTAssertTrue(pending.isEmpty)
-        XCTAssertTrue(discards.isMarked(id), "the marker stays until the audio is really gone")
+        XCTAssertTrue(isMarked(id), "the marker stays until the audio is really gone")
 
         // A later pass, once the file can be removed, finishes the discard and drops the marker.
         try makeWritable(audioDirectory)
@@ -178,19 +419,258 @@ final class RecordingPlanStoreTests: XCTestCase {
         pending = await queue.pending()
         XCTAssertTrue(pending.isEmpty)
         XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
-        XCTAssertFalse(discards.isMarked(id))
+        XCTAssertFalse(isMarked(id))
     }
 
-    func testFinishingADiscardRemovesTheAudioAndTheMarker() throws {
+    /// Review finding 1: markers that could not be listed were read as "no markers", and the
+    /// discarded recording was adopted. The markers are now in the same listing as the audio:
+    /// when it cannot be read, nothing is adopted and nothing is deleted; when it can, a
+    /// recording that is not discarded is adopted (not lost) and the discarded one is not.
+    func testWhenTheMarkersCannotBeListedNothingIsAdoptedOrDeleted() async throws {
+        let discarded = UUID(), orphan = UUID()
+        _ = try writeAudio(for: discarded)
+        _ = try writeAudio(for: orphan)
+        try discards.mark(discarded)
+        let queue = makeQueue()
+        let finisher = makeFinisher(queue)
+
+        for refuse in [makeUnlistable, makeInaccessible] {
+            try refuse(audioDirectory)
+            let adopted = await finisher.adoptOrphans()
+            try makeWritable(audioDirectory)
+            XCTAssertTrue(adopted.isEmpty)
+            let ids = await queuedIds(queue)
+            XCTAssertTrue(ids.isEmpty)
+            XCTAssertTrue(isMarked(discarded))
+            XCTAssertNotNil(RecordingFile.existingURL(for: orphan, in: audioDirectory))
+        }
+
+        let adopted = await finisher.adoptOrphans()
+        XCTAssertEqual(adopted, [orphan])
+        XCTAssertNil(RecordingFile.existingURL(for: discarded, in: audioDirectory))
+        XCTAssertFalse(isMarked(discarded))
+    }
+
+    /// Review finding 2: audio that could not be looked at was read as gone, and its marker was
+    /// cleared while the file still existed.
+    func testAMarkerIsKeptWhileItsAudioCannotBeReached() throws {
         let id = UUID()
         _ = try writeAudio(for: id)
-        let discards = DiscardedRecordings(directory: root.appendingPathComponent("Discarded"))
         try discards.mark(id)
-        XCTAssertTrue(DiscardedRecordings(directory: discards.directory).isMarked(id))
 
-        XCTAssertTrue(discards.finish(id, recordingsDirectory: audioDirectory))
+        try makeInaccessible(audioDirectory)
+        let outcome = discards.finish(id)
+        try makeWritable(audioDirectory)
+
+        XCTAssertEqual(outcome, .audioRemains)
+        XCTAssertNotNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertTrue(isMarked(id), "marker cleared while the audio still exists")
+    }
+
+    /// An audio file that cannot be deleted in a directory that otherwise works.
+    func testAMarkerIsKeptWhileItsAudioCannotBeDeleted() async throws {
+        let id = UUID()
+        let audio = try writeAudio(for: id)
+        try discards.mark(id)
+        makeImmutable(audio)
+
+        XCTAssertEqual(discards.finish(id), .audioRemains)
+        XCTAssertTrue(isMarked(id))
+        let adopted = await makeFinisher(makeQueue()).adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty)
+        XCTAssertTrue(isMarked(id))
+
+        makeMutable(audio)
+        XCTAssertEqual(discards.finish(id), .complete)
+    }
+
+    /// Review finding 2, second half: a marker that could not be removed was reported as a
+    /// completed discard. It is reported as what it is, never adopts anything, and is retried.
+    func testAMarkerThatCannotBeRemovedIsReportedAndRetried() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        try discards.mark(id)
+        makeImmutable(markerURL(for: id))
+
+        XCTAssertEqual(discards.finish(id), .markerRemains)
         XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
-        XCTAssertFalse(discards.isMarked(id))
+        XCTAssertTrue(isMarked(id))
+
+        makeMutable(markerURL(for: id))
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue).adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty)
+        XCTAssertFalse(isMarked(id), "a marker left with no audio is cleared on the next pass")
+    }
+
+    /// Killed between the marker and anything else, and between the audio and the marker.
+    func testAnInterruptedLiveDiscardIsFinishedOnTheNextPass() async throws {
+        let markedOnly = UUID(), audioAlreadyGone = UUID()
+        _ = try writeAudio(for: markedOnly)
+        try discards.mark(markedOnly)
+        try discards.mark(audioAlreadyGone)
+        let plans = RecordingPlanStore(directory: plansDirectory)
+        try RecordingPlanStore(directory: plansDirectory)
+            .save(CapturePlan(title: "Discarded", filing: .folder("f")), for: markedOnly)
+
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue, plans: plans).adoptOrphans()
+
+        XCTAssertTrue(adopted.isEmpty)
+        let ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+        XCTAssertNil(RecordingFile.existingURL(for: markedOnly, in: audioDirectory))
+        XCTAssertFalse(isMarked(markedOnly))
+        XCTAssertFalse(isMarked(audioAlreadyGone))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: markedOnly))
+    }
+
+    /// A marker that appears between the first listing and the act: the second orphan is
+    /// discarded while the first is being adopted. Each is decided from a listing taken
+    /// immediately before its own entry is written.
+    func testARecordingMarkedWhileAnotherIsBeingAdoptedIsNotAdopted() async throws {
+        let (first, second) = orderedIds()
+        _ = try writeAudio(for: first)
+        _ = try writeAudio(for: second)
+        let discards = self.discards
+        let adoption = CaptureFinisher.Adoption(type: .lecture, source: .ios) { _ in
+            try? discards.mark(second)
+            return "Recovered"
+        }
+        let queue = makeQueue()
+        let finisher = makeFinisher(queue, adopting: adoption)
+
+        let adopted = await finisher.adoptOrphans()
+        XCTAssertEqual(adopted, [first])
+        let ids = await queuedIds(queue)
+        XCTAssertEqual(ids, [first])
+
+        _ = await finisher.adoptOrphans()
+        XCTAssertNil(RecordingFile.existingURL(for: second, in: audioDirectory))
+    }
+
+    /// Audio that disappears between the first listing and the act gets no entry.
+    func testAudioThatDisappearsWhileAnotherIsBeingAdoptedGetsNoEntry() async throws {
+        let (first, second) = orderedIds()
+        _ = try writeAudio(for: first)
+        let secondAudio = try writeAudio(for: second)
+        let adoption = CaptureFinisher.Adoption(type: .lecture, source: .ios) { _ in
+            try? FileManager.default.removeItem(at: secondAudio)
+            return "Recovered"
+        }
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue, adopting: adoption).adoptOrphans()
+        XCTAssertEqual(adopted, [first])
+        let ids = await queuedIds(queue)
+        XCTAssertEqual(ids, [first])
+    }
+
+    // MARK: - Discarding a recording that is waiting in the outbox
+
+    func testDiscardingAWaitingRecordingRemovesItsEntryAudioAndMarker() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let queue = makeQueue()
+        try await enqueue(id, in: queue)
+        let finisher = makeFinisher(queue)
+
+        try await finisher.discardWaiting(id)
+
+        var ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(isMarked(id))
+        let adopted = await finisher.adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty)
+        ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+    }
+
+    /// The same class of bug as the live discard: the entry went, the audio would not, and the
+    /// next adoption brought the discarded recording back.
+    func testAWaitingDiscardWhoseAudioWillNotGoNeverComesBack() async throws {
+        let id = UUID()
+        let audio = try writeAudio(for: id)
+        let queue = makeQueue()
+        try await enqueue(id, in: queue)
+        let finisher = makeFinisher(queue)
+        makeImmutable(audio)
+
+        try await finisher.discardWaiting(id)
+        var ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+        XCTAssertTrue(isMarked(id))
+
+        var adopted = await finisher.adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty, "a discarded waiting recording was adopted again")
+        ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+
+        makeMutable(audio)
+        adopted = await finisher.adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty)
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(isMarked(id))
+    }
+
+    /// Cannot write the marker: nothing is removed, the recording stays in the outbox.
+    func testAWaitingDiscardThatCannotBeMarkedRemovesNothing() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let queue = makeQueue()
+        try await enqueue(id, in: queue)
+        let finisher = makeFinisher(queue)
+
+        try makeReadOnly(audioDirectory)
+        do {
+            try await finisher.discardWaiting(id)
+            XCTFail("the discard went ahead without its marker")
+        } catch {}
+        try makeWritable(audioDirectory)
+
+        let ids = await queuedIds(queue)
+        XCTAssertEqual(ids, [id])
+        XCTAssertNotNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+    }
+
+    /// Killed between the marker and the entry's removal: the marker is the commit, so the next
+    /// pass (adoption, or the step before a drain) finishes the discard rather than sending it.
+    func testAWaitingDiscardKilledAfterItsMarkerIsFinishedBeforeAnythingIsSent() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let queue = makeQueue()
+        try await enqueue(id, in: queue)
+        try discards.mark(id)
+
+        await makeFinisher(queue).completeDiscards()
+
+        let ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(isMarked(id))
+    }
+
+    /// An outbox entry that cannot be removed keeps the marker (and the audio) for the next pass:
+    /// the marker never goes while something of the recording could still come back.
+    func testTheMarkerStaysWhileTheOutboxEntryCannotBeRemoved() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let queue = makeQueue()
+        try await enqueue(id, in: queue)
+        let finisher = makeFinisher(queue)
+
+        try makeReadOnly(queueDirectory)
+        try await finisher.discardWaiting(id)
+        XCTAssertTrue(isMarked(id))
+        var ids = await queuedIds(queue)
+        XCTAssertEqual(ids, [id])
+
+        try makeWritable(queueDirectory)
+        await finisher.completeDiscards()
+        ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(isMarked(id))
     }
 
     // MARK: - Orphan recovery

@@ -12,14 +12,20 @@ import Foundation
 ///
 /// **The newest choice always wins in the process that made it.** It is held in memory before the
 /// disk write is attempted, and `plan(for:)` reads memory first, so a failed write can never let
-/// an older plan on disk override it during a normal Stop. A failed write throws, so the caller
-/// knows the choice will not survive the process; the store also tries to remove the older file,
-/// so a later process falls back to the suggested name rather than to a superseded folder.
+/// an older plan on disk override it during a normal Stop.
 ///
-/// Lives beside the outbox, not inside the recordings directory, so nothing that lists recordings
-/// can mistake a plan for audio. A plan is removed once `CaptureFinisher` has written the outbox
-/// entry, which carries the name and filing from then on, when the recording is discarded, and by
-/// `prune` when it has no audio left to describe (a plan alone never creates a capture).
+/// **One small file per recording, replaced atomically.** A later process therefore reads either
+/// the last plan that was saved or nothing; it never reads half a plan (a file that does not
+/// decode is read as nothing). When a replace fails, the older file is invalidated (removed, or
+/// emptied in place when the directory refuses a removal), so a later process falls back to the
+/// suggested name rather than filing under a superseded folder. `SaveFailure.olderPlanRemains`
+/// is the one case no store can close: the volume refused the replace, the removal and the
+/// emptying, so nothing on disk could be changed at all.
+///
+/// Lives beside the outbox, not inside the recordings directory. A plan is removed once
+/// `CaptureFinisher` has written the outbox entry, which carries the name and filing from then on,
+/// and when the recording is discarded. `prune` clears what an earlier process left behind for
+/// recordings that no longer have audio (a plan alone never creates a capture).
 public final class RecordingPlanStore: @unchecked Sendable {
 
     public let directory: URL
@@ -43,10 +49,24 @@ public final class RecordingPlanStore: @unchecked Sendable {
         directory.appendingPathComponent("\(clientId.uuidString.lowercased())\(Self.suffix)")
     }
 
+    /// A save that did not reach the disk. The plan still wins in this process.
+    public struct SaveFailure: LocalizedError {
+        public let underlying: any Error
+        /// True when the older plan could be neither removed nor emptied, so a later process
+        /// would still read it. False when a later process will find no plan.
+        public let olderPlanRemains: Bool
+
+        public var errorDescription: String? {
+            olderPlanRemains
+                ? "\(underlying.localizedDescription) (an older plan is still on disk)"
+                : underlying.localizedDescription
+        }
+    }
+
     /// Record the latest plan for a recording. In memory first, then on disk.
     ///
-    /// Throws when the disk write fails. The plan still wins in this process; it will not survive
-    /// the process, and any older plan on disk is removed where possible.
+    /// Throws `SaveFailure` when the disk write fails. The plan still wins in this process; it
+    /// will not survive the process, and any older plan on disk is invalidated.
     public func save(_ plan: CapturePlan, for clientId: UUID) throws {
         lock.withLock { latest[clientId] = plan }
         do {
@@ -54,14 +74,20 @@ public final class RecordingPlanStore: @unchecked Sendable {
             let data = try JSONEncoder().encode(Stored(title: plan.title, filing: plan.filing))
             try data.write(to: url(for: clientId), options: .atomic)
         } catch {
-            try? FileManager.default.removeItem(at: url(for: clientId))
-            throw error
+            throw SaveFailure(underlying: error, olderPlanRemains: !invalidate(url(for: clientId)))
         }
     }
 
+    /// Make sure no later process reads a plan from this file: remove it, or, when the directory
+    /// refuses a removal but the file can still be written, empty it (an empty file does not
+    /// decode, so it reads as no plan). True unless both were refused.
+    private func invalidate(_ url: URL) -> Bool {
+        ConfirmedAbsence.unlink(url) || truncate(url.path, 0) == 0
+    }
+
     /// The latest plan for this recording: this process's newest choice, else the one saved on
-    /// disk, else nil (a recording started before this store existed, or one whose plan has
-    /// already gone into the outbox).
+    /// disk, else nil (a recording started before this store existed, one whose plan has already
+    /// gone into the outbox, or a file that cannot be read or does not decode).
     public func plan(for clientId: UUID) -> CapturePlan? {
         if let inMemory = lock.withLock({ latest[clientId] }) { return inMemory }
         guard let data = try? Data(contentsOf: url(for: clientId)),
@@ -76,20 +102,33 @@ public final class RecordingPlanStore: @unchecked Sendable {
         plan(for: clientId) ?? fallback()
     }
 
-    public func remove(for clientId: UUID) {
+    /// Forget the plan. False when the file could be neither removed nor emptied.
+    @discardableResult
+    public func remove(for clientId: UUID) -> Bool {
         lock.withLock { _ = latest.removeValue(forKey: clientId) }
-        try? FileManager.default.removeItem(at: url(for: clientId))
+        return invalidate(url(for: clientId))
     }
 
-    /// Remove every plan whose recording is not in `keep`: the ones with audio still waiting for
-    /// an outbox entry, and any live recording.
-    public func prune(keeping keep: Set<UUID>) {
-        lock.withLock { latest = latest.filter { keep.contains($0.key) } }
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names where name.hasSuffix(Self.suffix) {
-            guard let id = UUID(uuidString: String(name.dropLast(Self.suffix.count))),
-                  !keep.contains(id) else { continue }
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+    /// Remove plans an earlier process left for recordings that have no audio.
+    ///
+    /// Decides nothing from a snapshot. For each plan file, under the lock `save` takes:
+    ///
+    /// - a plan this process saved is never touched, so a plan written while a caller was
+    ///   suspended (a recording that has just started) cannot be removed here;
+    /// - any other plan goes only when `audioIsConfirmedAbsent` says so now, immediately before
+    ///   the removal. "Could not look" is not absence, so an unreadable recordings directory
+    ///   removes nothing.
+    ///
+    /// If the plans cannot be listed, nothing is removed.
+    public func prune(whereAudioIsConfirmedAbsent audioIsConfirmedAbsent: (UUID) -> Bool) {
+        lock.withLock {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path)
+            else { return }
+            for name in names where name.hasSuffix(Self.suffix) {
+                guard let id = UUID(uuidString: String(name.dropLast(Self.suffix.count))),
+                      latest[id] == nil, audioIsConfirmedAbsent(id) else { continue }
+                _ = ConfirmedAbsence.unlink(directory.appendingPathComponent(name))
+            }
         }
     }
 }

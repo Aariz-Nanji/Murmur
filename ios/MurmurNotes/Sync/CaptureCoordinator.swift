@@ -34,9 +34,10 @@ final class CaptureCoordinator {
     )
 
     /// Recordings the student discarded, marked before the discard is acknowledged so adoption
-    /// never brings one back. See `DiscardedRecordings`.
+    /// never brings one back. The markers sit in the recordings directory, beside the audio they
+    /// condemn. See `DiscardedRecordings`.
     static let discards = DiscardedRecordings(
-        directory: URL.documentsDirectory.appendingPathComponent("DiscardedRecordings", isDirectory: true)
+        recordingsDirectory: AudioRecorderService.recordingsDirectory
     )
 
     /// Nil until the device has been enrolled.
@@ -213,6 +214,10 @@ final class CaptureCoordinator {
     func drainPending() async -> DrainReport {
         guard let queue else { return DrainReport() }
 
+        // A discard that was committed and then interrupted is finished before anything is sent,
+        // so a recording the student discarded is never uploaded by a drain that got here first.
+        await finisher?.completeDiscards()
+
         let before = Set(await queue.pending().map(\.payload.clientId))
         let report = await queue.drain()
         let after = Set(await queue.pending().map(\.payload.clientId))
@@ -273,10 +278,19 @@ final class CaptureCoordinator {
     ///
     /// Both halves go, queue entry and audio, and there is nothing else: this is the complete set
     /// of what the phone holds for an unsynced capture.
+    ///
+    /// Through the same marker as a live discard, written first, so a kill between the two
+    /// removals or an audio file that will not go cannot let orphan adoption bring the recording
+    /// back. If the marker cannot be written nothing is removed and the row stays where it was.
+    /// See `CaptureFinisher.discardWaiting`.
     func discardWaiting(_ clientId: UUID) async {
-        guard let queue else { return }
-        await queue.remove(clientId)
-        Self.discardAudio(for: [clientId])
+        guard let finisher else { return }
+        do {
+            try await finisher.discardWaiting(clientId)
+        } catch {
+            murmurLog(.error, Log.app, "app",
+                      "could not record a discard, so the recording is kept: \(error.localizedDescription)")
+        }
         // Through the same broadcaster as everything else, so the library reloads by the one
         // mechanism it already has rather than by a second one invented for this.
         await SyncActivity.shared.publish(.capturesChanged)
@@ -313,7 +327,7 @@ final class CaptureCoordinator {
         Self.plans.remove(for: clientId)
         // Through the marker written before the discard was acknowledged: it goes only once no
         // file of this recording is left, and orphan adoption retries the deletion until then.
-        Self.discards.finish(clientId, recordingsDirectory: AudioRecorderService.recordingsDirectory)
+        Self.discards.finish(clientId)
     }
 
     /// Delete the audio for captures that no longer need it.
