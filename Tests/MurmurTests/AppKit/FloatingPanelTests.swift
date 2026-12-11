@@ -35,6 +35,66 @@ final class FloatingPanelTests: XCTestCase {
         XCTAssertNotEqual(HUDContentView.toggleHint(hotkey: "Right ⌥"), "tap to stop")
     }
 
+    // MARK: - Finding 23: HUD Top right position and non-spinner Transcribing glyph
+
+    func testHUDPositionIncludesTopRight() {
+        XCTAssertTrue(HUDPosition.allCases.contains(.topRight))
+        XCTAssertEqual(HUDPosition.topRight.displayName, "Top right")
+    }
+
+    func testHUDTopRightPositionsNearUpperRightCorner() {
+        let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let size = CGSize(width: 340, height: 84)
+        let topRight = RecordingHUDController.origin(for: .topRight, in: frame, size: size)
+        let topCenter = RecordingHUDController.origin(for: .topCenter, in: frame, size: size)
+        let bottomRight = RecordingHUDController.origin(for: .bottomRight, in: frame, size: size)
+
+        XCTAssertEqual(topRight, CGPoint(x: 1440 - 340 - 16, y: 900 - 84 - 16))
+        XCTAssertGreaterThan(topRight.x, topCenter.x)
+        XCTAssertGreaterThan(topRight.y, topCenter.y)
+        XCTAssertGreaterThan(topRight.y, bottomRight.y)
+    }
+
+    func testHUDPositionsOnNonzeroOriginDisplay() {
+        // Secondary display to the left and shifted vertically.
+        let frame = CGRect(x: -1440, y: 120, width: 1440, height: 875)
+        let size = CGSize(width: 340, height: 84)
+
+        XCTAssertEqual(
+            RecordingHUDController.origin(for: .topRight, in: frame, size: size),
+            CGPoint(x: frame.maxX - size.width - 16, y: frame.maxY - size.height - 16)
+        )
+        XCTAssertEqual(
+            RecordingHUDController.origin(for: .bottomCenter, in: frame, size: size),
+            CGPoint(x: frame.midX - size.width / 2, y: frame.minY + 120)
+        )
+        XCTAssertEqual(
+            RecordingHUDController.origin(for: .topCenter, in: frame, size: size),
+            CGPoint(x: frame.midX - size.width / 2, y: frame.maxY - 120 - size.height)
+        )
+        XCTAssertEqual(
+            RecordingHUDController.origin(for: .bottomRight, in: frame, size: size),
+            CGPoint(x: frame.maxX - size.width - 32, y: frame.minY + 120)
+        )
+    }
+
+    func testHUDTopRightOnNotchReducedVisibleFrame() {
+        // 14" MacBook Pro visibleFrame below a 37pt notch menu bar and above a 72pt Dock.
+        let visibleFrame = CGRect(x: 0, y: 72, width: 1512, height: 873)
+        let size = CGSize(width: 340, height: 84)
+
+        let origin = RecordingHUDController.origin(for: .topRight, in: visibleFrame, size: size)
+        XCTAssertEqual(origin, CGPoint(x: 1512 - 340 - 16, y: 945 - 84 - 16))
+        XCTAssertTrue(visibleFrame.contains(CGRect(origin: origin, size: size)))
+    }
+
+    func testTranscribingHUDUsesStaticWaveformGlyphAndFitsInPanel() {
+        XCTAssertEqual(HUDContentView.transcribingSymbol, "waveform")
+        let size = hudSize(.transcribing)
+        XCTAssertGreaterThan(size.width, 0)
+        XCTAssertLessThanOrEqual(size.width, RecordingHUDController.windowWidth)
+    }
+
     // MARK: - Finding 6: the offer's countdown and announcement
 
     /// The bug: under Reduce Motion the words said "Closes in 30 s" for the whole 30 seconds.

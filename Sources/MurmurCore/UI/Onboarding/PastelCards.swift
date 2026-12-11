@@ -15,33 +15,34 @@ enum PastelCards {
 
     // MARK: - Neutrals
 
-    static let charcoal = Color(hex: 0x252525)   // every window's ground
-    static let sidebar = Color(hex: 0x1C1C1C)    // state chip fill, ink on a pastel
-    static let raised = Color(hex: 0x2F2F2F)     // grouped panels
-    static let control = Color(hex: 0x3B3B3B)    // secondary buttons
-    static let controlHover = Color(hex: 0x4A4A4A)
-    static let hairline = Color(hex: 0x333333)
-    static let neutralRim = Color(hex: 0x6B6B6B) // Mac-level "needs you" rim; D has no amber
+    static let charcoal = Color(token: PastelToken.charcoal)         // every window's ground
+    static let sidebar = Color(token: PastelToken.sidebar)           // state chip fill, ink on a pastel
+    static let raised = Color(token: PastelToken.raised)             // grouped panels
+    static let control = Color(token: PastelToken.control)           // secondary buttons
+    static let controlHover = Color(token: PastelToken.stagePending) // #4A4A4A
+    static let hairline = Color(token: PastelToken.hairline)
+    /// Mac-level "needs you" rim; D has no amber. Not in `design-tokens.json` / `PastelToken` yet.
+    static let neutralRim = Color(hex: 0x6B6B6B)
 
     // MARK: - Text on charcoal (each row's allowed grounds are in DESIGN.md › Text greys)
 
-    static let textPrimary = Color(hex: 0xFFFFFF)
-    static let textBody = Color(hex: 0xF2F2F2)
-    static let textSecondary = Color(hex: 0xD6D6D6)
-    static let textTertiary = Color(hex: 0xB5B5B5)
+    static let textPrimary = Color(token: PastelToken.textPrimary)
+    static let textBody = Color(token: PastelToken.textBody)
+    static let textSecondary = Color(token: PastelToken.textSecondary)
+    static let textTertiary = Color(token: PastelToken.textTertiary)
     /// 5.31:1 on `raised`. The faint `#929292` is never used here: it fails on `#2F2F2F`.
-    static let textQuiet = Color(hex: 0xA3A3A3)
+    static let textQuiet = Color(token: PastelToken.textQuiet)
 
     // MARK: - Pastel and ink
 
     /// Cyan, for the "what to do next" card, as the iPhone's microphone board draws it. Not lilac:
     /// lilac means "no folder" and must not mark a Mac-level state.
-    static let cyan = Color(hex: 0x94DCE8)
-    static let cyanInk = Color(hex: 0x435C60)  // 4.65:1 on cyan
-    static let inkOnCard = Color(hex: 0x1C1C1C) // 11.09:1 on cyan
+    static let cyan = Color(token: PastelTint.cyan.fill)
+    static let cyanInk = Color(token: PastelTint.cyan.dateInk)       // 4.65:1 on cyan
+    static let inkOnCard = Color(token: PastelToken.inkOnCard)       // 11.09:1 on cyan
 
-    static let primaryFill = Color(hex: 0xFFFFFF)
-    static let primaryHover = Color(hex: 0xF2F2F2)
+    static let primaryFill = Color(token: PastelToken.white)
+    static let primaryHover = Color(token: PastelToken.textBody)
 
     // MARK: - Shape
 
@@ -219,11 +220,12 @@ extension View {
 private struct PastelFocusRing: ViewModifier {
     let title: String
     let onSpace: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
 
     func body(content: Content) -> some View {
         content
-            .focusable()
+            .focusable(isEnabled)
             .focused($isFocused)
             .focusEffectDisabled()
             #if DEBUG
@@ -232,6 +234,7 @@ private struct PastelFocusRing: ViewModifier {
             }
             #endif
             .onKeyPress(.space) {
+                guard isEnabled else { return .ignored }
                 onSpace()
                 return .handled
             }
@@ -239,7 +242,7 @@ private struct PastelFocusRing: ViewModifier {
                 RoundedRectangle(cornerRadius: PastelCards.radiusButton + 5, style: .continuous)
                     .strokeBorder(PastelCards.textPrimary, lineWidth: 2)
                     .padding(-5)
-                    .opacity(isFocused ? 1 : 0)
+                    .opacity(isFocused && isEnabled ? 1 : 0)
                     .allowsHitTesting(false)
             )
     }
@@ -322,7 +325,8 @@ struct DarkWindowAppearance: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             window?.appearance = NSAppearance(named: .darkAqua)
-            window?.backgroundColor = NSColor(srgbRed: 0x25 / 255, green: 0x25 / 255, blue: 0x25 / 255, alpha: 1)
+            let ground = PastelToken.charcoal
+            window?.backgroundColor = NSColor(srgbRed: ground.red, green: ground.green, blue: ground.blue, alpha: 1)
         }
     }
 }

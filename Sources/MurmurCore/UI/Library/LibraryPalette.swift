@@ -18,9 +18,9 @@ enum LibraryPalette {
     static let control = PastelCards.control
     static let controlHover = PastelCards.controlHover
     static let hairline = PastelCards.hairline
-    /// The ground of a rimmed card (transcript only, notes did not generate): the boards draw it
-    /// one step above `raised`, at the hairline's tone.
-    static let rimmedCard = PastelCards.hairline
+    /// The ground of a rimmed card (transcript only, notes did not generate): `#2F2F2F` (`raised`),
+    /// per DESIGN.md Ruling 5.
+    static let rimmedCard = PastelCards.raised
     /// The solid neutral rim of a panel that needs the user, and the dashed outline of a
     /// recording that has not left this Mac. D has no warning hue.
     static let neutralRim = PastelCards.neutralRim
@@ -79,8 +79,8 @@ enum LibraryMetrics {
     static let sidebarCountLane: CGFloat = 28
     static let swatch: CGFloat = 12
     static let outlineWidth: CGFloat = 2
-    /// A transcript-only card's rim. A card whose notes failed takes the full `outlineWidth`.
-    static let rimWidth: CGFloat = 1.5
+    /// Solid rim on failed and transcript-only cards: 2pt, per DESIGN.md Ruling 5.
+    static let rimWidth: CGFloat = outlineWidth
     /// Title to subtitle to strip to grid on Home.
     static let homeSectionGap: CGFloat = 22
     /// Above the Home title: 22 of pane padding and 14 of the title row's own.

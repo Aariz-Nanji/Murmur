@@ -23,6 +23,10 @@ struct HUDContentView: View {
     /// The words a message may take, so the window can be sized to fit them.
     static let messageWidth: CGFloat = 240
 
+    /// Calm static glyph for "Transcribing…": a static quarter-ring spinner looks frozen during a
+    /// transcription pause, and Design D forbids looping animation except the live recording level.
+    static let transcribingSymbol = "waveform"
+
     /// Hands-free mode's hint. It names the key, because the pill lets clicks fall through: a bare
     /// "tap to stop" reads as "click here", and the click lands in the app behind.
     static func toggleHint(hotkey: String) -> String { "tap \(hotkey) to stop" }
@@ -55,7 +59,7 @@ struct HUDContentView: View {
         case .recording(let isToggle):
             recording(isToggle: isToggle)
         case .transcribing:
-            message(label: "Transcribing…") { ProgressArc() }
+            message(label: "Transcribing…") { glyph(Self.transcribingSymbol) }
         case .inserting:
             message(label: "Inserting…") { glyph("text.cursor") }
         case .empty:
@@ -136,21 +140,6 @@ private struct WrapAt: Layout {
         subviews.first?.place(
             at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
         )
-    }
-}
-
-/// The board's "working" mark: a grey ring with a white quarter. It holds still: the only motion
-/// D allows here is the live level.
-private struct ProgressArc: View {
-    var body: some View {
-        ZStack {
-            Circle().stroke(PastelChrome.stagePending, lineWidth: 2)
-            Circle().trim(from: 0, to: 0.25)
-                .stroke(PastelCards.textPrimary, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-        }
-        .frame(width: 14, height: 14)
-        .padding(2)
     }
 }
 

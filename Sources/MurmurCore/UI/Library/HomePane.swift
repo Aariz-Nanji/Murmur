@@ -472,7 +472,7 @@ struct InProgressStripCard: View {
 
     private func face(isFocused: Bool) -> some View {
         let ink = content.isLocal ? LibraryPalette.textTertiary : LibraryPalette.fill(content.tint)
-        let rim = content.isLocal ? LibraryPalette.neutralRim : LibraryPalette.fill(content.tint)
+        let rim = content.isLocal ? LibraryPalette.fill(.none) : LibraryPalette.fill(content.tint)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(verbatim: content.title)

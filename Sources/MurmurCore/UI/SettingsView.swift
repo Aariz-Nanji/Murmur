@@ -77,6 +77,7 @@ struct SettingsView: View {
         .frame(width: PastelChrome.settingsWidth)
         .background(PastelCards.charcoal)
         .background(DarkWindowAppearance())
+        .background(SettingsWindowTitleSync(title: navigation.tab.title))
         .onDisappear { state.engine.applySettings() }
     }
 
@@ -88,6 +89,44 @@ struct SettingsView: View {
         case .recording: RecordingSettingsTab(state: state)
         case .permissions: PermissionsSettingsTab(state: state)
         case .syncAndDrive: SyncAndDriveSettingsTab(state: state, drive: drive, enrolled: enrolledOverride)
+        }
+    }
+}
+
+/// Syncs the hosting `NSWindow`'s title with the active Settings tab (Paper titles the window
+/// after the active tab rather than a static "Murmur Settings").
+struct SettingsWindowTitleSync: NSViewRepresentable {
+    let title: String
+
+    func makeNSView(context: Context) -> TitleView {
+        TitleView(title: title)
+    }
+
+    func updateNSView(_ nsView: TitleView, context: Context) {
+        nsView.title = title
+        nsView.apply()
+    }
+
+    final class TitleView: NSView {
+        var title: String
+
+        init(title: String) {
+            self.title = title
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            if let window, window.title != title {
+                window.title = title
+            }
         }
     }
 }
@@ -255,6 +294,7 @@ private struct GeneralSettingsTab: View {
 /// the D selection ring (2pt white outside a 3pt charcoal gap) and its name in white.
 private struct AppIconPicker: View {
     @Binding var selection: AppIconVariant
+    @FocusState private var focusedVariant: AppIconVariant?
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
 
@@ -262,6 +302,7 @@ private struct AppIconPicker: View {
         LazyVGrid(columns: columns, spacing: 14) {
             ForEach(AppIconVariant.allCases) { variant in
                 let isSelected = variant == selection
+                let isFocused = focusedVariant == variant
                 Button { selection = variant } label: {
                     VStack(spacing: 8) {
                         Image(nsImage: AppIconDock.image(for: variant))
@@ -280,10 +321,29 @@ private struct AppIconPicker: View {
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(4)
                     .frame(maxWidth: .infinity)
+                    .overlay {
+                        if isFocused {
+                            RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
+                                .strokeBorder(PastelCards.textPrimary, lineWidth: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(NonDimmingButtonStyle())
+                .focusable()
+                .focused($focusedVariant, equals: variant)
+                .focusEffectDisabled()
+                .onKeyPress(.space) {
+                    selection = variant
+                    return .handled
+                }
+                .onKeyPress(.return) {
+                    selection = variant
+                    return .handled
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(AppIconText.accessibilityLabel(variant, selected: isSelected))
                 .accessibilityAddTraits(.isButton)
@@ -671,8 +731,6 @@ private struct ModelSettingsSection: View {
                         .foregroundStyle(PastelCards.textSecondary)
                     DownloadBar(fraction: progress.fraction)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(progress.description)
             }
             HStack(spacing: 8) {
                 PastelButton("Re-download model…") { confirmsRedownload = true }
@@ -699,23 +757,6 @@ private struct ModelSettingsSection: View {
             .foregroundStyle(PastelCards.textTertiary)
             .multilineTextAlignment(.trailing)
             .lineLimit(3)
-    }
-}
-
-/// How far a download has got, as a bar with no number beside it.
-private struct DownloadBar: View {
-    let fraction: Double
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 3, style: .continuous).fill(PastelChrome.stagePending)
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(PastelCards.textPrimary)
-                    .frame(width: geometry.size.width * min(1, max(0, fraction)))
-            }
-        }
-        .frame(height: 5)
     }
 }
 
@@ -765,6 +806,7 @@ struct AccountSettingsTab: View {
     @Bindable var state: AppState
 
     @State private var deviceName = Host.current().localizedName ?? "Mac"
+    @State private var enrolledName: String?
     @State private var bootstrapSecret = ""
     @State private var isConnecting = false
     @State private var failure: String?
@@ -785,6 +827,7 @@ struct AccountSettingsTab: View {
     ) {
         self.state = state
         _isEnrolled = State(initialValue: enrolled ?? MacEnrolment.isEnrolled)
+        _enrolledName = State(initialValue: state.settings.enrolledDeviceName)
         readsOutbox = enrolled == nil
         self.showsWhereItGoes = showsWhereItGoes
         self.onEnrolmentChange = onEnrolmentChange
@@ -796,6 +839,20 @@ struct AccountSettingsTab: View {
             SettingsGroup("This Mac") {
                 SettingsRow("Status") {
                     SettingsStatus(text: "Connected", systemImage: "checkmark.circle.fill")
+                }
+                SettingsRow("Name") {
+                    Text(verbatim: AccountSettingsPresentation.connectedDeviceName(
+                        stored: enrolledName, systemName: Host.current().localizedName
+                    ))
+                        .font(PastelType.settingsValue.font)
+                        .foregroundStyle(PastelCards.textTertiary)
+                        .multilineTextAlignment(.trailing)
+                }
+                SettingsRow("Waiting on this Mac") {
+                    Text(verbatim: AccountSettingsPresentation.waitingSummary(count: state.waitingMeetings.count))
+                        .font(PastelType.settingsValue.font.monospacedDigit())
+                        .foregroundStyle(PastelCards.textTertiary)
+                        .multilineTextAlignment(.trailing)
                 }
                 Text(verbatim: "Classes recorded here are written up and appear in your library, on this Mac's account, alongside the ones recorded on your phone.")
                     .font(PastelType.settingsRowDetail.font)
@@ -886,6 +943,8 @@ struct AccountSettingsTab: View {
             .confirmationDialog("Disconnect this Mac?", isPresented: $confirmsDisconnect) {
                 Button("Disconnect", role: .destructive) {
                     state.disconnectFromServer()
+                    state.settings.enrolledDeviceName = nil
+                    enrolledName = nil
                     isEnrolled = false
                     onEnrolmentChange(false)
                 }
@@ -894,6 +953,7 @@ struct AccountSettingsTab: View {
             }
         }
         }
+        .onAppear { enrolledName = state.settings.enrolledDeviceName }
         .task { if readsOutbox { await state.refreshWaiting() } }
     }
 
@@ -908,17 +968,21 @@ struct AccountSettingsTab: View {
         }
     }
 
-    private var canConnect: Bool { !isConnecting && !bootstrapSecret.isEmpty && !deviceName.isEmpty }
+    private var canConnect: Bool {
+        !isConnecting && !bootstrapSecret.isEmpty && AccountSettingsPresentation.trimmedDeviceName(deviceName) != nil
+    }
 
     private func connect() {
+        guard let name = AccountSettingsPresentation.trimmedDeviceName(deviceName) else { return }
         isConnecting = true
         failure = nil
         let secret = bootstrapSecret
-        let name = deviceName
         Task {
             defer { isConnecting = false }
             do {
                 try await MacEnrolment.enrol(name: name, bootstrapSecret: secret)
+                state.settings.enrolledDeviceName = name
+                enrolledName = state.settings.enrolledDeviceName
                 // Cleared on success only. A wrong key should leave the field as it was so the
                 // user can correct a typo rather than retype the whole thing.
                 bootstrapSecret = ""
@@ -934,22 +998,46 @@ struct AccountSettingsTab: View {
     }
 }
 
+/// Presentation helpers for connected `This Mac` rows, kept pure so unit tests can pin them.
+enum AccountSettingsPresentation {
+    static func waitingSummary(count: Int) -> String {
+        switch count {
+        case ...0: return "None"
+        case 1: return "1 class"
+        default: return "\(count) classes"
+        }
+    }
+
+    /// Trims a submitted enrolment name, returning `nil` for empty or whitespace-only input so
+    /// Connect stays disabled and the server never records a blank name.
+    static func trimmedDeviceName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// What the connected `Name` row displays: the name stored on enrolment, falling back to the
+    /// Mac's current system name for older enrolments with no stored name.
+    static func connectedDeviceName(stored: String?, systemName: String?) -> String {
+        if let stored = stored?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+            return stored
+        }
+        if let systemName = systemName?.trimmingCharacters(in: .whitespacesAndNewlines), !systemName.isEmpty {
+            return systemName
+        }
+        return "Mac"
+    }
+}
+
 private extension View {
-    /// A text field as the board draws it: charcoal, a 1pt `#4A4A4A` border, radius 8, 32pt.
+    /// A text field as the board draws it: charcoal, a 1pt `#4A4A4A` border (2pt white when
+    /// focused), radius 8, 32pt.
     func settingsField() -> some View {
         textFieldStyle(.plain)
             .font(PastelType.settingsValue.font)
             .foregroundStyle(PastelCards.textBody)
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
-            .background(
-                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
-                    .fill(PastelCards.charcoal)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
-                    .strokeBorder(PastelCards.controlHover, lineWidth: 1)
-            )
+            .modifier(PastelFieldSurface())
     }
 }
 

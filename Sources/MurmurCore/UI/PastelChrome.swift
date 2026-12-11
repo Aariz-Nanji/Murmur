@@ -172,7 +172,8 @@ struct StageStripView: View {
                                 strip.activeStage == stage ? PastelCards.textPrimary : PastelCards.textQuiet
                             )
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.8)
+                            .padding(.trailing, 2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -491,9 +492,73 @@ private struct PastelToggleBody: View {
 }
 
 /// Custom `ButtonStyle` that passes its label through without macOS's automatic disabled dimming.
-private struct NonDimmingButtonStyle: ButtonStyle {
+struct NonDimmingButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+    }
+}
+
+/// Shared surface and inset focus border for text inputs in Settings and Onboarding: charcoal
+/// `#252525`, radius 8, 1pt `#4A4A4A` border unfocused, 2pt white inset border when focused.
+struct PastelFieldSurface: ViewModifier {
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+                    .fill(PastelCards.charcoal)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: PastelCards.radiusChip, style: .continuous)
+                    .strokeBorder(
+                        isFocused ? PastelCards.textPrimary : PastelCards.controlHover,
+                        lineWidth: isFocused ? 2 : 1
+                    )
+                    .allowsHitTesting(false)
+            )
+            .focused($isFocused)
+            .focusEffectDisabled()
+    }
+}
+
+/// How far a speech-model download has got, as a 5pt bar with no percentage beside it.
+/// Shared by Settings › Dictation › Speech model and Onboarding. Built on a native determinate
+/// `ProgressView` with a `.linear` accessibility representation so VoiceOver keeps the progress
+/// indicator role and stable label while the visible status stays in bytes.
+struct DownloadBar: View {
+    static let defaultLabel = "Speech model download"
+
+    let fraction: Double
+    var label: String = Self.defaultLabel
+
+    static func clampedFraction(_ fraction: Double) -> Double {
+        min(1, max(0, fraction))
+    }
+
+    var body: some View {
+        let clamped = Self.clampedFraction(fraction)
+        ProgressView(value: clamped, total: 1)
+            .progressViewStyle(PastelDownloadBarStyle())
+            .accessibilityRepresentation {
+                ProgressView(label, value: clamped, total: 1)
+                    .progressViewStyle(.linear)
+            }
+    }
+}
+
+private struct PastelDownloadBarStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let clamped = min(1, max(0, configuration.fractionCompleted ?? 0))
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3, style: .continuous).fill(PastelChrome.stagePending)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(PastelCards.textPrimary)
+                    .frame(width: geometry.size.width * clamped)
+            }
+        }
+        .frame(height: 5)
     }
 }
 
