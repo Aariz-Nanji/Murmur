@@ -13,7 +13,11 @@ import UIKit
 /// does not expose as images; both come from the same numbers, so they cannot disagree.
 struct AppIconSettingsGroup: View {
 
+    /// False when shown as its own pushed Settings page, whose `PageHeading` already carries the title.
+    var showsGroupLabel = true
+
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var current = AppIconVariant(alternateIconName: UIApplication.shared.alternateIconName)
     @State private var failure: String?
@@ -21,11 +25,22 @@ struct AppIconSettingsGroup: View {
 
     private let supportsAlternateIcons = UIApplication.shared.supportsAlternateIcons
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 4)
+    private var columns: [GridItem] {
+        Array(
+            repeating: GridItem(.flexible(), spacing: 8, alignment: .top),
+            count: typeSize.isAccessibilitySize ? 2 : 4
+        )
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            GroupLabel(AppIconText.sectionTitle)
+            if showsGroupLabel {
+                GroupLabel(AppIconText.sectionTitle)
+            }
+            if let failure {
+                OfflineBar(message: failure, systemImage: "exclamationmark.triangle")
+                    .padding(.horizontal, theme.metrics.gutter)
+            }
             GroupSurface {
                 LazyVGrid(columns: columns, alignment: .center, spacing: 18) {
                     ForEach(AppIconVariant.allCases) { variant in
@@ -64,8 +79,7 @@ struct AppIconSettingsGroup: View {
     #endif
 
     private var footnote: String {
-        if !supportsAlternateIcons { return AppIconText.iOSUnsupported }
-        return failure ?? AppIconText.iOSFootnote
+        supportsAlternateIcons ? AppIconText.iOSFootnote : AppIconText.iOSUnsupported
     }
 
     private func choose(_ variant: AppIconVariant) {
@@ -86,13 +100,14 @@ struct AppIconSettingsGroup: View {
     }
 }
 
-/// One colourway: its preview, its name, and a ring and check when it is the icon in use.
+/// One colourway: its preview, its name, and the white selection ring when it is the icon in use.
 private struct AppIconChoice: View {
     let variant: AppIconVariant
     let isSelected: Bool
     let action: () -> Void
 
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private let side: CGFloat = 58
 
@@ -101,28 +116,19 @@ private struct AppIconChoice: View {
             VStack(spacing: 8) {
                 AppIconPreview(variant: variant)
                     .frame(width: side, height: side)
-                    // The selection ring is white, the D primary: never the recording red.
-                    .padding(4)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: side * 0.2237 + 4, style: .continuous)
-                            .strokeBorder(isSelected ? theme.palette.accent : Color.clear, lineWidth: 2)
-                    )
-                    .overlay(alignment: .topTrailing) {
+                    .overlay {
                         if isSelected {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(theme.palette.onAccent)
-                                .frame(width: 20, height: 20)
-                                .background(theme.palette.accent, in: Circle())
-                                .offset(x: 5, y: -5)
+                            SelectionRing(cornerRadius: side * 0.2237)
                         }
                     }
+                    // Room for the 5pt outward selection ring so it never clips or crowds the label.
+                    .padding(5)
                 Text(variant.pickerTitle)
                     .murmurText(isSelected ? .micro : .footnote)
                     // `ink` and `inkQuiet` both hold on `raised`; `faint` would not.
                     .foregroundStyle(isSelected ? theme.palette.ink : theme.palette.inkQuiet)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity)
@@ -130,8 +136,8 @@ private struct AppIconChoice: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(AppIconText.accessibilityLabel(variant, selected: isSelected))
-        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(AppIconText.accessibilityLabel(variant, selected: false))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
