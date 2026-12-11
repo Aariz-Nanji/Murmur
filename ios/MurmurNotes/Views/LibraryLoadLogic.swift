@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // The Library's reload bookkeeping and its "New" dot, as plain values.
 //
@@ -173,13 +174,14 @@ struct LibraryLoads<Filter: Hashable, Row> {
 
     private var gate = ReloadGeneration()
     private var cache = FilteredRowCache<Filter, Row>()
-    /// The next sequence number of `CaptureMutations` this cache will read; nil until its first
-    /// `catchUp(with:)`, which starts it at the log's end (the cache is empty then).
-    private var cursor: Int?
+    /// Where this cache is in `CaptureMutations`; nil until its first `catchUp(with:)`, which
+    /// starts it at the log's end (the cache is empty then).
+    private var cursor: CaptureMutations.Cursor?
 
-    /// Every mutation numbered below this has been committed here. Rows this cache serves, or
-    /// rows fetched under a ticket that may publish, reflect all of them.
-    var readTo: Int { cursor ?? 0 }
+    /// Every mutation before this has been committed here. Rows this cache serves, or rows
+    /// fetched under a ticket that may publish, reflect all of them. Nil before the first
+    /// `catchUp(with:)`.
+    var readTo: CaptureMutations.Cursor? { cursor }
 
     mutating func begin(for filter: Filter) -> Ticket {
         gate.begin(for: filter)
@@ -268,51 +270,83 @@ enum CaptureMutation: Equatable, Sendable {
 ///  * **Read with a cursor, never taken.** A reader holds the number it will read next and gets
 ///    everything from there; another reader's reads change nothing for it. A reader that keeps
 ///    its cursor sees each mutation exactly once. Nothing depends on a `SyncActivity` event.
+///  * **Observable.** A SwiftUI body that reads the log is evaluated again when it changes, so
+///    a screen that derives rows from it (`SearchSnapshot.pool`) needs no other notification.
 ///  * **Bounded.** At most `capacity` mutations are kept, the newest. A cursor older than the
 ///    oldest kept gets `.expired`, never a partial list: that reader cannot know what it missed
 ///    and must drop what it holds (`LibraryLoads` and `SearchSnapshot` do, in `catchUp`).
-///  * **One account.** `reset()` forgets everything and expires every cursor behind the end.
+///  * **One account.** `accountChanged()` — called by `Enrolment` on sign-out and on enrolment,
+///    and by nothing else — begins a new `Account`. From then on:
+///      - a `post` for an earlier account is refused: a request that was in flight across the
+///        boundary cannot write into the new account's log;
+///      - every cursor from an earlier account reads `.expired`, *including one that had read
+///        everything*, so every cache drops what it holds before it serves or takes anything;
+///      - nothing posted before is kept.
+///    A screen takes `account` when it is created and passes it with each `post`; a screen
+///    lives inside one enrolment (`RootView` replaces the Library on sign-out).
 @MainActor
+@Observable
 final class CaptureMutations {
     static let shared = CaptureMutations()
 
     /// More than a person moves, renames and deletes between two reads of a live screen.
     static let capacity = 128
 
-    enum Unread: Equatable {
-        /// Everything from the cursor on, oldest first, and the cursor to read from next time.
-        case mutations([CaptureMutation], next: Int)
-        /// Mutations the cursor had not read are gone. Start again from `next`, holding nothing.
-        case expired(next: Int)
+    /// One enrolment of this phone. Only the log makes one.
+    struct Account: Equatable, Sendable {
+        fileprivate let generation: Int
     }
 
+    /// Where a reader is: the sequence number it reads next, in the account it was reading.
+    struct Cursor: Equatable, Sendable {
+        let account: Account
+        let next: Int
+    }
+
+    enum Unread: Equatable {
+        /// Everything from the cursor on, oldest first, and the cursor to read from next time.
+        case mutations([CaptureMutation], next: Cursor)
+        /// Mutations the cursor had not read are gone, or the account changed. Start again from
+        /// `next`, holding nothing.
+        case expired(next: Cursor)
+    }
+
+    private(set) var account = Account(generation: 0)
     private var kept: [CaptureMutation] = []
     /// The sequence number of `kept[0]`; of the next post when `kept` is empty.
     private var first = 0
 
     init() {}
 
-    /// The sequence number the next post will get. Where a reader holding nothing starts.
-    var end: Int { first + kept.count }
+    /// Where the next post goes. Where a reader holding nothing starts.
+    var end: Cursor { Cursor(account: account, next: first + kept.count) }
 
-    func post(_ mutation: CaptureMutation) {
+    func isCurrent(_ account: Account) -> Bool { account == self.account }
+
+    /// Record a change the server confirmed for `account`. Refused, and false, when that is no
+    /// longer the account: the caller must then change nothing else either.
+    @discardableResult
+    func post(_ mutation: CaptureMutation, for account: Account) -> Bool {
+        guard isCurrent(account) else { return false }
         kept.append(mutation)
         let excess = kept.count - Self.capacity
         if excess > 0 {
             kept.removeFirst(excess)
             first += excess
         }
+        return true
     }
 
-    func read(from cursor: Int) -> Unread {
-        guard cursor >= first else { return .expired(next: end) }
-        return .mutations(Array(kept.dropFirst(cursor - first)), next: end)
+    func read(from cursor: Cursor) -> Unread {
+        guard cursor.account == account, cursor.next >= first else { return .expired(next: end) }
+        return .mutations(Array(kept.dropFirst(cursor.next - first)), next: end)
     }
 
-    /// The account changed: none of this is the new one's.
-    func reset() {
-        first = end
+    /// This phone signed out or enrolled. See "One account" above.
+    func accountChanged() {
+        first += kept.count
         kept = []
+        account = Account(generation: account.generation + 1)
     }
 }
 
@@ -362,8 +396,9 @@ extension LibraryLoads {
     /// and at the top of `settle`. Each mutation outdates the reloads in flight like any other
     /// `commit`, so a reload that finds one asks again and then reads corrected rows.
     ///
-    /// An expired cursor (see `CaptureMutations`) drops every cached row and outdates every
-    /// reload: what was missed is unknown, so nothing held may be served.
+    /// An expired cursor (see `CaptureMutations`: the log's bound was passed, or the account
+    /// changed) drops every cached row and outdates every reload: what was missed is unknown,
+    /// or the rows are another account's, so nothing held may be served.
     @MainActor
     @discardableResult
     mutating func catchUp(

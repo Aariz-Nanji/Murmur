@@ -69,14 +69,18 @@ enum SearchFlow {
 ///    fails it is `.failed` and the loop ends. One extra fetch per burst of changes.
 ///  * **One fetch loop at a time.** `invalidate()` hands out a ticket only when none is in
 ///    flight; a ticket overtaken by a newer `beginFetch()` is `.superseded` and does nothing.
-///  * **What this phone confirmed is in the pool at once, each change once, in order.** The
-///    rows are rewritten from `CaptureMutations` by `catchUp`. The fallback is the Library's
-///    on-screen rows with every logged mutation they do not yet reflect applied on the way out
-///    (`pool`), so a move, rename or delete holds even if no fetch here ever succeeds.
-///  * **Nothing of unknown age is served.** If the log has dropped mutations the rows or the
-///    fallback had not had applied, the rows are forgotten (and fetched again) and the fallback
-///    is not used.
-///  * **Bounded.** It holds the rows and five integers; no history of its own.
+///  * **What this phone confirmed is in the pool the moment it is logged, each change once, in
+///    order — with no call needed here.** `pool` is the only way out, and it applies every
+///    logged mutation its source does not reflect yet: to the rows, what `catchUp` has not
+///    folded in; to the fallback (the Library's on-screen rows), what the Library's rows do not
+///    reflect. The log is observable, so a body that reads `pool` is evaluated again on every
+///    post. `catchUp` only folds the same mutations into the rows and outdates the fetch in
+///    flight.
+///  * **Nothing of unknown age, and nothing of another account, is served.** If the log has
+///    dropped mutations a source had not had applied, or the account changed
+///    (`CaptureMutations`, "One account"), that source is not used by `pool`, and `catchUp`
+///    forgets the rows and outdates the fetch in flight.
+///  * **Bounded.** It holds the rows, a cursor and three integers; no history of its own.
 struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
     private(set) var rows: [Row]?
     private var generation = 0
@@ -84,9 +88,9 @@ struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
     private var revision = 0
     /// The generation of the fetch in flight, if there is one.
     private var fetching: Int?
-    /// The next sequence number of `CaptureMutations` to apply to `rows`; nil until the first
-    /// `catchUp`, which starts it at the log's end (there are no rows then).
-    private var cursor: Int?
+    /// Where `rows` are in `CaptureMutations`: every mutation before it is folded in. Nil until
+    /// the first `catchUp`, which starts it at the log's end (there are no rows then).
+    private var cursor: CaptureMutations.Cursor?
 
     struct Ticket: Equatable, Sendable {
         let generation: Int
@@ -133,9 +137,9 @@ struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
         return .taken
     }
 
-    /// Apply everything in `log` not yet applied to the rows, in order, each once. Call before
-    /// a fetch begins and before its answer is published. `edit` gives a row as a move or
-    /// rename leaves it.
+    /// Fold everything in `log` not yet folded into the rows, in order, each once, and outdate
+    /// the fetch in flight if there was anything. Call before a fetch begins and before its
+    /// answer is published. `edit` gives a row as a move or rename leaves it.
     @MainActor
     mutating func catchUp(with log: CaptureMutations, edit: (Row, CaptureMutation) -> Row) {
         guard let from = cursor else {
@@ -155,16 +159,25 @@ struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
         }
     }
 
-    /// What to search: the snapshot when there is one. Until then `fallback`, the Library's
-    /// rows, which reflect every logged mutation numbered below `reflecting` (nil: they are not
-    /// the Library's, use them as they are); the rest of the log is applied here. Nothing, if
-    /// the log no longer has all of the rest.
+    /// What to search, and the only way rows leave: the snapshot when there is one, else
+    /// `fallback`, each with the logged mutations it does not reflect applied (see the type).
+    ///
+    /// `fallback` is the Library's on-screen rows and `reflecting` how much of the log they
+    /// reflect (`LibraryView.contentsReadTo`); nil when they are not the Library's (the debug
+    /// gallery) or it has shown none, and they are used as they are.
     @MainActor
     func pool(
-        fallback: [Row], reflecting: Int?, log: CaptureMutations,
+        fallback: [Row], reflecting: CaptureMutations.Cursor?, log: CaptureMutations,
         edit: (Row, CaptureMutation) -> Row
     ) -> [Row] {
-        if let rows { return rows }
+        if let rows {
+            // Fetched without ever reading the log: nothing to apply (tests only).
+            guard let cursor else { return rows }
+            if case .mutations(let unread, _) = log.read(from: cursor) {
+                return CaptureMutation.apply(unread, to: rows, id: \.id, edit: edit)
+            }
+            // Expired: the rows are of unknown age or another account's. Not used.
+        }
         guard let reflecting else { return fallback }
         switch log.read(from: reflecting) {
         case .mutations(let unread, _):

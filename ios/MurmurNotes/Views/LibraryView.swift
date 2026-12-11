@@ -143,7 +143,10 @@ struct LibraryView: View {
     @State private var loads = LibraryLoads<FolderFilter, CaptureSummary>()
     /// `loads.readTo` when `load` last put rows on screen: `contents.captures` reflects every
     /// logged mutation below it. Search applies the rest to those rows; see `SearchSnapshot.pool`.
-    @State private var contentsReadTo: Int?
+    @State private var contentsReadTo: CaptureMutations.Cursor?
+    /// The enrolment this screen was made in. Once it is no longer the current one this screen
+    /// publishes nothing, posts nothing and fetches nothing for Search. See `CaptureMutations`.
+    @State private var account = CaptureMutations.shared.account
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -798,6 +801,7 @@ struct LibraryView: View {
     /// shows fetched or cached rows. A mutation found here outdates `ticket`, so `reload` asks
     /// again and the rows it then reads are corrected.
     private func mayPublish(_ ticket: LibraryLoads<FolderFilter, CaptureSummary>.Ticket) -> Bool {
+        guard CaptureMutations.shared.isCurrent(account) else { return false }
         absorbMutations()
         return loads.mayPublish(ticket, filter: filter)
     }
@@ -1116,9 +1120,10 @@ struct LibraryView: View {
     /// cache: the log is drained in order, so a change this screen confirms now is applied after
     /// one a lecture screen confirmed earlier and this screen had not read yet.
     private func settle(after action: LibraryAction, mutation: CaptureMutation? = nil) async {
+        guard CaptureMutations.shared.isCurrent(account) else { return }
         absorbMutations()
         if let mutation {
-            CaptureMutations.shared.post(mutation)
+            CaptureMutations.shared.post(mutation, for: account)
             absorbMutations()
         } else {
             loads.commit(Self.change(for: action))
@@ -1152,8 +1157,9 @@ struct LibraryView: View {
     /// through. Nil when the server cannot be reached: the rows on screen may be one folder's,
     /// and Search must not take them for the whole library (it has them as `localCaptures`).
     private func loadEverythingForSearch() async -> [CaptureSummary]? {
-        guard !isPreview, let client = makeClient() else { return nil }
-        return try? await client.listCaptures(in: .all)
+        guard !isPreview, CaptureMutations.shared.isCurrent(account), let client = makeClient() else { return nil }
+        let fetched = try? await client.listCaptures(in: .all)
+        return CaptureMutations.shared.isCurrent(account) ? fetched : nil
     }
 
     private func makeClient() -> MurmurAPIClient? {

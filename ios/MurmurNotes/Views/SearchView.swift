@@ -20,7 +20,7 @@ struct SearchView: View {
     let localCaptures: [CaptureSummary]
     /// How much of `CaptureMutations` `localCaptures` reflects (`LibraryView.contentsReadTo`), so
     /// Search can apply the rest. Nil when the rows are not the Library's (the debug gallery).
-    var localReadTo: Int? = nil
+    var localReadTo: CaptureMutations.Cursor? = nil
     /// Recordings still on this phone: matched by title only, and labelled so.
     let waiting: [QueuedCapture]
     let isOffline: Bool

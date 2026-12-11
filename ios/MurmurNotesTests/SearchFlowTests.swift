@@ -49,7 +49,7 @@ final class SearchFlowTests: XCTestCase {
 
     @MainActor
     private func pool(
-        _ snapshot: SearchSnapshot<Row>, fallback: [Row], reflecting: Int? = nil,
+        _ snapshot: SearchSnapshot<Row>, fallback: [Row], reflecting: CaptureMutations.Cursor? = nil,
         log: CaptureMutations = CaptureMutations()
     ) -> [Row] {
         snapshot.pool(fallback: fallback, reflecting: reflecting, log: log, edit: edit)
@@ -76,7 +76,7 @@ final class SearchFlowTests: XCTestCase {
 
         XCTAssertEqual(snapshot.publish(nil, for: snapshot.beginFetch()), .failed)
 
-        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a", title: "Old")], reflecting: 0), whole)
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a", title: "Old")], reflecting: nil), whole)
     }
 
     /// Before any fetch has succeeded, a failure leaves the fallback in use, and says it failed.
@@ -85,7 +85,7 @@ final class SearchFlowTests: XCTestCase {
         var snapshot = SearchSnapshot<Row>()
         XCTAssertEqual(snapshot.publish(nil, for: snapshot.beginFetch()), .failed)
         XCTAssertNil(snapshot.rows)
-        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")], reflecting: 0), [Row(id: "a")])
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")]), [Row(id: "a")])
     }
 
     /// An event arrives while a fetch is running. No second fetch starts; the running one's
@@ -247,8 +247,8 @@ final class SearchFlowTests: XCTestCase {
         for n in 0...CaptureMutations.capacity { log.post(.removed(captureId: "x\(n)")) }
         let snapshot = SearchSnapshot<Row>()
 
-        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")], reflecting: 0, log: log), [])
-        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")], reflecting: 1, log: log), [Row(id: "a")])
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")], reflecting: log.at(0), log: log), [])
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")], reflecting: log.at(1), log: log), [Row(id: "a")])
     }
 
     /// Search's own rows fall behind the log's bound: forgotten, and fetched again. An answer
@@ -280,5 +280,66 @@ final class SearchFlowTests: XCTestCase {
         let ticket = snapshot.beginFetch()
         snapshot.catchUp(with: log, edit: edit)
         XCTAssertEqual(snapshot.publish([Row(id: "a")], for: ticket), .taken)
+    }
+
+    /// Follow-up, item 1. Search has the whole library. A delete begun in the Library before
+    /// Search opened is confirmed now; the Library deliberately reloads no rows for it and no
+    /// `SyncActivity` event follows, so nothing calls `catchUp`. The pool, which is what the
+    /// results and a result's activation both read, must not offer the lecture all the same.
+    @MainActor
+    func testALoadedSnapshotNeverOffersALoggedDeletionItHasNotFoldedIn() {
+        let log = CaptureMutations()
+        var snapshot = SearchSnapshot<Row>()
+        snapshot.catchUp(with: log, edit: edit)
+        snapshot.publish([Row(id: "a"), Row(id: "b", title: "Old")], for: snapshot.beginFetch())
+
+        log.post(.removed(captureId: "a"))
+        log.post(.renamed(captureId: "b", title: "New"))
+
+        XCTAssertEqual(pool(snapshot, fallback: [], log: log), [Row(id: "b", title: "New")])
+
+        // Folding them in later changes nothing the pool shows, and applies nothing twice.
+        snapshot.catchUp(with: log, edit: edit)
+        XCTAssertEqual(snapshot.rows, [Row(id: "b", title: "New")])
+        XCTAssertEqual(pool(snapshot, fallback: [], log: log), [Row(id: "b", title: "New")])
+    }
+
+    /// A loaded snapshot that has fallen behind the log's bound without catching up: its rows
+    /// are of unknown age and are not searched; the Library's rows are, if they are in reach.
+    @MainActor
+    func testRowsBehindTheLogsBoundAreNotServedEvenBeforeCatchUp() {
+        let log = CaptureMutations()
+        var snapshot = SearchSnapshot<Row>()
+        snapshot.catchUp(with: log, edit: edit)
+        snapshot.publish([Row(id: "a"), Row(id: "b")], for: snapshot.beginFetch())
+        let stale = log.end
+        log.post(.removed(captureId: "a"))
+        for n in 0..<CaptureMutations.capacity { log.post(.removed(captureId: "x\(n)")) }
+
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "b")], reflecting: log.end, log: log), [Row(id: "b")])
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a"), Row(id: "b")], reflecting: stale, log: log), [])
+    }
+
+    // MARK: - The account boundary
+
+    /// Follow-up, item 2. Search is level with the log when the phone signs out. Its rows and
+    /// the Library's rows are the previous account's: neither is served, before or after
+    /// `catchUp`, and the rows are forgotten. A fetch from before is not taken.
+    @MainActor
+    func testNothingFromBeforeAnAccountChangeIsServed() {
+        let log = CaptureMutations()
+        var snapshot = SearchSnapshot<Row>()
+        snapshot.catchUp(with: log, edit: edit)
+        snapshot.publish([Row(id: "a")], for: snapshot.beginFetch())
+        let libraryReflects = log.end
+        let inFlight = snapshot.beginFetch()
+
+        log.accountChanged()
+
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")], reflecting: libraryReflects, log: log), [])
+        snapshot.catchUp(with: log, edit: edit)
+        XCTAssertNil(snapshot.rows)
+        XCTAssertEqual(snapshot.publish([Row(id: "a")], for: inFlight), .outdated)
+        XCTAssertEqual(pool(snapshot, fallback: [Row(id: "a")], reflecting: libraryReflects, log: log), [])
     }
 }

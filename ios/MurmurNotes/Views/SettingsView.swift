@@ -611,8 +611,6 @@ private struct DeviceKeyPage: View {
         ) {
             Button("Forget it", role: .destructive) {
                 Enrolment.shared.signOut()
-                // The lectures the log names are the account's that was just left.
-                CaptureMutations.shared.reset()
             }
             Button("Keep it", role: .cancel) { isConfirmingSignOut = false }
         } message: {

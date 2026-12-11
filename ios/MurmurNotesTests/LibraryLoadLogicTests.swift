@@ -295,14 +295,14 @@ final class LibraryLoadLogicTests: XCTestCase {
         log.post(.removed(captureId: "p2"))
         let all: [CaptureMutation] = [.moved(captureId: "p1", toFolderId: "chemistry"), .removed(captureId: "p2")]
 
-        XCTAssertEqual(log.read(from: 0), .mutations(all, next: 2))
-        XCTAssertEqual(log.read(from: 0), .mutations(all, next: 2))
-        XCTAssertEqual(log.read(from: 1), .mutations([.removed(captureId: "p2")], next: 2))
-        XCTAssertEqual(log.read(from: 2), .mutations([], next: 2))
+        XCTAssertEqual(log.read(from: log.at(0)), .mutations(all, next: log.at(2)))
+        XCTAssertEqual(log.read(from: log.at(0)), .mutations(all, next: log.at(2)))
+        XCTAssertEqual(log.read(from: log.at(1)), .mutations([.removed(captureId: "p2")], next: log.at(2)))
+        XCTAssertEqual(log.read(from: log.at(2)), .mutations([], next: log.at(2)))
 
         log.post(.renamed(captureId: "c1", title: "Acids"))
-        XCTAssertEqual(log.read(from: 2), .mutations([.renamed(captureId: "c1", title: "Acids")], next: 3))
-        XCTAssertEqual(log.end, 3)
+        XCTAssertEqual(log.read(from: log.at(2)), .mutations([.renamed(captureId: "c1", title: "Acids")], next: log.at(3)))
+        XCTAssertEqual(log.end, log.at(3))
     }
 
     /// Two caches, both corrected from the one log.
@@ -380,17 +380,17 @@ final class LibraryLoadLogicTests: XCTestCase {
         let log = CaptureMutations()
         for n in 0..<10_000 { log.post(.renamed(captureId: "p1", title: "T\(n)")) }
         let capacity = CaptureMutations.capacity
-        XCTAssertEqual(log.end, 10_000)
+        XCTAssertEqual(log.end, log.at(10_000))
 
         // The boundary: the oldest kept can be read from, one before it cannot.
         let oldest = 10_000 - capacity
-        let kept = mutations(log.read(from: oldest))
+        let kept = mutations(log.read(from: log.at(oldest)))
         XCTAssertEqual(kept?.count, capacity)
         XCTAssertEqual(kept?.first, .renamed(captureId: "p1", title: "T\(oldest)"))
         XCTAssertEqual(kept?.last, .renamed(captureId: "p1", title: "T9999"))
-        XCTAssertEqual(log.read(from: oldest - 1), .expired(next: 10_000))
-        XCTAssertEqual(log.read(from: 0), .expired(next: 10_000))
-        XCTAssertEqual(log.read(from: 10_000), .mutations([], next: 10_000))
+        XCTAssertEqual(log.read(from: log.at(oldest - 1)), .expired(next: log.at(10_000)))
+        XCTAssertEqual(log.read(from: log.at(0)), .expired(next: log.at(10_000)))
+        XCTAssertEqual(log.read(from: log.at(10_000)), .mutations([], next: log.at(10_000)))
     }
 
     /// A reader that arrives late holds nothing, so it starts at the end: no replay of what was
@@ -403,7 +403,7 @@ final class LibraryLoadLogicTests: XCTestCase {
         var loads = Loads()
         let ticket = loads.begin(for: .all)
         XCTAssertFalse(catchUp(&loads, with: log))
-        XCTAssertEqual(loads.readTo, 1_000)
+        XCTAssertEqual(loads.readTo, log.at(1_000))
         XCTAssertTrue(loads.publish([p1, p2], for: ticket, filter: .all))
 
         log.post(.removed(captureId: "p1"))
@@ -434,22 +434,69 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertFalse(catchUp(&loads, with: log))
     }
 
-    /// Signing out forgets the log and expires every cursor behind it.
+    // MARK: - The account boundary
+
+    /// Signing out (or enrolling) forgets the log and expires every cursor from before it,
+    /// including one that had read everything: a cache that was level with the log still holds
+    /// the previous account's rows, and is emptied before it serves or takes anything.
     @MainActor
-    func testResetForgetsTheLogAndExpiresItsReaders() {
+    func testAnAccountChangeEmptiesEveryCacheEvenOneThatHadReadEverything() {
         let log = CaptureMutations()
         var behind = started([p1], with: log)
         log.post(.renamed(captureId: "p1", title: "Optics"))
         var level = behind
         catchUp(&level, with: log)
+        let levelCursor = level.readTo!
+        XCTAssertEqual(log.read(from: levelCursor), .mutations([], next: log.end))
+        let inFlight = level.begin(for: .all)
 
-        log.reset()
+        log.accountChanged()
 
-        XCTAssertEqual(log.read(from: 0), .expired(next: 1))
-        XCTAssertEqual(log.read(from: 1), .mutations([], next: 1))
+        XCTAssertEqual(log.read(from: levelCursor), .expired(next: log.end))
+        XCTAssertEqual(log.read(from: log.end), .mutations([], next: log.end), "nothing is kept")
         XCTAssertTrue(catchUp(&behind, with: log))
         XCTAssertEqual(cached(behind, .all), [])
-        XCTAssertFalse(catchUp(&level, with: log), "a reader that had read everything missed nothing")
+        XCTAssertTrue(catchUp(&level, with: log))
+        XCTAssertEqual(cached(level, .all), [])
+        XCTAssertFalse(level.publish([p1], for: inFlight, filter: .all), "a fetch from before is not taken")
+        XCTAssertFalse(catchUp(&level, with: log), "emptied once")
+    }
+
+    /// A request begun under one account finishes after sign-out, or after the next enrolment.
+    /// Its post is refused, so the new account's caches never see it.
+    @MainActor
+    func testAChangeConfirmedForAnEarlierAccountIsNotLogged() {
+        let log = CaptureMutations()
+        let before = log.account
+        XCTAssertTrue(log.isCurrent(before))
+
+        log.accountChanged()                          // signed out
+        XCTAssertFalse(log.isCurrent(before))
+        XCTAssertFalse(log.post(.removed(captureId: "p1"), for: before))
+
+        log.accountChanged()                          // enrolled again
+        var loads = started([p1, p2], with: log)      // the new account's cache
+        XCTAssertFalse(log.post(.removed(captureId: "p1"), for: before))
+        XCTAssertFalse(catchUp(&loads, with: log))
+        XCTAssertEqual(cached(loads, .all), [p1, p2])
+
+        XCTAssertTrue(log.post(.removed(captureId: "p1"), for: log.account))
+        XCTAssertTrue(catchUp(&loads, with: log))
+        XCTAssertEqual(cached(loads, .all), [p2])
+    }
+
+    /// Sequence numbers do not start again, so a cursor from an earlier account can never be
+    /// mistaken for a place in the new one even if the generation were ignored.
+    @MainActor
+    func testSequenceNumbersCarryOnAcrossAccounts() {
+        let log = CaptureMutations()
+        log.post(.removed(captureId: "p1"))
+        log.post(.removed(captureId: "p2"))
+        log.accountChanged()
+        XCTAssertEqual(log.end.next, 2)
+        log.post(.removed(captureId: "c1"))
+        XCTAssertEqual(log.read(from: log.at(2)), .mutations([.removed(captureId: "c1")], next: log.at(3)))
+        XCTAssertEqual(log.read(from: log.at(1)), .expired(next: log.at(3)))
     }
 
     /// A rename, new notes, an upload, a folder edit: the cache keeps its rows, but an answer
@@ -675,5 +722,17 @@ final class LibraryLoadLogicTests: XCTestCase {
             MicrophoneDeniedAlert.message.replacingOccurrences(of: "\u{2019}", with: "'"),
             "Murmur can't record without the microphone. You can turn it on in Settings."
         )
+    }
+}
+
+extension CaptureMutations {
+    /// A post for the account as it stands, as a screen made in it would.
+    func post(_ mutation: CaptureMutation) {
+        post(mutation, for: account)
+    }
+
+    /// The cursor at sequence number `next`, in the account as it stands.
+    func at(_ next: Int) -> Cursor {
+        Cursor(account: account, next: next)
     }
 }

@@ -35,6 +35,9 @@ struct CaptureDetailView: View {
     @State private var isRenaming = false
     @State private var renamedTitle = ""
     @State private var isConfirmingDelete = false
+    /// The enrolment this screen was made in; a change confirmed for an earlier one is not
+    /// logged. See `CaptureMutations`.
+    @State private var account = CaptureMutations.shared.account
 
     /// True only while the regeneration request is being *queued* — a couple of seconds. The
     /// generation itself takes minutes and happens on the server, so nothing on this screen waits
@@ -1695,7 +1698,7 @@ struct CaptureDetailView: View {
             let update = try CaptureUpdate.rename(to: renamedTitle)
             try await client.updateCapture(id: summary.id, update)
             if let title = update.title {
-                CaptureMutations.shared.post(.renamed(captureId: summary.id, title: title))
+                CaptureMutations.shared.post(.renamed(captureId: summary.id, title: title), for: account)
             }
             await SyncActivity.shared.publish(.capturesChanged)
             await reload()
@@ -1708,7 +1711,7 @@ struct CaptureDetailView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.updateCapture(id: summary.id, .file(into: folderId))
-            CaptureMutations.shared.post(.moved(captureId: summary.id, toFolderId: folderId))
+            CaptureMutations.shared.post(.moved(captureId: summary.id, toFolderId: folderId), for: account)
             await SyncActivity.shared.publish(.capturesChanged)
             await reload()
         } catch {
@@ -1737,7 +1740,7 @@ struct CaptureDetailView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.deleteCapture(id: summary.id)
-            CaptureMutations.shared.post(.removed(captureId: summary.id))
+            CaptureMutations.shared.post(.removed(captureId: summary.id), for: account)
             await SyncActivity.shared.publish(.capturesChanged)
             dismiss()
         } catch {

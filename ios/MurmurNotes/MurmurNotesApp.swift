@@ -68,12 +68,16 @@ final class Enrolment {
         isEnrolled = true
         // A new device key: whatever Drive state was read under the old one is not this device's.
         DriveExportCenter.shared.reset()
+        CaptureMutations.shared.accountChanged()
     }
 
     func signOut() {
         DeviceEnrolment.signOut()
         isEnrolled = false
         DriveExportCenter.shared.reset()
+        // Before any screen of the next enrolment exists: requests still in flight for this one
+        // can no longer post, and no cache may serve what it holds. See `CaptureMutations`.
+        CaptureMutations.shared.accountChanged()
     }
 }
 
