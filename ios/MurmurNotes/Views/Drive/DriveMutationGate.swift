@@ -35,6 +35,21 @@ final class DriveMutationGate {
     /// Whether a reload that took `token` may still apply its answer: no change has started since,
     /// and none is in flight (the change's own reload will bring the newer state).
     func mayApply(_ token: Int) -> Bool { !isHeld && token == generation }
+
+    /// What a plain read may publish: its answer, or its error, or nothing when it is stale. Both
+    /// halves are fenced: a stale error is as wrong as a stale value (it can paint "offline" over a
+    /// change that worked).
+    func admit<T>(_ token: Int, _ value: T) -> T? { mayApply(token) ? value : nil }
+
+    /// What a change reports: its own failure, else its reload's. A write that worked whose reload
+    /// failed is not a success: the screen has not re-read the pairings it shows.
+    static func outcome(write: String?, reload: String?) -> String? { write ?? reload }
+}
+
+/// A read's failure as a value, so it can be fenced like an answer.
+struct DriveReadFailure: Equatable {
+    let sentence: String
+    init(_ sentence: String) { self.sentence = sentence }
 }
 
 /// What the "Folders in Drive" list shows. A failed load is its own state, with Retry, so it is

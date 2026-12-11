@@ -70,6 +70,36 @@ final class PolishFlowTests: XCTestCase {
         _ = await change.value
     }
 
+    /// The review's case: a connection refresh (or a folder load) that began before a change
+    /// published its answer, or its error, over the state the change left. Neither may land.
+    func testAStaleReadPublishesNeitherItsValueNorItsError() async {
+        let gate = DriveMutationGate()
+        let token = gate.readToken()
+        _ = await gate.run { }
+        XCTAssertNil(gate.admit(token, "old connection"))
+        XCTAssertNil(gate.admit(token, DriveReadFailure("You're offline.")))
+        let fresh = gate.readToken()
+        XCTAssertEqual(gate.admit(fresh, "new connection"), "new connection")
+    }
+
+    func testAReadIsNotPublishedWhileAChangeIsInFlight() async {
+        let gate = DriveMutationGate()
+        let (release, waitForRelease) = Self.latch()
+        let change = Task { @MainActor in await gate.run { await waitForRelease() } }
+        await Self.waitUntilHeld(gate)
+        XCTAssertNil(gate.admit(gate.readToken(), "mid-change"))
+        release()
+        _ = await change.value
+    }
+
+    /// The review's other case: a change whose write worked but whose reload failed reported
+    /// success, so the screen showed pairings it had not re-read.
+    func testAChangesReloadErrorReachesTheCaller() {
+        XCTAssertEqual(DriveMutationGate.outcome(write: nil, reload: "Couldn't reach Drive."), "Couldn't reach Drive.")
+        XCTAssertEqual(DriveMutationGate.outcome(write: "Refused.", reload: nil), "Refused.")
+        XCTAssertNil(DriveMutationGate.outcome(write: nil, reload: nil))
+    }
+
     // MARK: - Finding 24: a failed load is not "No folders yet"
 
     func testAFailedLoadIsNotShownAsEmpty() {

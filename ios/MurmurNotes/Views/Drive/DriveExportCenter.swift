@@ -129,12 +129,20 @@ final class DriveExportCenter {
     // MARK: - Connection
 
     /// Read the connection and any active runs.
+    ///
+    /// Fenced like `loadDriveFolders`: if a change (connect, disconnect, a new default folder)
+    /// started while this read was in flight, its answer and its error are both dropped, because
+    /// the change has already published the newer connection.
     func refresh() async {
         guard let api else { return }
+        let token = gate.readToken()
         do {
-            connection = try await api.googleConnection()
+            let read = try await api.googleConnection()
+            guard let read = gate.admit(token, read) else { return }
+            connection = read
             availability = .ready
         } catch {
+            guard gate.admit(token, DriveReadFailure(DriveErrorText.describe(error))) != nil else { return }
             availability = DriveErrorText.isNotConfigured(error)
                 ? .notConfigured : .unreachable(DriveErrorText.describe(error))
             return
@@ -255,11 +263,13 @@ final class DriveExportCenter {
         return await fetchDriveFolders(apply: { [gate] in gate.mayApply(token) })
     }
 
-    /// The reload at the end of a change, made while the change still holds the gate.
-    private func reloadDriveFolders() async {
-        _ = await fetchDriveFolders(apply: { true })
+    /// The reload at the end of a change, made while the change still holds the gate. Its error
+    /// is the change's to report.
+    private func reloadDriveFolders() async -> String? {
+        await fetchDriveFolders(apply: { true })
     }
 
+    /// `apply` fences both the answer and the error: a stale failure says nothing.
     private func fetchDriveFolders(apply: () -> Bool) async -> String? {
         guard let api else { return nil }
         do {
@@ -271,6 +281,7 @@ final class DriveExportCenter {
             knownFolders = newFolders
             return nil
         } catch {
+            guard apply() else { return nil }
             return note(error)
         }
     }
@@ -279,8 +290,8 @@ final class DriveExportCenter {
     func pairWithPicker(folderId: String) async -> String? {
         await gate.run { () -> String? in
             let picked = await pickTrip(.mapping(folderId: folderId))
-            if picked.error == nil { await reloadDriveFolders() }
-            return picked.error
+            guard picked.error == nil else { return picked.error }
+            return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
         } ?? nil
     }
 
@@ -290,8 +301,7 @@ final class DriveExportCenter {
         return await gate.run { () -> String? in
             do {
                 _ = try await api.setMapping(folderId: folderId, ref: driveFolder.id)
-                await reloadDriveFolders()
-                return nil
+                return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
             } catch {
                 return note(error)
             }
@@ -308,8 +318,7 @@ final class DriveExportCenter {
                     name: folder.name, parent: parent?.id ?? DriveFolderRef.myDriveParent,
                     requestId: requestId, mapFolderId: folder.id
                 )
-                await reloadDriveFolders()
-                return nil
+                return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
             } catch {
                 return note(error)
             }
@@ -322,8 +331,7 @@ final class DriveExportCenter {
         return await gate.run { () -> String? in
             do {
                 _ = try await api.removeMapping(folderId: folderId)
-                await reloadDriveFolders()
-                return nil
+                return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
             } catch {
                 return note(error)
             }
