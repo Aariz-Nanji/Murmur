@@ -138,7 +138,7 @@ struct SettingsView: View {
             }
             GroupFootnote("Recording starts right away; the name card appears over it.")
             GroupFootnote(
-                "Action Button (iOS 18 or later): in the Settings app › Action Button, choose Controls, then Murmur's Start or Stop Recording. One press starts recording, even when the phone is locked; while recording, a press adds a mark."
+                "Action Button (iOS 18 or later): in the Settings app › Action Button, choose Controls, then Murmur's Record or Mark. One press starts recording, even when the phone is locked; while it records, the next press adds a mark. To stop, open Murmur and tap Stop."
             )
         }
     }
