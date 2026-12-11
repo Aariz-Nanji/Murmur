@@ -43,6 +43,9 @@ struct RecordingView: View {
     var folders: [Folder] = []
     var currentFolderId: String? = nil
     var onPickFolder: ((CaptureUpdate.Filing) -> Void)? = nil
+    /// Set by the parent when a confirmed discard could not be made safe (its marker could not be
+    /// written), so nothing was discarded and the recording carries on.
+    var discardFailed: Binding<Bool> = .constant(false)
 
     /// Whether to ask what this lecture is called — **over the top of a recording that is
     /// already running.** The microphone opened before this screen was drawn; the field can only
@@ -102,6 +105,11 @@ struct RecordingView: View {
             elapsed: recorder.elapsed,
             confirm: onDiscard
         ))
+        .alert("Couldn’t discard", isPresented: discardFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Murmur is still recording. Try again in a moment.")
+        }
         .sheet(isPresented: $isChoosingFolder) {
             MoveToFolderSheet(
                 captureTitle: "The recording keeps going while you choose.",
@@ -950,7 +958,8 @@ private struct DiscardRecordingDialog: ViewModifier {
             // Named for what it does rather than for the dialog it closes — see the token.
             Button(DiscardRecordingText.cancel, role: .cancel) { isPresented = false }
         } message: {
-            Text("The audio on this phone is deleted straight away and won’t appear in your library. Nothing brings it back.")
+            // A plain confirmation. What happens to the audio, and when, is the owner's wording.
+            Text("You can’t undo this.")
         }
     }
 }

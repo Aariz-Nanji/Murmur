@@ -268,7 +268,13 @@ final class RecordingRemote: RecordingControlling {
         }
         if let clientId = recorder.session?.clientId {
             headlessPlan = (clientId, plan)
-            CaptureCoordinator.plans.save(plan, for: clientId)
+            // `headlessPlan` holds it in memory whatever the disk says; a failed write only
+            // matters to a later process, which falls back to the suggested name.
+            do {
+                try CaptureCoordinator.plans.save(plan, for: clientId)
+            } catch {
+                Self.log.error("could not save a headless recording's plan: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -279,8 +285,8 @@ final class RecordingRemote: RecordingControlling {
         let url = recorder.stop()
         guard let url, let session = recorder.session else { return }
 
-        // The stored plan first: the latest name and folder, whichever screen or process chose
-        // them, so a recording the library started and then lost (its scene was torn down
+        // The plan store first: this process's newest choice (held in memory even if writing it
+        // to disk failed), else the one a previous process saved, so a recording the library started and then lost (its scene was torn down
         // mid-lecture) keeps the folder the student switched to. A recording started before plans
         // were stored has none; it gets the name the library would have suggested at its start, so
         // the audio is saved and named rather than left as an orphan.

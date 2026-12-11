@@ -33,6 +33,12 @@ final class CaptureCoordinator {
         directory: URL.documentsDirectory.appendingPathComponent("RecordingPlans", isDirectory: true)
     )
 
+    /// Recordings the student discarded, marked before the discard is acknowledged so adoption
+    /// never brings one back. See `DiscardedRecordings`.
+    static let discards = DiscardedRecordings(
+        directory: URL.documentsDirectory.appendingPathComponent("DiscardedRecordings", isDirectory: true)
+    )
+
     /// Nil until the device has been enrolled.
     ///
     /// Built on demand and cached rather than `lazy`, and the difference is load-bearing: a
@@ -63,6 +69,7 @@ final class CaptureCoordinator {
             pipeline: SpeechPipeline(),
             recordingsDirectory: AudioRecorderService.recordingsDirectory,
             plans: Self.plans,
+            discards: Self.discards,
             // Screen-off transcription: iOS 26's continued-processing task when the system will
             // run one, inline otherwise. See `BackgroundTranscription`.
             host: ContinuedTaskHost(),
@@ -304,7 +311,9 @@ final class CaptureCoordinator {
     /// `recorder.isCapturing`, which is `@Observable` and updates itself.
     func discardInProgress(_ clientId: UUID) async {
         Self.plans.remove(for: clientId)
-        Self.discardAudio(for: [clientId])
+        // Through the marker written before the discard was acknowledged: it goes only once no
+        // file of this recording is left, and orphan adoption retries the deletion until then.
+        Self.discards.finish(clientId, recordingsDirectory: AudioRecorderService.recordingsDirectory)
     }
 
     /// Delete the audio for captures that no longer need it.

@@ -157,6 +157,8 @@ public actor CaptureFinisher {
     /// The latest name and folder chosen for each recording still being made. Nil on the Mac and
     /// in tests that predate it: adoption then invents a plan, as it always did.
     private let plans: RecordingPlanStore?
+    /// Recordings the student discarded. Never adopted; their deletion is retried here.
+    private let discards: DiscardedRecordings?
     private let host: (any ContinuedTranscriptionHost)?
     private let betweenChunks: @Sendable () async throws -> Void
     private let now: @Sendable () -> Date
@@ -204,6 +206,7 @@ public actor CaptureFinisher {
         recordingsDirectory: URL,
         adopting adoption: Adoption = .lecture,
         plans: RecordingPlanStore? = nil,
+        discards: DiscardedRecordings? = nil,
         host: (any ContinuedTranscriptionHost)? = nil,
         betweenChunks: @escaping @Sendable () async throws -> Void = {},
         stopSignal: TranscriptionStopSignal = TranscriptionStopSignal(),
@@ -214,6 +217,7 @@ public actor CaptureFinisher {
         self.recordingsDirectory = recordingsDirectory
         self.adoption = adoption
         self.plans = plans
+        self.discards = discards
         self.host = host
         self.betweenChunks = betweenChunks
         self.stopSignal = stopSignal
@@ -601,9 +605,21 @@ public actor CaptureFinisher {
             atPath: recordingsDirectory.path
         )) ?? []
         let queued = Set(await queue.pending().map(\.payload.clientId))
+        // A discarded recording is never adopted, whether or not its audio could be removed yet.
+        // Its deletion is retried on every pass; the marker goes once nothing of it is left.
+        let discarded = discards?.marked() ?? []
+        for id in discarded where !busy.contains(id) {
+            discards?.finish(id, recordingsDirectory: recordingsDirectory)
+            plans?.remove(for: id)
+        }
         let candidates = OrphanedRecordings.identify(
-            fileNames: names, queued: queued, busy: busy.union(inFlight)
+            fileNames: names, queued: queued, busy: busy.union(inFlight).union(discarded)
         )
+        // A plan only matters for audio still waiting for an outbox entry, or a live recording.
+        // Any other plan (the recording never started, was discarded, or is already queued)
+        // creates nothing and goes.
+        let withAudio = Set(names.compactMap(RecordingFile.clientId(forFileName:)))
+        plans?.prune(keeping: withAudio.subtracting(queued).subtracting(discarded).union(busy))
 
         var adopted: [UUID] = []
         for id in candidates {

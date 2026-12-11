@@ -134,6 +134,8 @@ struct LibraryView: View {
     /// Presented after the move sheet dismisses when the user tapped "New folder…", so the lecture
     /// is filed into the new folder as soon as it is created.
     @State private var creatingFolderForMove: CaptureSummary?
+    /// A confirmed discard whose marker could not be written, so nothing was discarded.
+    @State private var discardFailed = false
     /// A "New folder" whose folder was made but whose move failed: kept, so "Try again" only
     /// moves (a second create would make a second folder).
     @State private var unfinishedMove: (capture: CaptureSummary, flow: FolderCreateMove)?
@@ -180,6 +182,7 @@ struct LibraryView: View {
                 folders: folders,
                 currentFolderId: recordingFolderId,
                 onPickFolder: { filing in applyRecordingFolder(filing) },
+                discardFailed: $discardFailed,
                 isNaming: $isNamingRecording,
                 proposedName: $proposedName,
                 onName: { name in applyName(name) }
@@ -1365,7 +1368,7 @@ struct LibraryView: View {
         }
 
         self.plan = plan
-        if let id = recorder.session?.clientId { CaptureCoordinator.plans.save(plan, for: id) }
+        if let id = recorder.session?.clientId { Self.persist(plan, for: id) }
         isRecording = true
 
         if let target {
@@ -1406,7 +1409,19 @@ struct LibraryView: View {
     /// files it the same way. See `RecordingPlanStore`.
     private func rememberPlan(_ next: CapturePlan) {
         plan = next
-        if let id = recorder.session?.clientId { CaptureCoordinator.plans.save(next, for: id) }
+        if let id = recorder.session?.clientId { Self.persist(next, for: id) }
+    }
+
+    /// Saved for a Stop or recovery after this screen or process has gone. A failed write is
+    /// logged: this process still files the recording under `next` (the store and `plan` both hold
+    /// it), and only a stop after the process has died could fall back to the suggested name.
+    private static func persist(_ next: CapturePlan, for id: UUID) {
+        do {
+            try CaptureCoordinator.plans.save(next, for: id)
+        } catch {
+            murmurLog(.error, Log.app, "app",
+                      "could not save this recording's folder and name: \(error.localizedDescription)")
+        }
     }
 
     /// Switch the folder a live recording will be filed into when it finishes.
@@ -1449,6 +1464,19 @@ struct LibraryView: View {
     /// session is already `.discarded`, so nothing can enqueue it whether the bytes have gone yet
     /// or not.
     private func discardRecording() {
+        // The marker first, before anything is acknowledged or deleted: a crash, or an unlink that
+        // fails, must never let orphan adoption bring this recording back. If it cannot be
+        // written, nothing is discarded and the recording carries on. See `DiscardedRecordings`.
+        if let live = recorder.session?.clientId, recorder.isCapturing {
+            do {
+                try CaptureCoordinator.discards.mark(live)
+            } catch {
+                murmurLog(.error, Log.app, "app",
+                          "could not record a discard, so the recording continues: \(error.localizedDescription)")
+                discardFailed = true
+                return
+            }
+        }
         let clientId = recorder.discard()
 
         // Unconditionally, and *before* the guard. `discard()` answers nil when there is nothing
@@ -1475,17 +1503,18 @@ struct LibraryView: View {
         // Taken before the state is cleared. The plan was decided when Record was tapped — see
         // `startRecording` — and reading it here rather than rebuilding a title from `Date()` is
         // what stops a ninety-minute lecture being named for the moment it ended.
-        // The stored plan wins: it is the latest one even if this screen was rebuilt mid-lecture
-        // and lost its state. A recording with neither still saves, under the suggested name.
+        // This session's plan first: it is the newest choice, even if writing it to disk failed.
+        // Then the store (this screen was rebuilt mid-lecture and lost its state). A recording with
+        // neither still saves, under the suggested name.
         let remembered = plan
         isRecording = false
         isNamingRecording = false
         plan = nil
 
         guard let url, let session else { return }
-        let finished = CaptureCoordinator.plans.plan(
+        let finished = remembered ?? CaptureCoordinator.plans.plan(
             for: session.clientId,
-            otherwise: remembered ?? CapturePlan(
+            otherwise: CapturePlan(
                 title: CaptureNaming.suggestedTitle(folderName: nil, at: session.startedAt)
             )
         )

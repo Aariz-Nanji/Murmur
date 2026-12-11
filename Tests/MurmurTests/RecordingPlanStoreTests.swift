@@ -44,7 +44,18 @@ final class RecordingPlanStoreTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        for dir in [plansDirectory!, audioDirectory!] {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        }
         try? FileManager.default.removeItem(at: root)
+    }
+
+    private func makeReadOnly(_ dir: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+    }
+
+    private func makeWritable(_ dir: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
     }
 
     private func writeAudio(for id: UUID) throws -> URL {
@@ -58,8 +69,8 @@ final class RecordingPlanStoreTests: XCTestCase {
     func testTheLatestPlanSurvivesANewStoreInstance() throws {
         let id = UUID()
         let first = RecordingPlanStore(directory: plansDirectory)
-        first.save(CapturePlan(title: "Physics — 17 Sep", filing: .unchanged), for: id)
-        first.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
+        try first.save(CapturePlan(title: "Physics — 17 Sep", filing: .unchanged), for: id)
+        try first.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
 
         // A new process: nothing in memory.
         let relaunched = RecordingPlanStore(directory: plansDirectory)
@@ -67,25 +78,119 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertNil(relaunched.plan(for: UUID()))
     }
 
-    func testRemovingForgetsThePlan() {
+    func testRemovingForgetsThePlan() throws {
         let id = UUID()
         let store = RecordingPlanStore(directory: plansDirectory)
-        store.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        try store.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
         store.remove(for: id)
         XCTAssertNil(store.plan(for: id))
     }
 
     /// A recording started before this build has nothing stored; it still stops under the plan
     /// the caller remembers, or the suggested name.
-    func testAStoredPlanWinsAndOtherwiseTheFallbackIsUsed() {
+    func testAStoredPlanWinsAndOtherwiseTheFallbackIsUsed() throws {
         let id = UUID()
         let store = RecordingPlanStore(directory: plansDirectory)
         let remembered = CapturePlan(title: "Old plan", filing: .folder("folder-a"))
         XCTAssertEqual(store.plan(for: id, otherwise: remembered), remembered)
 
         let latest = CapturePlan(title: "Old plan", filing: .folder("folder-b"))
-        store.save(latest, for: id)
+        try store.save(latest, for: id)
         XCTAssertEqual(store.plan(for: id, otherwise: remembered), latest)
+    }
+
+    /// The review's case: the first plan was written, the update failed. The older plan on disk
+    /// must not override the newer choice, and the failure is reported to the caller.
+    func testAFailedUpdateNeverLetsTheOlderPlanWin() throws {
+        let id = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        let older = CapturePlan(title: "Optics", filing: .folder("folder-a"))
+        let newer = CapturePlan(title: "Optics", filing: .folder("folder-b"))
+        try store.save(older, for: id)
+
+        try makeReadOnly(plansDirectory)
+        XCTAssertThrowsError(try store.save(newer, for: id))
+        XCTAssertEqual(store.plan(for: id), newer)
+        XCTAssertEqual(store.plan(for: id, otherwise: older), newer)
+    }
+
+    // MARK: - Pruning
+
+    /// A plan with no audio beside it (the recording never started, or was discarded) creates
+    /// nothing and is removed. A plan for audio still waiting, or for the live recording, stays.
+    func testPlanOnlyRecordsArePrunedOnAdoption() async throws {
+        let planOnly = UUID()
+        let live = UUID()
+        let queued = UUID()
+        _ = try writeAudio(for: live)
+        _ = try writeAudio(for: queued)
+        let plans = RecordingPlanStore(directory: plansDirectory)
+        try plans.save(CapturePlan(title: "Never recorded"), for: planOnly)
+        try plans.save(CapturePlan(title: "Live", filing: .folder("f")), for: live)
+        try plans.save(CapturePlan(title: "Queued"), for: queued)
+
+        let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
+        try await queue.enqueueAwaitingTranscription(CapturePayload(
+            clientId: queued, type: .lecture, title: "Queued",
+            startedAt: Date(timeIntervalSince1970: 1_000), durationSeconds: 60,
+            transcript: .notYetTranscribed
+        ))
+        let finisher = CaptureFinisher(
+            queue: queue, pipeline: PlanStubPipeline(), recordingsDirectory: audioDirectory,
+            plans: plans
+        )
+        let adopted = await finisher.adoptOrphans(excluding: [live])
+
+        XCTAssertTrue(adopted.isEmpty)
+        let reread = RecordingPlanStore(directory: plansDirectory)
+        XCTAssertNil(reread.plan(for: planOnly))
+        XCTAssertNil(reread.plan(for: queued))
+        XCTAssertEqual(reread.plan(for: live), CapturePlan(title: "Live", filing: .folder("f")))
+    }
+
+    // MARK: - Discard
+
+    /// The review's case: the unlink after a discard failed (or the app died first), so the audio
+    /// survived, and the next adoption brought the discarded recording back.
+    func testADiscardedRecordingWhoseAudioSurvivedIsNeverAdopted() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let discards = DiscardedRecordings(directory: root.appendingPathComponent("Discarded"))
+        try discards.mark(id)
+
+        // The unlink fails: the recordings directory cannot be written.
+        try makeReadOnly(audioDirectory)
+        let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
+        let finisher = CaptureFinisher(
+            queue: queue, pipeline: PlanStubPipeline(), recordingsDirectory: audioDirectory,
+            discards: discards
+        )
+        var adopted = await finisher.adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty)
+        var pending = await queue.pending()
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertTrue(discards.isMarked(id), "the marker stays until the audio is really gone")
+
+        // A later pass, once the file can be removed, finishes the discard and drops the marker.
+        try makeWritable(audioDirectory)
+        adopted = await finisher.adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty)
+        pending = await queue.pending()
+        XCTAssertTrue(pending.isEmpty)
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(discards.isMarked(id))
+    }
+
+    func testFinishingADiscardRemovesTheAudioAndTheMarker() throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let discards = DiscardedRecordings(directory: root.appendingPathComponent("Discarded"))
+        try discards.mark(id)
+        XCTAssertTrue(DiscardedRecordings(directory: discards.directory).isMarked(id))
+
+        XCTAssertTrue(discards.finish(id, recordingsDirectory: audioDirectory))
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(discards.isMarked(id))
     }
 
     // MARK: - Orphan recovery
@@ -96,7 +201,7 @@ final class RecordingPlanStoreTests: XCTestCase {
         let id = UUID()
         _ = try writeAudio(for: id)
         let plans = RecordingPlanStore(directory: plansDirectory)
-        plans.save(CapturePlan(title: "Optics, week 3", filing: .folder("folder-b")), for: id)
+        try plans.save(CapturePlan(title: "Optics, week 3", filing: .folder("folder-b")), for: id)
 
         let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
         let finisher = CaptureFinisher(
@@ -136,7 +241,7 @@ final class RecordingPlanStoreTests: XCTestCase {
         let audio = try writeAudio(for: id)
         let plans = RecordingPlanStore(directory: plansDirectory)
         let plan = CapturePlan(title: "Optics", filing: .folder("folder-b"))
-        plans.save(plan, for: id)
+        try plans.save(plan, for: id)
 
         let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
         let finisher = CaptureFinisher(
