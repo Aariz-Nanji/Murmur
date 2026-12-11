@@ -128,6 +128,13 @@ public struct LibraryWindow: View {
         // is open.
         .task { await drive.refresh() }
         .task { await refreshWaiting() }
+        // The Mac's account or its Google Drive changed (in Settings, while this window stayed
+        // open): a folder sheet or export popover opened for the one before goes with it. The
+        // model dismisses `librarySheet` itself.
+        .onChange(of: drive.accountGeneration) {
+            folderSheet = nil
+            showsSingleExport = false
+        }
         .sheet(item: $drive.librarySheet) { which in
             DriveExportFlow(
                 model: drive, lectureCount: nil, startsWithProgress: which == .progress,
@@ -269,8 +276,9 @@ public struct LibraryWindow: View {
             message: failure, isNotConnected: LibraryModel.isNotConnected(failure)).kind
     }
 
-    /// "Connect this Mac…" goes to Settings, where this Mac is registered.
+    /// "Connect this Mac…" goes to Settings › Sync & Drive, where this Mac is registered.
     private func connect() {
+        SettingsNavigation.shared.tab = .syncAndDrive
         WindowPresenter.settings.show()
     }
 

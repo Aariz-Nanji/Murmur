@@ -19,6 +19,10 @@ struct OnboardingView: View {
     @State private var testFieldText = ""
     @State private var sawKeyDown = false
     @State private var sawKeyUp = false
+    @State private var confirmsPermissionReset = false
+    /// Whether the hotkey's event tap is up, as of the last time this view started it or looked.
+    /// `HotkeyManager` is not observable, so the answer is kept here for the permission steps.
+    @State private var listenerRunning = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -90,12 +94,16 @@ struct OnboardingView: View {
         // Accessibility or Input Monitoring just turned on: try rebuilding the event tap in place,
         // which often works without a relaunch. Continue is already showing either way.
         .onChange(of: state.engine.permissions.accessibility) { _, now in
-            if now.isGranted { Task { @MainActor in _ = state.engine.startHotkeys() } }
+            if now.isGranted { Task { @MainActor in restartHotkeys() } }
         }
         .onChange(of: state.engine.permissions.inputMonitoring) { _, now in
-            if now.isGranted { Task { @MainActor in _ = state.engine.startHotkeys() } }
+            if now.isGranted { Task { @MainActor in restartHotkeys() } }
         }
-        .onChange(of: flow.step) { _, _ in updateHotkeyCapture() }
+        .onAppear { listenerRunning = state.engine.hotkeys.isTapAlive }
+        .onChange(of: flow.step) { _, _ in
+            listenerRunning = state.engine.hotkeys.isTapAlive
+            updateHotkeyCapture()
+        }
         .onChange(of: flow.microphone) { old, access in
             murmurLog(.info, Log.permissions, "onboarding", "microphone \(old.rawValue) -> \(access.rawValue)")
             // Out of the view update, deliberately. Both of these reach into AppKit and
@@ -181,8 +189,6 @@ struct OnboardingView: View {
             if state.engine.permissions.status(for: permission).isGranted {
                 primary("Continue") { flow.advance(from: flow.step) }
             } else {
-                PastelButton("Skip for Now") { flow.advance(from: flow.step) }
-                    .pastelButton(.secondary)
                 primary("Grant Access", hint: "Asks macOS, then opens \(permission.title) in System Settings") {
                     Task { await state.engine.permissions.request(permission) }
                 }
@@ -356,33 +362,43 @@ struct OnboardingView: View {
 
     // MARK: Accessibility and Input Monitoring
 
+    /// Rebuilds the event tap in place (which often works without a relaunch) and keeps whether
+    /// it came up, so a granted step can offer Quit & Reopen when it did not.
+    private func restartHotkeys() {
+        listenerRunning = state.engine.startHotkeys() == .running && state.engine.hotkeys.isTapAlive
+    }
+
     private func permissionStep(_ permission: PermissionsManager.Permission) -> some View {
-        let status = state.engine.permissions.status(for: permission)
+        let permissions = state.engine.permissions
+        let status = permissions.status(for: permission)
         let paneName = permission.pane.systemSettingsName()
+        let showsRelaunch = OnboardingRelaunchPolicy.showsRelaunch(
+            permissionGranted: status.isGranted,
+            hotkeyPermissionsGranted: permissions.accessibility.isGranted && permissions.inputMonitoring.isGranted,
+            listenerRunning: listenerRunning,
+            needsRelaunch: permissions.needsRelaunch
+        )
         return VStack(alignment: .leading, spacing: 18) {
             stepTitle(permission.title)
             PastelChip(text: permissionChip(status).0, systemImage: permissionChip(status).1)
             lead(permission.why)
 
+            if status.isGranted && showsRelaunch {
+                PastelPanel(needsYou: true) {
+                    bodyText("macOS has allowed Murmur, but your hotkey isn't listening yet. macOS applies this permission when Murmur starts, so quit and reopen Murmur.")
+                    PastelButton(PermissionAction.quitAndReopen.title) { permissions.relaunch() }
+                        .pastelButton(.secondary)
+                }
+            }
+
             if !status.isGranted {
                 PastelInstructionCard(
                     systemImage: permission == .accessibility ? "keyboard" : "command",
-                    text: "System Settings › Privacy & Security › \(paneName). Turn on Murmur, then come back here. If your hotkey still doesn’t respond, choose Quit & Reopen Murmur: macOS applies this permission when Murmur starts."
+                    text: "System Settings › Privacy & Security › \(paneName). Turn on Murmur, then come back here. Murmur checks automatically."
                 )
 
-                HStack(spacing: 10) {
-                    PastelButton(PermissionAction.takeMeThere.title) {
-                        state.engine.permissions.openSettings(for: permission)
-                    }
-                    .pastelButton(.secondary)
-                    .accessibilityHint("Opens Privacy & Security, \(paneName), in System Settings")
-                    PastelButton("Check Again") {
-                        state.engine.permissions.refresh()
-                        // Rebuilding the tap in place sometimes works without a relaunch.
-                        _ = state.engine.startHotkeys()
-                    }
-                    .pastelButton(.secondary)
-                    PastelButton(PermissionAction.quitAndReopen.title) { state.engine.permissions.relaunch() }
+                if showsRelaunch {
+                    PastelButton(PermissionAction.quitAndReopen.title) { permissions.relaunch() }
                         .pastelButton(.secondary)
                 }
 
@@ -415,8 +431,10 @@ struct OnboardingView: View {
                         HStack(spacing: 10) {
                             PastelButton("Show Murmur in Finder") { state.engine.permissions.revealAppInFinder() }
                                 .pastelButton(.secondary)
-                            PastelButton("Reset Murmur's Permissions and Relaunch") {
-                                state.engine.permissions.resetAllAndRelaunch()
+                            PastelButton(PermissionAction.quitAndReopen.title) { state.engine.permissions.relaunch() }
+                                .pastelButton(.secondary)
+                            PastelButton("Reset Permissions and Relaunch…") {
+                                confirmsPermissionReset = true
                             }
                             .pastelButton(.tertiary)
                             .help("Clears Murmur's entries in Privacy & Security so you can turn them on again. Only affects Murmur.")
@@ -427,6 +445,16 @@ struct OnboardingView: View {
                     Text("If Murmur isn't in the list").font(PastelCards.font(14, .semibold))
                 }
                 .tint(PastelCards.textSecondary)
+                .confirmationDialog(
+                    "Reset Murmur’s permissions and relaunch?",
+                    isPresented: $confirmsPermissionReset
+                ) {
+                    Button("Reset and Relaunch", role: .destructive) {
+                        state.engine.permissions.resetAllAndRelaunch()
+                    }
+                } message: {
+                    Text(verbatim: "Clears Murmur’s entries in Privacy & Security so you can turn them on again. Only affects Murmur.")
+                }
             }
         }
     }
@@ -490,7 +518,7 @@ struct OnboardingView: View {
                 if state.settings.toggleEnabled {
                     bodyText("Press \(key) twice to keep going hands-free, and once more to stop.")
                 }
-                bodyText("Or click the microphone in the menu bar and choose Start Dictation.")
+                bodyText("Or click Murmur in the menu bar, open the gear menu, and choose Start Dictation.")
             }
 
             PastelPanel {
@@ -517,7 +545,10 @@ struct OnboardingView: View {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) {
                         detailText("Another app may have claimed the key. Raycast, Alfred and Karabiner-Elements can all bind bare modifier keys. Check their settings, or choose a different key in Murmur's Dictation settings.")
-                        PastelButton("Open Dictation Settings") { WindowPresenter.settings.show() }
+                        PastelButton("Open Dictation Settings") {
+                            SettingsNavigation.shared.tab = .dictation
+                            WindowPresenter.settings.show()
+                        }
                             .pastelButton(.secondary)
                     }
                     .padding(.top, 8)
@@ -525,11 +556,6 @@ struct OnboardingView: View {
                     Text("If nothing happens").font(PastelCards.font(14, .semibold))
                 }
                 .tint(PastelCards.textSecondary)
-            }
-
-            PastelPanel {
-                sectionHeading("Record a class", systemImage: "video")
-                bodyText("When a call starts in Zoom, Teams or a browser, Murmur offers to record it. Recording starts only when you click Record in that offer. To stop, choose Stop Recording Meeting from the menu bar.")
             }
         }
     }
@@ -650,5 +676,24 @@ struct OnboardingView: View {
         case .notDetermined: return ("Not asked yet", "circle.dashed")
         case .denied: return ("Not allowed yet", "circle.dashed")
         }
+    }
+}
+
+
+/// When an Accessibility or Input Monitoring step offers Quit & Reopen Murmur.
+///
+/// macOS applies these two permissions to a process when it starts, so a switch turned on
+/// mid-session may leave the event tap unable to start until Murmur relaunches. The step used to
+/// offer the relaunch only while the permission was still off, which hid it in exactly the case
+/// it exists for: granted, and the listener still not running.
+enum OnboardingRelaunchPolicy {
+    static func showsRelaunch(
+        permissionGranted: Bool, hotkeyPermissionsGranted: Bool, listenerRunning: Bool, needsRelaunch: Bool
+    ) -> Bool {
+        if permissionGranted {
+            // The tap needs both permissions; with one still off, the next step is that one.
+            return hotkeyPermissionsGranted && !listenerRunning
+        }
+        return needsRelaunch
     }
 }

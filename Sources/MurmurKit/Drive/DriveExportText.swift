@@ -52,7 +52,7 @@ public enum DriveExportText {
     public static let settingsTab = "Drive"
     /// Settings › Drive on a Mac that has not been registered. The Library says "Register it in
     /// Settings"; here the reader is already in Settings, so this names the tab.
-    public static let macNotConnectedInSettings = "This Mac is not connected to Murmur. Connect it in the This Mac tab."
+    public static let macNotConnectedInSettings = "This Mac is not connected to Murmur. Connect it in the Sync & Drive tab."
     public static let googleAccountSection = "Google account"
     public static let defaultFolderSection = "Default folder"
     public static let exportSection = "Export"

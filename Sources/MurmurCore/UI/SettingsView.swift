@@ -4,7 +4,13 @@ import SwiftUI
 
 /// The Settings window's tabs, in the order the tab bar draws them.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, dictation, recording, permissions, speechModel, thisMac, drive, advanced
+    case general, dictation, recording, permissions, syncAndDrive
+
+    /// Compatibility aliases for callers that still name the pre-consolidation tabs.
+    static let speechModel: SettingsTab = .dictation
+    static let thisMac: SettingsTab = .syncAndDrive
+    static let drive: SettingsTab = .syncAndDrive
+    static let advanced: SettingsTab = .general
 
     var id: String { rawValue }
 
@@ -13,11 +19,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .dictation: return "Dictation"
         case .recording: return "Recording"
-        case .speechModel: return "Speech model"
         case .permissions: return "Permissions"
-        case .thisMac: return "This Mac"
-        case .drive: return DriveExportText.settingsTab
-        case .advanced: return "Advanced"
+        case .syncAndDrive: return "Sync & Drive"
         }
     }
 
@@ -26,12 +29,17 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: return "gearshape"
         case .dictation: return "mic"
         case .recording: return "record.circle"
-        case .speechModel: return "waveform"
         case .permissions: return "hand.raised"
-        case .thisMac: return "laptopcomputer"
-        case .drive: return "externaldrive"
-        case .advanced: return "slider.horizontal.3"
+        case .syncAndDrive: return "laptopcomputer"
         }
+    }
+
+    /// Moves one step left (`-1`) or right (`+1`) across the tab bar, clamping at the ends.
+    func stepped(by delta: Int) -> SettingsTab {
+        let tabs = Self.allCases
+        guard let index = tabs.firstIndex(of: self) else { return self }
+        let next = min(max(index + delta, 0), tabs.count - 1)
+        return tabs[next]
     }
 }
 
@@ -78,26 +86,24 @@ struct SettingsView: View {
         case .general: GeneralSettingsTab(state: state)
         case .dictation: DictationSettingsTab(state: state)
         case .recording: RecordingSettingsTab(state: state)
-        case .speechModel: ModelSettingsTab(state: state)
         case .permissions: PermissionsSettingsTab(state: state)
-        case .thisMac: AccountSettingsTab(state: state, enrolled: enrolledOverride)
-        case .drive: DriveSettingsTab(model: drive)
-        case .advanced: AdvancedSettingsTab(state: state)
+        case .syncAndDrive: SyncAndDriveSettingsTab(state: state, drive: drive, enrolled: enrolledOverride)
         }
     }
 }
 
-/// 76pt tabs, centred, on the sidebar colour. The selected tab is a `#3B3B3B` rounded square with
-/// white glyph and label; the others are `#B5B5B5`.
+/// Centred tabs on the sidebar colour. The selected tab is a `#3B3B3B` rounded square with
+/// white glyph and label; the others are `#B5B5B5`. Left and right arrow keys move between tabs.
 private struct SettingsTabBar: View {
     @Binding var selection: SettingsTab
     @FocusState private var focused: SettingsTab?
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             ForEach(SettingsTab.allCases) { tab in
                 SettingsTabButton(tab: tab, isSelected: tab == selection, isFocused: focused == tab) {
                     selection = tab
+                    focused = tab
                 }
                 .focused($focused, equals: tab)
             }
@@ -105,11 +111,26 @@ private struct SettingsTabBar: View {
         // The window opens with focus on the tab it is showing, not always on the first one.
         .defaultFocus($focused, selection)
         .onAppear { focused = selection }
+        .onKeyPress(.leftArrow) {
+            moveFocus(by: -1)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            moveFocus(by: 1)
+            return .handled
+        }
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
         .background(PastelCards.sidebar)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Settings sections")
+    }
+
+    private func moveFocus(by delta: Int) {
+        let current = focused ?? selection
+        let next = current.stepped(by: delta)
+        selection = next
+        focused = next
     }
 }
 
@@ -133,7 +154,7 @@ private struct SettingsTabButton: View {
                     .minimumScaleFactor(0.9)
             }
             .foregroundStyle(isSelected ? PastelCards.textPrimary : PastelCards.textTertiary)
-            .frame(width: 84, height: 49)
+            .frame(width: 108, height: 49)
             .background(
                 RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
                     .fill(isSelected ? PastelCards.control : (isHovering ? PastelCards.raised : .clear))
@@ -170,6 +191,7 @@ private struct GeneralSettingsTab: View {
     @State private var playSounds = false
     @State private var showInDock = false
     @State private var appIcon = AppSettings.shared.appIcon
+    @State private var showingAppIcons = false
 
     var body: some View {
         SettingsGroup("Murmur on this Mac") {
@@ -197,26 +219,44 @@ private struct GeneralSettingsTab: View {
             appIcon = state.settings.appIcon
         }
 
-        SettingsGroup(AppIconText.sectionTitle, footnote: AppIconText.macFootnote) {
-            AppIconPicker(selection: Binding(
-                get: { appIcon },
-                set: {
-                    appIcon = $0
-                    AppIconDock.choose($0, settings: state.settings)
+        SettingsGroup(
+            AppIconText.sectionTitle,
+            footnote: (showInDock || showingAppIcons) ? AppIconText.macFootnote : nil
+        ) {
+            if !showInDock {
+                SettingsRow(
+                    "Dock icon",
+                    detail: "Current: \(appIcon.pickerTitle). Shown when Murmur is in the Dock."
+                ) {
+                    PastelButton(showingAppIcons ? "Hide" : "Choose…") {
+                        showingAppIcons.toggle()
+                    }
+                    .pastelButton(.secondary)
                 }
-            ))
+            }
+            if showInDock || showingAppIcons {
+                AppIconPicker(selection: Binding(
+                    get: { appIcon },
+                    set: {
+                        appIcon = $0
+                        AppIconDock.choose($0, settings: state.settings)
+                    }
+                ))
+            }
         }
 
         UpdateSettingsSection()
+
+        DiagnosticsSettingsGroup(state: state)
     }
 }
 
-/// Icon 4's colourways as a grid of Dock-style tiles, Default first. The chosen one carries the D
-/// selection ring (2pt white outside a 3pt charcoal gap) and its name in white.
+/// Icon 4's colourways as a 4 × 2 grid of Dock-style tiles, Default first. The chosen one carries
+/// the D selection ring (2pt white outside a 3pt charcoal gap) and its name in white.
 private struct AppIconPicker: View {
     @Binding var selection: AppIconVariant
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6, alignment: .top), count: 8)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 4)
 
     var body: some View {
         LazyVGrid(columns: columns, spacing: 14) {
@@ -257,9 +297,11 @@ private struct AppIconPicker: View {
 private struct DictationSettingsTab: View {
     @Bindable var state: AppState
     @State private var isRecordingShortcut = false
+    @State private var shortcutHint: String?
     @State private var hotkey = AppSettings.shared.hotkey
     @State private var holdEnabled = true
     @State private var toggleEnabled = true
+    @State private var modesNote: String?
     @State private var minDuration: TimeInterval = 0.3
     @State private var maxDuration: TimeInterval = 300
 
@@ -277,37 +319,56 @@ private struct DictationSettingsTab: View {
                     set: { apply($0) }
                 ), options: hotkeyOptions)
             }
-            SettingsRow("Or record your own") {
-                ShortcutRecorder(isRecording: $isRecordingShortcut) { keyCode, modifiers in
+            SettingsRow("Or record your own", detail: shortcutHint) {
+                ShortcutRecorder(isRecording: $isRecordingShortcut, hint: $shortcutHint) { keyCode, modifiers in
                     apply(.custom(keyCode: keyCode, modifiers: modifiers))
                 }
-            }
-            SettingsRow("Event tap") {
-                let alive = state.engine.hotkeys.isTapAlive
-                SettingsStatus(
-                    text: alive ? "Listening" : "Not listening",
-                    systemImage: alive ? "checkmark.circle" : "circle.dashed",
-                    isQuiet: !alive
-                )
             }
         }
         .onAppear {
             hotkey = state.settings.hotkey
             holdEnabled = state.settings.holdEnabled
             toggleEnabled = state.settings.toggleEnabled
+            modesNote = (!holdEnabled && !toggleEnabled) ? DictationModesPolicy.bothOffWarning : nil
             minDuration = state.settings.minRecordingDuration
             maxDuration = state.settings.maxRecordingDuration
         }
 
-        SettingsGroup("Modes") {
-            SettingsToggleRow("Hold the key to talk", isOn: $holdEnabled)
-                .onChange(of: holdEnabled) { _, newValue in state.settings.holdEnabled = newValue }
-            SettingsToggleRow("Double-tap for hands-free mode", isOn: $toggleEnabled)
-                .onChange(of: toggleEnabled) { _, newValue in
-                    guard state.settings.toggleEnabled != newValue else { return }
-                    state.settings.toggleEnabled = newValue
-                    state.engine.startHotkeys()
-                }
+        SettingsGroup("Modes", footnote: modesNote) {
+            SettingsToggleRow(
+                "Hold the key to talk",
+                isOn: Binding(
+                    get: { holdEnabled },
+                    set: { desired in
+                        let result = DictationModesPolicy.settingHold(
+                            desired, currentHold: holdEnabled, currentToggle: toggleEnabled
+                        )
+                        holdEnabled = result.hold
+                        toggleEnabled = result.toggle
+                        modesNote = result.note
+                        state.settings.holdEnabled = result.hold
+                    }
+                )
+            )
+            SettingsToggleRow(
+                "Double-tap for hands-free mode",
+                isOn: Binding(
+                    get: { toggleEnabled },
+                    set: { desired in
+                        let result = DictationModesPolicy.settingToggle(
+                            desired, currentHold: holdEnabled, currentToggle: toggleEnabled
+                        )
+                        let changed = state.settings.toggleEnabled != result.toggle
+                        holdEnabled = result.hold
+                        toggleEnabled = result.toggle
+                        modesNote = result.note
+                        if changed {
+                            state.settings.toggleEnabled = result.toggle
+                            state.engine.startHotkeys()
+                        }
+                    }
+                )
+            )
         }
 
         SettingsGroup("Limits") {
@@ -329,12 +390,90 @@ private struct DictationSettingsTab: View {
                 ), options: [(60, "1 minute"), (300, "5 minutes"), (900, "15 minutes")])
             }
         }
+
+        ModelSettingsSection(state: state)
+
+        TextInsertionSettingsGroup(state: state)
     }
 
     private func apply(_ config: HotkeyConfig) {
         hotkey = config
         state.settings.hotkey = config
         state.engine.startHotkeys()
+    }
+}
+
+/// Validates a recorded custom dictation shortcut before accepting it.
+enum DictationShortcutValidator {
+    enum Outcome: Equatable, Sendable {
+        case cancel
+        case accept(keyCode: UInt16, modifiers: UInt64)
+        case reject(reason: String)
+    }
+
+    static let rejectBareKeyMessage =
+        "Include ⌘, ⌥, or ⌃, or use a function key. Press Esc to cancel."
+    /// Escape cancels a recording before the hotkey tap looks at the configured shortcut
+    /// (`HotkeyManager.handle`), so a shortcut on any Escape variant would never fire.
+    static let escapeReservedMessage =
+        "Esc is reserved for cancelling, with or without modifiers. Choose another key."
+
+    /// Carbon virtual keycodes for F1–F20, which are safe to bind without a modifier.
+    static let functionKeyCodes: Set<UInt16> = [
+        0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D,
+        0x67, 0x6F, 0x69, 0x6B, 0x71, 0x6A, 0x40, 0x4F, 0x50, 0x5A,
+    ]
+
+    private static let nonShiftModifierMask: UInt64 =
+        CGEventFlags.maskCommand.rawValue
+        | CGEventFlags.maskAlternate.rawValue
+        | CGEventFlags.maskControl.rawValue
+
+    static func evaluate(keyCode: UInt16, modifiers: UInt64) -> Outcome {
+        if keyCode == HotkeyConfig.escapeKeyCode {
+            return modifiers == 0 ? .cancel : .reject(reason: escapeReservedMessage)
+        }
+        if functionKeyCodes.contains(keyCode) || (modifiers & nonShiftModifierMask) != 0 {
+            return .accept(keyCode: keyCode, modifiers: modifiers)
+        }
+        return .reject(reason: rejectBareKeyMessage)
+    }
+}
+
+/// Keeps at least one dictation mode active so the hotkey cannot be silently disabled.
+enum DictationModesPolicy {
+    struct Update: Equatable, Sendable {
+        let hold: Bool
+        let toggle: Bool
+        let note: String?
+    }
+
+    static let keptOneActiveNote = "Keep at least one mode on so your dictation key still works."
+    static let bothOffWarning = "Both modes are off — turn one on so your dictation key works."
+
+    static func settingHold(_ desired: Bool, currentHold: Bool, currentToggle: Bool) -> Update {
+        if !desired && !currentToggle {
+            return Update(hold: true, toggle: false, note: keptOneActiveNote)
+        }
+        return Update(hold: desired, toggle: currentToggle, note: nil)
+    }
+
+    static func settingToggle(_ desired: Bool, currentHold: Bool, currentToggle: Bool) -> Update {
+        if !desired && !currentHold {
+            return Update(hold: false, toggle: true, note: keptOneActiveNote)
+        }
+        return Update(hold: currentHold, toggle: desired, note: nil)
+    }
+}
+
+/// The re-download confirmation. `ModelManager.redownload()` deletes every compiled model
+/// directory, not just the current engine's, and what comes back depends on the engine, so the
+/// copy names neither one model nor one size.
+enum SpeechModelText {
+    static let redownloadTitle = "Re-download speech models?"
+
+    static func redownloadMessage(onDisk: String) -> String {
+        "Murmur deletes every speech model downloaded to this Mac (\(onDisk) on disk), then downloads the model for the engine you chose. Dictation and transcription wait until it finishes."
     }
 }
 
@@ -367,14 +506,21 @@ private struct SettingsSlider: View {
 /// copied into the .app.
 private struct ShortcutRecorder: View {
     @Binding var isRecording: Bool
+    @Binding var hint: String?
     let onRecord: (UInt16, UInt64) -> Void
 
     @State private var monitor: Any?
 
     var body: some View {
-        PastelButton(isRecording ? "Press keys…" : "Record") {
+        PastelButton(isRecording ? "Press keys… (Esc to cancel)" : "Record") {
             isRecording.toggle()
-            isRecording ? startMonitoring() : stopMonitoring()
+            if isRecording {
+                hint = nil
+                startMonitoring()
+            } else {
+                hint = nil
+                stopMonitoring()
+            }
         }
         .pastelButton(.secondary)
         .onDisappear(perform: stopMonitoring)
@@ -389,9 +535,19 @@ private struct ShortcutRecorder: View {
             if modifiers.contains(.control) { raw |= CGEventFlags.maskControl.rawValue }
             if modifiers.contains(.shift) { raw |= CGEventFlags.maskShift.rawValue }
 
-            onRecord(event.keyCode, raw)
-            isRecording = false
-            stopMonitoring()
+            switch DictationShortcutValidator.evaluate(keyCode: event.keyCode, modifiers: raw) {
+            case .cancel:
+                hint = nil
+                isRecording = false
+                stopMonitoring()
+            case .accept(let keyCode, let flags):
+                hint = nil
+                onRecord(keyCode, flags)
+                isRecording = false
+                stopMonitoring()
+            case .reject(let reason):
+                hint = reason
+            }
             return nil // swallow it so the recorded combo doesn't also fire in this window
         }
     }
@@ -448,8 +604,6 @@ private struct RecordingSettingsTab: View {
             }
         }
         .onAppear { hudPosition = state.settings.hudPosition }
-
-        WhereItGoesGroup()
     }
 
     private var neverOfferedFor: [String] {
@@ -481,12 +635,17 @@ struct WhereItGoesGroup: View {
 
 // MARK: - Speech model
 
-private struct ModelSettingsTab: View {
+private struct ModelSettingsSection: View {
     @Bindable var state: AppState
     @State private var engine = AppSettings.shared.engine
+    @State private var confirmsRedownload = false
+
+    private var availableEngines: [(value: TranscriptionEngine, title: String)] {
+        TranscriptionEngine.allCases.filter(\.isAvailable).map { ($0, $0.displayName) }
+    }
 
     var body: some View {
-        SettingsGroup("Speech engine") {
+        SettingsGroup("Speech model") {
             SettingsRow("Engine", detail: engine.detail) {
                 PastelPopup(label: "Engine", selection: Binding(
                     get: { engine },
@@ -495,25 +654,15 @@ private struct ModelSettingsTab: View {
                         state.settings.engine = $0
                         state.engine.models.use($0)
                     }
-                ), options: TranscriptionEngine.allCases.map { ($0, $0.displayName) })
+                ), options: availableEngines)
             }
-            if !engine.isAvailable {
-                SettingsStatus(
-                    text: "This engine isn't compiled into this build.", systemImage: "exclamationmark.circle"
-                )
-            }
-        }
-        .onAppear { engine = state.settings.engine }
-
-        SettingsGroup("Storage") {
             SettingsRow("Status") { value(state.engine.models.state.summary) }
             SettingsRow("On disk") { value(state.engine.models.diskUsageDescription) }
             SettingsRow("Location") {
-                PastelButton(AppPaths.models.lastPathComponent) {
+                PastelButton("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([AppPaths.models])
                 }
                 .pastelButton(.secondary)
-                .help("Show in Finder")
             }
             if case .downloading(let progress) = state.engine.models.state {
                 VStack(alignment: .leading, spacing: 8) {
@@ -526,13 +675,21 @@ private struct ModelSettingsTab: View {
                 .accessibilityLabel(progress.description)
             }
             HStack(spacing: 8) {
-                PastelButton("Re-download model") { state.engine.models.redownload() }
+                PastelButton("Re-download model…") { confirmsRedownload = true }
                     .pastelButton(.secondary)
                     .disabled(state.engine.models.state.isBusy)
                 if case .failed = state.engine.models.state {
                     PastelButton("Try again") { state.engine.models.load() }.pastelButton(.primary)
                 }
             }
+        }
+        .onAppear { engine = state.settings.engine }
+        .confirmationDialog(SpeechModelText.redownloadTitle, isPresented: $confirmsRedownload) {
+            Button("Re-download", role: .destructive) {
+                state.engine.models.redownload()
+            }
+        } message: {
+            Text(verbatim: SpeechModelText.redownloadMessage(onDisk: state.engine.models.diskUsageDescription))
         }
     }
 
@@ -562,7 +719,41 @@ private struct DownloadBar: View {
     }
 }
 
-// MARK: - This Mac
+// MARK: - Sync & Drive
+
+/// "Connect this Mac" and Drive on one tab. The Drive section stays mounted while the Mac is
+/// connected or disconnected above it, so it is told the enrolment rather than reading it once:
+/// it refreshes when the enrolment changes and never draws an account from before the change.
+private struct SyncAndDriveSettingsTab: View {
+    @Bindable var state: AppState
+    @Bindable var drive: DriveSettingsModel
+    /// Given only by the design snapshots; see `AccountSettingsTab.init`.
+    let enrolledOverride: Bool?
+    @State private var isEnrolled: Bool
+
+    init(state: AppState, drive: DriveSettingsModel, enrolled: Bool?) {
+        self.state = state
+        self.drive = drive
+        enrolledOverride = enrolled
+        _isEnrolled = State(initialValue: enrolled ?? MacEnrolment.isEnrolled)
+    }
+
+    var body: some View {
+        AccountSettingsTab(
+            state: state, enrolled: enrolledOverride, showsWhereItGoes: false,
+            onEnrolmentChange: {
+                isEnrolled = $0
+                // Told at once, not at the next refresh: the old account's exports stop now.
+                drive.enrolmentChanged()
+            }
+        )
+        DriveSettingsTab(
+            model: drive, embeddedInSyncTab: true,
+            isEnrolled: enrolledOverride == nil ? isEnrolled : nil
+        )
+        WhereItGoesGroup()
+    }
+}
 
 /// Connecting this Mac to the same account the phone uses.
 ///
@@ -577,21 +768,31 @@ struct AccountSettingsTab: View {
     @State private var bootstrapSecret = ""
     @State private var isConnecting = false
     @State private var failure: String?
+    @State private var confirmsDisconnect = false
     /// Read once when the tab appears and after a change, rather than on every redraw: the answer
     /// is a Keychain lookup, and SwiftUI redraws far more often than this can change.
     @State private var isEnrolled: Bool
     private let readsOutbox: Bool
+    private let showsWhereItGoes: Bool
+    /// Told after this tab connects or disconnects the Mac, so a section beside it can follow.
+    private let onEnrolmentChange: (Bool) -> Void
 
     /// `enrolled` is given only by the design snapshots, which must not read the Keychain: with
     /// it set, neither the enrolment nor the outbox is looked up.
-    init(state: AppState, enrolled: Bool? = nil) {
+    init(
+        state: AppState, enrolled: Bool? = nil, showsWhereItGoes: Bool = true,
+        onEnrolmentChange: @escaping (Bool) -> Void = { _ in }
+    ) {
         self.state = state
         _isEnrolled = State(initialValue: enrolled ?? MacEnrolment.isEnrolled)
         readsOutbox = enrolled == nil
+        self.showsWhereItGoes = showsWhereItGoes
+        self.onEnrolmentChange = onEnrolmentChange
     }
 
     var body: some View {
-        if isEnrolled {
+        Group {
+            if isEnrolled {
             SettingsGroup("This Mac") {
                 SettingsRow("Status") {
                     SettingsStatus(text: "Connected", systemImage: "checkmark.circle.fill")
@@ -669,20 +870,31 @@ struct AccountSettingsTab: View {
             }
         }
 
-        WhereItGoesGroup()
-            .task { if readsOutbox { await state.refreshWaiting() } }
+        if showsWhereItGoes {
+            WhereItGoesGroup()
+        }
 
         if isEnrolled {
             // Through `AppState`, never `MacEnrolment.signOut()` directly: deleting the key
             // without dropping the sync built from it leaves a live client pointed at the
             // account the user has just left. See `AppState.disconnectFromServer`.
-            PastelButton("Disconnect this Mac") {
-                state.disconnectFromServer()
-                isEnrolled = false
+            PastelButton("Disconnect this Mac…") {
+                confirmsDisconnect = true
             }
             .pastelButton(.secondary)
             .help("Recordings made afterwards wait on this Mac until it is connected again.")
+            .confirmationDialog("Disconnect this Mac?", isPresented: $confirmsDisconnect) {
+                Button("Disconnect", role: .destructive) {
+                    state.disconnectFromServer()
+                    isEnrolled = false
+                    onEnrolmentChange(false)
+                }
+            } message: {
+                Text(verbatim: "Recordings made afterwards wait on this Mac until it is connected again. Reconnecting needs your setup key.")
+            }
         }
+        }
+        .task { if readsOutbox { await state.refreshWaiting() } }
     }
 
     /// A 120pt label and a field that takes the rest of the row.
@@ -711,6 +923,7 @@ struct AccountSettingsTab: View {
                 // user can correct a typo rather than retype the whole thing.
                 bootstrapSecret = ""
                 isEnrolled = true
+                onEnrolmentChange(true)
                 // Classes recorded before this Mac was connected are on disk with no outbox entry.
                 // Now that there is somewhere durable to put them, go and find them.
                 state.connectedToServer()
@@ -740,16 +953,13 @@ private extension View {
     }
 }
 
-// MARK: - Advanced
+// MARK: - Text insertion & Diagnostics
 
-private struct AdvancedSettingsTab: View {
+private struct TextInsertionSettingsGroup: View {
     @Bindable var state: AppState
-    @State private var diagnostics = ""
-    @State private var showingDiagnostics = false
     @State private var strategy = AppSettings.shared.insertionStrategy
     @State private var restoreDelay: TimeInterval = 0.15
     @State private var requireSameTarget = false
-    @State private var verboseLogging = false
 
     var body: some View {
         SettingsGroup("Text insertion") {
@@ -785,10 +995,26 @@ private struct AdvancedSettingsTab: View {
             strategy = state.settings.insertionStrategy
             restoreDelay = state.settings.pasteboardRestoreDelay
             requireSameTarget = state.settings.requireSameTarget
-            verboseLogging = state.settings.verboseLogging
         }
+    }
+}
 
+private struct DiagnosticsSettingsGroup: View {
+    @Bindable var state: AppState
+    @State private var diagnostics = ""
+    @State private var showingDiagnostics = false
+    @State private var verboseLogging = false
+
+    var body: some View {
         SettingsGroup("Diagnostics") {
+            SettingsRow("Hotkey listener") {
+                let alive = state.engine.hotkeys.isTapAlive
+                SettingsStatus(
+                    text: alive ? "Listening" : "Not listening",
+                    systemImage: alive ? "checkmark.circle" : "circle.dashed",
+                    isQuiet: !alive
+                )
+            }
             SettingsToggleRow("Verbose logging", isOn: $verboseLogging)
                 .onChange(of: verboseLogging) { _, newValue in
                     if state.settings.verboseLogging != newValue { state.settings.verboseLogging = newValue }
@@ -828,5 +1054,6 @@ private struct AdvancedSettingsTab: View {
                 }
             }
         }
+        .onAppear { verboseLogging = state.settings.verboseLogging }
     }
 }

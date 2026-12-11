@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Keeps Drive exports moving while the app is open, and reports their progress.
 ///
@@ -53,6 +54,10 @@ public actor ExportProgressDriver {
     /// reconnected, and the server moved the run back to `running`) starts the drain again, so
     /// no caller has to remember to `follow` a second time.
     private var drainAwaitsResume = false
+    /// Every request to `api` starts here, and `invalidate()` closes it. Outside the actor's
+    /// isolation so that closing takes effect the moment the owner asks, not when the actor next
+    /// gets to it. See `ExportRequestGate`.
+    private let gate = ExportRequestGate()
 
     public init(
         api: any DriveExporting,
@@ -77,6 +82,10 @@ public actor ExportProgressDriver {
         let (stream, continuation) = AsyncStream<ExportRunSummary>.makeStream(
             bufferingPolicy: .bufferingNewest(16)
         )
+        guard isValid else {
+            continuation.finish()
+            return stream
+        }
         let id = UUID()
         followers[runId, default: [:]][id] = continuation
         continuation.onTermination = { [weak self] _ in
@@ -94,9 +103,11 @@ public actor ExportProgressDriver {
 
     /// At launch and on foreground: follow every run the server still has active.
     public func resumeActive() async {
+        guard isValid else { return }
         let runs: [ExportRunSummary]
         do {
-            runs = try await api.activeExports()
+            runs = try await gate.send { [api] in try await api.activeExports() }
+            guard isValid else { return }
         } catch {
             // Quiet: the next foreground tries again, and a progress screen opened meanwhile
             // calls `follow` itself.
@@ -111,6 +122,27 @@ public actor ExportProgressDriver {
             startDraining()
         }
     }
+
+    /// The account this driver's client belongs to has gone: never ask anything again.
+    ///
+    /// `stopAll()` is an actor call, so from the main actor it lands a hop later, and a loop
+    /// waking in between would send one more request with the old key. This is synchronous, and
+    /// shares one lock with the start of every request (`ExportRequestGate`). When it returns:
+    ///
+    /// - **No request is started again.** A loop that had decided to ask but had not yet started
+    ///   its request is refused at the gate; there is no check-then-send gap to fall into.
+    /// - **Every request already started has been cancelled.** One the client had not yet handed
+    ///   to the network is not sent, as far as the client honours cancellation (`URLSession`'s
+    ///   async calls do). One already on the wire cannot be recalled; its answer is dropped.
+    ///
+    /// The loops and streams are then torn down as `stopAll()` does. There is no way back; the
+    /// owner builds a new driver for the next account.
+    public nonisolated func invalidate() {
+        gate.close()
+        Task { await self.stopAll() }
+    }
+
+    private nonisolated var isValid: Bool { gate.isOpen }
 
     /// Stop following one run and finish its streams. The run itself carries on on the server.
     public func stop(runId: String) {
@@ -129,7 +161,7 @@ public actor ExportProgressDriver {
     // MARK: - Poll loops
 
     private func startLoop(runId: String) {
-        guard loops[runId] == nil else { return }
+        guard loops[runId] == nil, isValid else { return }
         let token = UUID()
         let task = Task { await self.poll(runId: runId, token: token) }
         loops[runId] = Loop(token: token, task: task)
@@ -137,11 +169,11 @@ public actor ExportProgressDriver {
 
     private func poll(runId: String, token: UUID) async {
         var failures = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled, isValid {
             let wait: Duration
             do {
-                let run = try await api.export(id: runId, items: .failed).run
-                guard loops[runId]?.token == token else { return }
+                let run = try await gate.send { [api] in try await api.export(id: runId, items: .failed) }.run
+                guard loops[runId]?.token == token, isValid else { return }
                 failures = 0
                 publish(run)
                 guard let ms = run.nextPollMs else {
@@ -152,7 +184,7 @@ public actor ExportProgressDriver {
                 // Clamped so a bad number can neither spin the loop nor park it for minutes.
                 wait = .milliseconds(min(max(ms, 250), 60_000))
             } catch {
-                guard loops[runId]?.token == token, !Task.isCancelled else { return }
+                guard loops[runId]?.token == token, !Task.isCancelled, isValid else { return }
                 failures += 1
                 guard Self.isRetryable(error), backoff.shouldRetry(after: failures) else {
                     Log.app.debug("export poll stopped: \(error.localizedDescription, privacy: .public)")
@@ -191,7 +223,7 @@ public actor ExportProgressDriver {
     // MARK: - The drain loop
 
     private func startDraining() {
-        guard drain == nil else { return }
+        guard drain == nil, isValid else { return }
         drainAwaitsResume = false
         let token = UUID()
         let task = Task { await self.drainLoop(token: token) }
@@ -211,11 +243,11 @@ public actor ExportProgressDriver {
 
     private func drainLoop(token: UUID) async {
         var failures = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled, isValid {
             let wait: Duration?
             do {
-                let report = try await api.runExports()
-                guard drain?.token == token else { return }
+                let report = try await gate.send { [api] in try await api.runExports() }
+                guard drain?.token == token, isValid else { return }
                 failures = 0
                 for run in report.runs where loops[run.id] != nil { publish(run) }
 
@@ -229,7 +261,7 @@ public actor ExportProgressDriver {
                 }
                 wait = report.steps == 0 ? Self.idleDrainInterval : nil
             } catch {
-                guard drain?.token == token, !Task.isCancelled else { return }
+                guard drain?.token == token, !Task.isCancelled, isValid else { return }
                 guard Self.isRetryable(error) else {
                     Log.app.debug("export drain refused: \(error.localizedDescription, privacy: .public)")
                     endDrain(token: token, awaitsResume: false)
@@ -264,5 +296,58 @@ public actor ExportProgressDriver {
         if let api = error as? APIError { return api.isRetryable }
         if error is DriveAPIError { return false }
         return true
+    }
+}
+
+/// Where a driver's requests start, and where its owner stops them.
+///
+/// Checking a flag and then awaiting the client leaves a gap: the check passes, the loop is
+/// descheduled, the owner invalidates and returns, and the request goes out afterwards. Here the
+/// decision to start a request and the start itself (creating the task that runs it) happen under
+/// the same lock `close()` takes, so the two cannot interleave: a request is either started before
+/// `close()` (and `close()` cancels it before returning) or refused after.
+final class ExportRequestGate: Sendable {
+
+    private struct State {
+        var isOpen = true
+        /// How to cancel each request started and not yet answered.
+        var inFlight: [UUID: @Sendable () -> Void] = [:]
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var isOpen: Bool { state.withLock { $0.isOpen } }
+
+    /// The requests started and not yet answered.
+    var inFlightCount: Int { state.withLock { $0.inFlight.count } }
+
+    /// Start `request` and answer what it answers, or throw `CancellationError` without calling
+    /// it when the gate is closed. Cancelling the caller cancels the request, as a plain `await`
+    /// would.
+    func send<T: Sendable>(_ request: @escaping @Sendable () async throws -> T) async throws -> T {
+        let id = UUID()
+        let started: Task<T, any Error>? = state.withLock { state in
+            guard state.isOpen else { return nil }
+            let task = Task { try await request() }
+            state.inFlight[id] = { task.cancel() }
+            return task
+        }
+        guard let started else { throw CancellationError() }
+        defer { state.withLock { $0.inFlight[id] = nil } }
+        return try await withTaskCancellationHandler {
+            try await started.value
+        } onCancel: {
+            started.cancel()
+        }
+    }
+
+    /// Refuse every later request and cancel every one in flight, before returning.
+    func close() {
+        let cancels = state.withLock { state in
+            state.isOpen = false
+            defer { state.inFlight = [:] }
+            return Array(state.inFlight.values)
+        }
+        for cancel in cancels { cancel() }
     }
 }
