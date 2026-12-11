@@ -31,12 +31,44 @@ public struct MeetingAudioFile {
         }
     }
 
+    /// The installed app's recordings folder, created if it is not there.
+    ///
+    /// **Never from a test.** This is the folder orphan adoption reads at launch, so a fixture
+    /// left in it by a test that crashed or hung becomes an empty class in the user's library, and
+    /// a test that tidies up after itself here is deleting beside real recordings. Tests write to
+    /// a temporary directory through `url(for:in:)` and give the recorder one to use; resolving
+    /// this under XCTest stops the run before anything is created.
     public static func directory() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Murmur/Meetings", isDirectory: true)
+        precondition(
+            !isRunningUnderXCTest,
+            "A test resolved the installed app's recordings folder. Use MeetingAudioFile.url(for:in:) with a temporary directory."
+        )
+        let base = productionDirectory
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
     }
+
+    /// Where `directory()` is, without creating it.
+    static var productionDirectory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Murmur/Meetings", isDirectory: true)
+    }
+
+    /// Whether this process is a test run, under either runner.
+    ///
+    /// The bundled harness (`Scripts/run-tests.sh`) says so when it compiles, with
+    /// `-D MURMUR_TEST_HARNESS`: its `XCTestCase` is a Swift class in the test binary's own
+    /// module, which no lookup by the name "XCTestCase" finds, so detection alone left this false
+    /// there and the guard above disarmed. Under SwiftPM the sources are built once for the app
+    /// and the tests alike, so there it is detection: the real XCTest is loaded only into a test
+    /// run.
+    static let isRunningUnderXCTest: Bool = {
+        #if MURMUR_TEST_HARNESS
+        return true
+        #else
+        return NSClassFromString("XCTestCase") != nil
+        #endif
+    }()
 
     /// Through `RecordingFile`, and not `"\(id.uuidString).caf"` as this used to be.
     ///
@@ -46,7 +78,12 @@ public struct MeetingAudioFile {
     /// lower-case there — agree only because the Mac's disk is case-insensitive, which is a
     /// property of the volume and not of the code. One rule, stated once.
     public static func url(for id: UUID) -> URL {
-        RecordingFile.url(for: id, in: directory())
+        url(for: id, in: directory())
+    }
+
+    /// The same naming rule in a directory of the caller's choosing.
+    public static func url(for id: UUID, in directory: URL) -> URL {
+        RecordingFile.url(for: id, in: directory)
     }
 
     public static func open(at url: URL) throws -> Writer {

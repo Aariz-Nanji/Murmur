@@ -97,13 +97,46 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Every Quit comes through here: the popover's, ⌘Q in any Murmur window, the Dock, an update
+    /// install, a relaunch. While a class is recording it asks first, then stops and saves it
+    /// before quitting, and gives up waiting after `QuitGuard.stopBound`, so a teardown that hangs
+    /// can never make Murmur impossible to quit. Even then nothing that was captured is dropped:
+    /// the recorder still owns its mixer, so `applicationWillTerminate` flushes and closes the
+    /// file, and orphan adoption picks the class up at the next launch.
+    ///
+    /// **What the bound covers.** The two ways a stop is known to hang, both tested in
+    /// `QuitDuringRecordingTests`: a stop that is suspended (the system-audio stream never
+    /// answering), and a mixer queue stuck in a write. The deadline is a main-actor task, so it
+    /// fires only while the main thread is free; `MeetingRecorder.stop` awaits its flush instead
+    /// of blocking on the mixer's queue for that reason. It does not cover some other call
+    /// blocking the main thread itself (`AVAudioEngine.stop`, say): nothing here force-exits.
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let state = AppState.shared
+        guard QuitGuard.needsConfirmation(isRecordingMeeting: state.isRecordingMeeting) else {
+            return .terminateNow
+        }
+        guard QuitGuard.confirm() else { return .terminateCancel }
+        Task { @MainActor in
+            let stopped = await BoundedWait.run(timeout: QuitGuard.stopBound) {
+                await state.stopMeetingRecording()
+            }
+            if !stopped {
+                murmurLog(.error, Log.app, "app",
+                          "recording did not stop within the quit bound; quitting, it is recovered at next launch")
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     public func applicationWillTerminate(_ notification: Notification) {
         murmurLog(.info, Log.app, "app", "terminating")
         AppState.shared.engine.shutdown()
         // Synchronous, and that is the whole reason it exists: this delegate method returns into
         // `exit`, so a `Task { await recorder.stop() }` started here is never run and the file is
-        // abandoned mid-write. Closing it costs one `queue.sync` and leaves a properly finalised
-        // CAF instead of one that is merely recoverable. The class itself is picked up by orphan
+        // abandoned mid-write. Closing it leaves a properly finalised CAF instead of one that is
+        // merely recoverable, and waits at most `MeetingRecorder.terminationFlushBound` for the
+        // mixer's queue, so a stalled disk cannot hold the quit. The class itself is picked up by orphan
         // adoption on the next launch — which has to work regardless, because `kill -9` calls
         // none of this.
         AppState.shared.meetingRecorder.closeFileForTermination()
@@ -125,6 +158,58 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             WindowPresenter.presenter(for: window).show()
         }
         return true
+    }
+}
+
+/// Asking before a Quit ends a class that is recording.
+@MainActor
+enum QuitGuard {
+    /// How long a quit waits for the recording to stop and save before quitting anyway.
+    static let stopBound: Duration = .seconds(8)
+
+    static func needsConfirmation(isRecordingMeeting: Bool) -> Bool { isRecordingMeeting }
+
+    /// "Keep Recording" is the default, so a stray Return never ends a class.
+    static func confirm() -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "A class is recording"
+        alert.informativeText = "Quitting stops the recording and saves what has been recorded so far."
+        alert.addButton(withTitle: "Keep Recording")
+        alert.addButton(withTitle: "Stop and Quit")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
+/// Runs `operation`, waiting for it at most `timeout`. True if it finished in time. The operation
+/// is left running if it does not; the caller only stops waiting for it.
+///
+/// Both tasks are on the main actor, so the timeout is only as good as the operation's manners:
+/// one that blocks the main thread instead of suspending takes the timeout down with it.
+@MainActor
+enum BoundedWait {
+    static func run(timeout: Duration, _ operation: @escaping @MainActor () async -> Void) async -> Bool {
+        let once = Once()
+        return await withCheckedContinuation { continuation in
+            once.continuation = continuation
+            Task { @MainActor in
+                await operation()
+                once.finish(true)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: timeout)
+                once.finish(false)
+            }
+        }
+    }
+
+    @MainActor
+    private final class Once {
+        var continuation: CheckedContinuation<Bool, Never>?
+        func finish(_ value: Bool) {
+            continuation?.resume(returning: value)
+            continuation = nil
+        }
     }
 }
 

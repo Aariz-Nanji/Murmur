@@ -217,10 +217,14 @@ if [[ "$DISCOVERED" -eq 0 ]]; then
   exit 1
 fi
 
+# MURMUR_TEST_HARNESS marks this binary as a test run. `MeetingAudioFile.directory()` refuses to
+# resolve the installed app's recordings folder in one, and cannot tell by looking: the harness's
+# XCTestCase is not the class real XCTest registers.
 swiftc \
   -sdk "$SDK" \
   -target "$TARGET" \
   -swift-version 6 \
+  -D MURMUR_TEST_HARNESS \
   -O \
   -o "$OUT/MurmurTests" \
   "$OUT/src"/*.swift \

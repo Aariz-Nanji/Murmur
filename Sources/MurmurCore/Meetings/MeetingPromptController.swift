@@ -87,6 +87,14 @@ public final class MeetingPromptController {
     private(set) var generation = 0
 
     private var timer: Timer?
+
+    /// When what is on screen closes by itself, or `nil` if it does not. The popover's copy of the
+    /// offer counts down to this, the same deadline as the floating panel.
+    public private(set) var deadline: Date?
+
+    /// Whether a manual Start would be refused right now: a message that has to be read is up
+    /// (see `startManually`). The popover asks so it never draws an enabled Start that does nothing.
+    public var blocksManualStart: Bool { presentation != nil && !currentExpires }
     /// Whether what is on screen is allowed to expire at all. A warning about a live recording
     /// is not, and that has to be a property of the message rather than of which timers happen
     /// to be armed.
@@ -221,6 +229,29 @@ public final class MeetingPromptController {
 
     // MARK: - The click
 
+    /// A click from a copy of the prompt drawn earlier (the menu-bar popover): answered only if
+    /// what is on screen is still the very presentation that copy was drawn from.
+    ///
+    /// By generation, not by value. A second offer for the same app is an *equal* `Presentation`,
+    /// and comparing values let a click meant for the first answer the second.
+    public func perform(_ action: Action, ifCurrent drawnGeneration: Int) {
+        guard drawnGeneration == generation else {
+            murmurLog(.debug, Log.ui, "ui", "ignored a click on a prompt that has since been replaced")
+            return
+        }
+        perform(action)
+    }
+
+    /// Another full timeout for the offer on screen, for someone answering it from the keyboard or
+    /// with VoiceOver. A message that does not expire is left alone.
+    ///
+    /// Re-presents, so the floating panel's countdown restarts too and the timer armed for the old
+    /// deadline recognises itself as stale by its generation.
+    public func extendDeadline() {
+        guard currentExpires, let presentation else { return }
+        present(presentation, expiresAfter: timeout)
+    }
+
     public func perform(_ action: Action) {
         // A click with nothing on screen is a stale panel or a double press. It must not be able
         // to start recording whatever is happening now.
@@ -253,6 +284,7 @@ public final class MeetingPromptController {
         timer?.invalidate()
         timer = nil
         currentExpires = false
+        deadline = nil
         offeredBundleID = nil
         guard presentation != nil else { return }
         presentation = nil
@@ -309,6 +341,7 @@ public final class MeetingPromptController {
         presentation.expiresAfter = seconds
         self.presentation = presentation
         currentExpires = seconds != nil
+        deadline = seconds.map { Date().addingTimeInterval($0) }
         onPresentationChange?(presentation)
 
         guard let seconds else { return }

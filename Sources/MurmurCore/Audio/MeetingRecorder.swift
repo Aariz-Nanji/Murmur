@@ -36,7 +36,12 @@ public final class MeetingRecorder {
     /// has just clicked "record this class" and is not measuring milliseconds — and an idle
     /// `AVAudioEngine` is one more thing holding a reference to an audio device.
     private var engine: AVAudioEngine?
-    private var systemAudio: SystemAudioCapture?
+    private var systemAudio: (any MeetingSystemAudio)?
+    /// Owned from `start` until this recorder has seen its file finalised, and **that**, not
+    /// `isRecording`, is what says there is a file still to close. `stop()` clears `isRecording`
+    /// on its first line and may then wait a long time for the system-audio stream; a quit in
+    /// that window used to find the flag false and leave the file open with up to two seconds of
+    /// each source still in memory. See `closeFileForTermination`.
     private var mixer: MeetingMixer?
     private var microphoneTap: MeetingMicrophoneTap?
     private var configurationObserver: NSObjectProtocol?
@@ -88,7 +93,37 @@ public final class MeetingRecorder {
     /// Called on the main actor once, the moment a write first fails.
     public var onWriteFailure: (@MainActor (Error) -> Void)?
 
-    public init() {}
+    private let makeSystemAudio: @MainActor () -> any MeetingSystemAudio
+    /// Where `start` puts a new recording. Asked at `start`, so constructing a recorder creates
+    /// no folder.
+    private let recordingsDirectory: @MainActor () -> URL
+
+    public convenience init() {
+        self.init(
+            makeSystemAudio: { SystemAudioCapture() },
+            recordingsDirectory: { MeetingAudioFile.directory() }
+        )
+    }
+
+    /// The seam the quit tests use: a stream whose `stop()` never returns cannot be had from
+    /// ScreenCaptureKit on demand, and a test must never write where the installed app keeps its
+    /// recordings, including on the path where the thing it tests has failed.
+    init(
+        makeSystemAudio: @escaping @MainActor () -> any MeetingSystemAudio,
+        recordingsDirectory: @escaping @MainActor () -> URL
+    ) {
+        self.makeSystemAudio = makeSystemAudio
+        self.recordingsDirectory = recordingsDirectory
+    }
+
+    /// Tests only: put the recorder where the bottom of `start` leaves it, around a mixer the test
+    /// built, without a microphone or Screen Recording access.
+    func adoptForTesting(mixer: MeetingMixer, url: URL) {
+        systemAudio = makeSystemAudio()
+        self.mixer = mixer
+        currentURL = url
+        isRecording = true
+    }
 
     // MARK: - Recording
 
@@ -106,11 +141,16 @@ public final class MeetingRecorder {
         // for the life of the process. Unreachable today, because the only caller is a click on an
         // offer that is dismissed before it fires; `alreadyRecording` should still mean what its
         // name says.
-        guard !isRecording, !isStarting else { throw RecorderError.alreadyRecording }
+        //
+        // `mixer == nil` for the other end of the same thing: a `stop()` that is still waiting has
+        // cleared `isRecording` but not finalised its file, and a start let through here would
+        // replace the mixer that file is waiting on (and be torn down in turn when that stop
+        // finally returned).
+        guard !isRecording, !isStarting, mixer == nil else { throw RecorderError.alreadyRecording }
         isStarting = true
         defer { isStarting = false }
 
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = MeetingAudioFile.url(for: UUID(), in: recordingsDirectory())
         let writer = try MeetingAudioFile.open(at: url)
 
         wantsMicrophone = captureMicrophone
@@ -156,7 +196,7 @@ public final class MeetingRecorder {
             }
         }
 
-        let capture = SystemAudioCapture()
+        let capture = makeSystemAudio()
         // Set before `start()`, as `SystemAudioCapture` requires, and never reassigned.
         capture.onSamples = { samples in mixer.appendSystem(samples) }
         do {
@@ -200,15 +240,18 @@ public final class MeetingRecorder {
             configurationObserver = nil
         }
 
-        do {
-            try mixer?.finish()
-        } catch {
+        // Awaited, not `queue.sync`: this runs on the main actor, and a flush stuck behind a disk
+        // that has stopped answering would hold the main thread with it, so the quit deadline in
+        // `AppDelegate`, which is a main-actor task, could never fire. The mixer stays owned
+        // until this returns, so a quit that gives up waiting still finds it.
+        let finished = await mixer?.finishWithoutBlocking()
+        if let error = finished?.failure {
             writeFailure = error
             murmurLog(.error, Log.audio, "audio",
                       "meeting recording had a write failure: \(error.localizedDescription)")
         }
-        // Read after `finish`, so the tails it flushed are counted.
-        let frames = mixer?.framesWritten ?? 0
+        // Counted inside `finish`, so the tails it flushed are included.
+        let frames = finished?.framesWritten ?? 0
         mixer = nil
         level = 0
         elapsed = Double(frames) / AudioFormat.sampleRate
@@ -226,27 +269,49 @@ public final class MeetingRecorder {
     /// never run: on ⌘Q the recorder is simply abandoned mid-write. That is survivable — CAF is
     /// readable with its writer still open, which is the whole reason meetings are written in it,
     /// and the file is adopted on the next launch — but "survives because the format forgives us"
-    /// is a weaker promise than "was closed properly", and this costs one `queue.sync`.
+    /// is a weaker promise than "was closed properly".
+    ///
+    /// **Whoever still owns a mixer has a file to close.** The test is the mixer, not
+    /// `isRecording`: a quit can arrive while `stop()` is still waiting for the system-audio
+    /// stream, with the flag already false and the audio both sources had not yet covered still
+    /// in memory. `finish` is idempotent, so if that `stop()` got there first this only reads the
+    /// result.
+    ///
+    /// **Bounded.** This is the main thread on its way into `exit`. If the mixer's queue is stuck
+    /// in a write, waiting for it would make Murmur impossible to quit, so after
+    /// `terminationFlushBound` it is left: every chunk already written is in the file, and that is
+    /// what the next launch adopts.
     ///
     /// **Only the file.** The system-audio stream and the audio engine are left as they are,
     /// because stopping them is asynchronous and there is no time left in which to await it; the
-    /// process exiting releases both. `isRecording` stays true for the same reason: nothing is
-    /// going to read it again, and clearing it would claim a stop that did not happen.
+    /// process exiting releases both. No flag is changed either: nothing is going to read one
+    /// again, and clearing `isRecording` would claim a stop that did not happen.
     ///
     /// Deliberately does not enqueue anything. Writing an outbox entry needs an `await` on an
     /// actor, which this context cannot do either — adoption at the next launch is what covers it,
     /// and it has to work anyway for `kill -9`, which calls nothing at all.
     public func closeFileForTermination() {
-        guard isRecording, let mixer else { return }
-        do {
-            try mixer.finish()
-        } catch {
+        closeFileForTermination(waitingAtMost: Self.terminationFlushBound)
+    }
+
+    /// How long a quit waits for the last audio to reach the file. A healthy flush is two seconds
+    /// of samples and one close, which is milliseconds.
+    static let terminationFlushBound: TimeInterval = 2
+
+    func closeFileForTermination(waitingAtMost bound: TimeInterval) {
+        guard let mixer else { return }
+        guard let finished = mixer.finish(waitingAtMost: bound) else {
+            murmurLog(.error, Log.audio, "audio",
+                      "meeting file did not flush within the quit bound; what is on disk is left for the next launch")
+            return
+        }
+        if let error = finished.failure {
             murmurLog(.error, Log.audio, "audio",
                       "meeting file did not close cleanly on quit: \(error.localizedDescription)")
         }
         murmurLog(.info, Log.audio, "audio",
                   String(format: "quit during a meeting; %.1f s closed and left for the next launch",
-                         Double(mixer.framesWritten) / AudioFormat.sampleRate))
+                         Double(finished.framesWritten) / AudioFormat.sampleRate))
     }
 
     // MARK: - Microphone
@@ -351,6 +416,15 @@ public final class MeetingRecorder {
         }
     }
 }
+
+/// What `MeetingRecorder` needs from the system-audio stream. `SystemAudioCapture` in the app.
+protocol MeetingSystemAudio: AnyObject, Sendable {
+    var onSamples: (([Float]) -> Void)? { get set }
+    func start() async throws
+    func stop() async
+}
+
+extension SystemAudioCapture: MeetingSystemAudio {}
 
 // MARK: - Mixing two live sources
 
@@ -498,19 +572,55 @@ final class MeetingMixer: @unchecked Sendable {
         }
     }
 
+    /// What a finished mixer left: how much reached the file, and the session's first write error
+    /// if there was one.
+    struct Finished: Sendable {
+        let framesWritten: Int
+        let failure: Error?
+    }
+
     /// Flush both tails, close the file, and report the session's first write error if there was
-    /// one. Idempotent.
+    /// one. Idempotent. Blocks the caller until the queue has done it: see the two below for
+    /// callers that cannot afford that.
     func finish() throws {
-        try queue.sync {
-            guard !finished else {
-                if let failure { throw failure }
-                return
-            }
+        if let failure = queue.sync(execute: finishOnQueue).failure { throw failure }
+    }
+
+    /// `finish`, awaited: the caller's thread is free while the queue flushes. For the main actor,
+    /// where a `queue.sync` behind a stalled write stalls everything else on it too.
+    func finishWithoutBlocking() async -> Finished {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in continuation.resume(returning: finishOnQueue()) }
+        }
+    }
+
+    /// `finish`, waited for at most `bound` seconds; nil if the queue had not got to it by then.
+    /// The flush is still queued in that case and runs if the queue ever moves. For termination,
+    /// which has to block (nothing runs after it) but must not block for ever.
+    func finish(waitingAtMost bound: TimeInterval) -> Finished? {
+        let done = DispatchSemaphore(value: 0)
+        let result = FinishedBox()
+        queue.async { [self] in
+            result.value = finishOnQueue()
+            done.signal()
+        }
+        guard done.wait(timeout: .now() + bound) == .success else { return nil }
+        return result.value
+    }
+
+    /// Written on the queue before the semaphore is signalled and read only after a successful
+    /// wait, which is the ordering that makes it safe.
+    private final class FinishedBox: @unchecked Sendable {
+        var value: Finished?
+    }
+
+    private func finishOnQueue() -> Finished {
+        if !finished {
             finished = true
             drainOnQueue(flushing: true)
             writer.close()
-            if let failure { throw failure }
         }
+        return Finished(framesWritten: writer.framesWritten, failure: failure)
     }
 
     /// Block until every enqueued chunk has been written. Teardown and tests only — calling this

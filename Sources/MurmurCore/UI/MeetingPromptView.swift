@@ -48,6 +48,17 @@ public final class MeetingPromptPanelController {
         panel.contentView = hosting
         panel.setFrame(frame(height: height), display: false)
 
+        // The panel never takes the keyboard (that is the point of it), so VoiceOver would not
+        // otherwise hear that it is there, or where else it can be answered from.
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: Self.announcement(for: presentation),
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
+
         // Bumped on every show, so a fade-out completion from a moment ago can recognise that
         // what is on screen is no longer the thing it was fading. See `hide`.
         generation += 1
@@ -57,6 +68,14 @@ public final class MeetingPromptPanelController {
             context.duration = fadeDuration
             panel.animator().alphaValue = 1
         }
+    }
+
+    /// What VoiceOver says when the panel appears. An offer also says where to answer it from the
+    /// keyboard: the menu-bar popover carries the same offer and buttons.
+    static func announcement(for presentation: MeetingPromptController.Presentation) -> String {
+        let said = "\(presentation.title). \(presentation.body)"
+        guard presentation.kind == .offer else { return said }
+        return said + " To answer from the keyboard, open Murmur in the menu bar."
     }
 
     public func hide() {
@@ -142,7 +161,7 @@ private final class ClickableHostingView<Content: View>: NSHostingView<Content> 
 /// get wrong.
 ///
 /// An offer (Record, Not now, Never for …) carries a 3pt rule that shrinks over its 30 seconds;
-/// under Reduce Motion it says "Closes in 30 s" instead. A message that has to be read (no
+/// under Reduce Motion it says "Closes in 30 s" instead, counting down once a second. A message that has to be read (no
 /// permission, no room, a failing recording) has a 2pt neutral rim and no rule: it does not
 /// expire. Nothing on the card is red: red means something is recording, and an offer is read
 /// before anything is.
@@ -152,6 +171,9 @@ struct MeetingPromptView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var remaining: CGFloat = 1
+    /// When this card went on screen. The hosting view is rebuilt for every presentation, so this
+    /// is the moment its countdown started.
+    @State private var shownAt = Date()
 
     private var isProblem: Bool { presentation.kind == .problem }
 
@@ -241,27 +263,41 @@ struct MeetingPromptView: View {
         return false
     }
 
-    /// The offer's time running out. A rule that shrinks, or the same thing in words.
+    /// The offer's time running out. A rule that shrinks, or the same thing in words; both tell
+    /// VoiceOver the seconds actually left, once a second.
     @ViewBuilder
     private func timeout(_ seconds: TimeInterval) -> some View {
-        if reduceMotion {
-            Text(verbatim: "Closes in \(Int(seconds)) s")
-                .font(PastelType.cardMetaNarrow.font)
-                .foregroundStyle(PastelCards.textTertiary)
-        } else {
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(PastelCards.control)
-                    Capsule().fill(PastelChrome.timeoutRule)
-                        .frame(width: geometry.size.width * remaining)
+        TimelineView(.periodic(from: shownAt, by: 1)) { context in
+            let left = Self.secondsLeft(of: seconds, shownAt: shownAt, now: context.date)
+            Group {
+                if reduceMotion {
+                    Text(verbatim: Self.countdownText(left))
+                        .font(PastelType.cardMetaNarrow.font.monospacedDigit())
+                        .foregroundStyle(PastelCards.textTertiary)
+                } else {
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(PastelCards.control)
+                            Capsule().fill(PastelChrome.timeoutRule)
+                                .frame(width: geometry.size.width * remaining)
+                        }
+                    }
+                    .frame(height: 3)
+                    .onAppear {
+                        withAnimation(.linear(duration: seconds)) { remaining = 0 }
+                    }
                 }
             }
-            .frame(height: 3)
-            .onAppear {
-                withAnimation(.linear(duration: seconds)) { remaining = 0 }
-            }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Closes in \(Int(seconds)) seconds if you do nothing")
+            .accessibilityLabel(Self.countdownLabel(left))
         }
     }
+
+    /// Whole seconds left, rounded up, so it reads 30 on appearing and 1 in its last second.
+    static func secondsLeft(of seconds: TimeInterval, shownAt: Date, now: Date) -> Int {
+        max(0, Int((seconds - now.timeIntervalSince(shownAt)).rounded(.up)))
+    }
+
+    static func countdownText(_ seconds: Int) -> String { "Closes in \(seconds) s" }
+    static func countdownLabel(_ seconds: Int) -> String { "Closes in \(seconds) seconds if you do nothing" }
 }

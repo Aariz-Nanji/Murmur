@@ -26,9 +26,20 @@ public final class RecordingHUDController {
     /// under whatever you're typing without covering it.
     /// The window, not the panel drawn in it: the panel is 56pt tall and as wide as its words,
     /// centred here with room for its shadow.
-    private let size = CGSize(
-        width: 340, height: HUDContentView.panelHeight + 2 * HUDContentView.shadowMargin
-    )
+    static let windowWidth: CGFloat = 340
+    private static let baseHeight = HUDContentView.panelHeight + 2 * HUDContentView.shadowMargin
+    /// As tall as the panel needs: a long error wraps onto more lines and the window grows with it
+    /// rather than cutting the words off.
+    private var size: CGSize {
+        // Recording is one fixed-height row, and it is redrawn with every level: no need to measure.
+        if case .recording = model.presentation { return CGSize(width: Self.windowWidth, height: Self.baseHeight) }
+        let fitting = hosting?.fittingSize.height ?? 0
+        return CGSize(width: Self.windowWidth, height: max(Self.baseHeight, ceil(fitting)))
+    }
+    private var hosting: NSHostingView<HUDContentView>?
+
+    /// The dictation key's name, read fresh each time hands-free starts, for "tap Right ⌥ to stop".
+    public var hotkeyName: @MainActor () -> String = { AppSettings.shared.hotkey.displayName }
     /// Distance from the screen edge. Far enough above the Dock to clear it.
     private let edgeInset: CGFloat = 120
     private let fadeDuration: TimeInterval = 0.12
@@ -42,6 +53,7 @@ public final class RecordingHUDController {
         case .idle:
             dismiss()
         case .recording(let isToggle):
+            if isToggle { model.hotkeyName = hotkeyName() }
             model.apply(.recording(isToggle: isToggle), level: level, elapsed: elapsed)
             present()
         case .transcribing:
@@ -118,6 +130,7 @@ public final class RecordingHUDController {
         panel.isMovable = false
 
         let hosting = NSHostingView(rootView: HUDContentView(model: model))
+        self.hosting = hosting
         hosting.frame = NSRect(origin: .zero, size: size)
         panel.contentView = hosting
         return panel
@@ -129,6 +142,7 @@ public final class RecordingHUDController {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
         guard let frame = screen?.visibleFrame else { return }
+        let size = self.size
 
         let origin: CGPoint
         switch position {
@@ -149,6 +163,7 @@ public final class RecordingHUDController {
             )
         }
         panel.setFrame(NSRect(origin: origin, size: size), display: false)
+        hosting?.frame = NSRect(origin: .zero, size: size)
     }
 }
 
@@ -174,6 +189,8 @@ final class HUDModel {
     }
 
     var presentation: Presentation = .recording(isToggle: false)
+    /// The dictation key, for hands-free mode's "tap Right ⌥ to stop".
+    var hotkeyName = "the dictation key"
     var level: Float = 0
     var elapsed: TimeInterval = 0
 

@@ -3,6 +3,62 @@ import XCTest
 @testable import MurmurCore
 @testable import MurmurKit
 
+/// Where the tests keep their recordings: a temporary directory, never the installed app's.
+///
+/// `MeetingAudioFile.directory()` is the folder the real Murmur adopts orphans from at launch, so
+/// a fixture left there by a test that hung is an empty class in someone's library.
+enum TestRecordings {
+    static let directory: URL = {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MurmurTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }()
+
+    static func url(for id: UUID = UUID()) -> URL {
+        MeetingAudioFile.url(for: id, in: directory)
+    }
+}
+
+/// The guard on the installed app's recordings folder is armed in this process, and the fixtures
+/// are nowhere near it.
+final class TestRecordingsIsolationTests: XCTestCase {
+
+    /// `MeetingAudioFile.directory()` traps when this is true, before creating anything: a test
+    /// that reaches the real folder stops the run instead of writing beside real recordings.
+    func testResolvingTheInstalledAppsFolderIsRefusedUnderTest() {
+        XCTAssertTrue(MeetingAudioFile.isRunningUnderXCTest)
+    }
+
+    func testFixturesAreOutsideTheInstalledAppsFolder() {
+        let production = MeetingAudioFile.productionDirectory.standardizedFileURL.path
+        let applicationSupport = (production as NSString).deletingLastPathComponent
+        let fixture = TestRecordings.url().standardizedFileURL.path
+        XCTAssertFalse(fixture.hasPrefix(applicationSupport + "/"), fixture)
+    }
+
+    /// A recorder under test is given its folder; it does not go and find the real one, even on
+    /// the path where it really starts.
+    @MainActor
+    func testATestRecorderWritesWhereItIsTold() async throws {
+        final class SilentSystemAudio: MeetingSystemAudio, @unchecked Sendable {
+            var onSamples: (([Float]) -> Void)?
+            func start() async throws {}
+            func stop() async {}
+        }
+        let recorder = MeetingRecorder(
+            makeSystemAudio: { SilentSystemAudio() },
+            recordingsDirectory: { TestRecordings.directory }
+        )
+        try await recorder.start(captureMicrophone: false)
+        let stopped = await recorder.stop()
+        let url = try XCTUnwrap(stopped)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL.path,
+                       TestRecordings.directory.standardizedFileURL.path)
+    }
+}
+
 final class MeetingRecorderTests: XCTestCase {
 
     // MARK: - The file on disk
@@ -15,7 +71,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// the total that shows up once everything is over. An implementation that buffered in memory
     /// and wrote on close would read back 0 on the first check.
     func testWritesToDiskAsItGoesRatherThanAccumulating() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let file = try MeetingAudioFile.open(at: url)
@@ -37,7 +93,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// The whole point of the format. An unfinished .m4a has no moov atom and decodes to
     /// nothing, which is how the iPhone lost four lectures.
     func testAFileIsReadableBeforeItIsClosed() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let file = try MeetingAudioFile.open(at: url)
@@ -52,7 +108,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// `close()` is the durability boundary, so it has to be safe to call from teardown paths
     /// that cannot know whether it already ran.
     func testClosingTwiceIsHarmlessAndAppendingAfterwardsIsRefused() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let file = try MeetingAudioFile.open(at: url)
@@ -66,7 +122,7 @@ final class MeetingRecorderTests: XCTestCase {
     }
 
     func testTheExtensionIsCaf() {
-        XCTAssertEqual(MeetingAudioFile.url(for: UUID()).pathExtension, "caf")
+        XCTAssertEqual(TestRecordings.url().pathExtension, "caf")
     }
 
     // MARK: - Aligning two live sources
@@ -76,7 +132,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// happen to be in hand writes the system's chunk unmixed and then the microphone's chunks
     /// after it — 2,000 frames of smeared audio where there should be 1,000 aligned ones.
     func testChunksOfDifferentSizesStaySampleAligned() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -97,7 +153,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// Nothing is written until both sources have covered it, so a microphone chunk that arrives
     /// late still lands under the system audio it was spoken over rather than after it.
     func testSystemAudioIsHeldUntilTheMicrophoneHasCoveredIt() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -121,7 +177,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// stall left the two streams offset from each other, every later sample would sit at the
     /// wrong moment and a second stall would double the error.
     func testAudioAfterAStallLandsWhereTheSilenceLeftOff() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -157,7 +213,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// Repeated stalls must not compound. If each one left a residual offset, the third would be
     /// three times as wrong as the first.
     func testRepeatedStallsDoNotCompound() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -182,7 +238,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// other source's backlog grow without bound — 90 minutes of held-back audio is the very
     /// in-memory accumulation this recorder exists to avoid.
     func testAStalledSourceDoesNotStallTheRecording() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -205,7 +261,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// through. Waiting for a microphone that will never speak would delay every write by the
     /// full stall tolerance.
     func testWithoutTheMicrophoneSystemAudioIsWrittenImmediately() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: false)
@@ -221,7 +277,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// stall tolerance can be sitting in its buffer at that moment — two seconds of the user's
     /// question, discarded at the exact moment the app decides the microphone is gone.
     func testWritingOffTheMicrophoneKeepsTheAudioItAlreadyDelivered() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -247,7 +303,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// no longer reads: ~345 MB of growth over 90 minutes *and* the user's voice silently absent
     /// from the whole lecture. While it is out of the mix its audio is dropped, not queued.
     func testAMicrophoneThatComesBackIsMixedAgain() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -283,7 +339,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// recogniser hears as a consonant. `AudioMix.sum` clamps, and the mixer must be using it
     /// rather than adding the two streams itself.
     func testLoudSourcesAreClampedNotWrapped() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -297,7 +353,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// Two threads, one file. The point of the serial queue underneath is that this cannot
     /// interleave into a corrupt write or a lost chunk.
     func testConcurrentDeliveryFromBothSourcesLosesNothing() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: true)
@@ -330,7 +386,7 @@ final class MeetingRecorderTests: XCTestCase {
     /// The HUD reads seconds, and the number has to come from audio that actually reached the
     /// file rather than from a wall clock that keeps ticking after capture has died.
     func testElapsedCountsWhatWasWritten() throws {
-        let url = MeetingAudioFile.url(for: UUID())
+        let url = TestRecordings.url()
         defer { try? FileManager.default.removeItem(at: url) }
 
         let mixer = try MeetingMixer(writer: MeetingAudioFile.open(at: url), capturesMicrophone: false)
