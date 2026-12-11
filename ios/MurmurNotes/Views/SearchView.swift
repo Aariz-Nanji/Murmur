@@ -108,6 +108,8 @@ struct SearchView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(theme.palette.chipFill, in: RoundedRectangle(cornerRadius: 8))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Searching in \(scope.name). Remove")
@@ -161,7 +163,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private var entry: some View {
-        Text("Searches lecture titles, folders and summaries on this phone. Note text and transcripts aren’t searched yet.")
+        Text("Titles, folders and summaries.")
             .murmurText(.footnote)
             .foregroundStyle(theme.palette.inkQuiet)
             .fixedSize(horizontal: false, vertical: true)
@@ -253,19 +255,24 @@ struct SearchView: View {
     }
 
     private var waitingMatches: [QueuedCapture] {
-        scope == nil ? waiting.filter { matches($0.payload.title) } : []
+        waiting.filter { item in
+            guard matches(item.payload.title) else { return false }
+            if let scope { return item.filing == .folder(scope.id) }
+            return true
+        }
     }
 
     @ViewBuilder
     private var results: some View {
         let lectures = Set(titleMatches.map(\.id)).union(summaryMatches.map(\.id)).count
             + waitingMatches.count
-        let total = titleMatches.count + summaryMatches.count + folderMatches.count + waitingMatches.count
+        let lectureHits = titleMatches.count + summaryMatches.count + waitingMatches.count
+        let total = lectureHits + folderMatches.count
 
         if total == 0 {
             noResults
         } else {
-            Text("\(total) \(total == 1 ? "match" : "matches") in \(lectures) \(lectures == 1 ? "lecture" : "lectures")")
+            Text(resultCountSummary(folders: folderMatches.count, matches: lectureHits, lectures: lectures))
                 .murmurText(.footnote)
                 .foregroundStyle(theme.palette.inkQuiet)
                 .padding(.top, 12)
@@ -276,6 +283,9 @@ struct SearchView: View {
                 ForEach(folderMatches) { folder in
                     Button {
                         scope = folder
+                        query = ""
+                        settled = ""
+                        isFieldFocused = true
                     } label: {
                         HStack(spacing: 12) {
                             RoundedRectangle(cornerRadius: 3).fill(theme.palette.fill(for: folder.displayTint))
@@ -296,28 +306,33 @@ struct SearchView: View {
             }
 
             if !titleMatches.isEmpty {
-                groupHeading("Lectures")
+                if !folderMatches.isEmpty {
+                    groupHeading("Lectures")
+                }
                 VStack(spacing: PastelMetrics.cardGap) {
                     ForEach(titleMatches) { capture in
                         NavigationLink {
-                            CaptureDetailView(summary: capture)
+                            CaptureDetailView(summary: capture, searchQuery: settled)
                         } label: {
                             titleResult(capture)
                         }
                         .buttonStyle(PressedFill())
+                        .simultaneousGesture(TapGesture().onEnded { remember(settled) })
                     }
                 }
+                .padding(.top, folderMatches.isEmpty ? 12 : 0)
             }
 
             if !summaryMatches.isEmpty {
                 groupHeading("In summaries")
                 ForEach(summaryMatches) { capture in
                     NavigationLink {
-                        CaptureDetailView(summary: capture)
+                        CaptureDetailView(summary: capture, searchQuery: settled)
                     } label: {
                         snippetResult(capture)
                     }
                     .buttonStyle(.plain)
+                    .simultaneousGesture(TapGesture().onEnded { remember(settled) })
                 }
             }
 
@@ -336,16 +351,26 @@ struct SearchView: View {
                 }
             }
 
-            Text("Note text and transcripts weren’t searched. That needs Murmur’s server search, which isn’t available yet.")
-                .murmurText(.footnote)
-                .foregroundStyle(theme.palette.inkQuiet)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 24)
+            if !isOffline {
+                Text("Note text and transcripts weren’t searched. That needs Murmur’s server search, which isn’t available yet.")
+                    .murmurText(.footnote)
+                    .foregroundStyle(theme.palette.inkQuiet)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 24)
+            }
         }
     }
 
+    private func resultCountSummary(folders: Int, matches: Int, lectures: Int) -> String {
+        let folderPart = "\(folders) \(folders == 1 ? "folder" : "folders")"
+        let lecturePart = "\(matches) \(matches == 1 ? "match" : "matches") in \(lectures) \(lectures == 1 ? "lecture" : "lectures")"
+        if folders > 0 && lectures > 0 { return "\(folderPart) · \(lecturePart)" }
+        if folders > 0 { return folderPart }
+        return lecturePart
+    }
+
     private var noResults: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("No lectures match “\(settled)”.")
                 .murmurText(.cardTitleWide)
                 .foregroundStyle(theme.palette.ink)
@@ -358,6 +383,29 @@ struct SearchView: View {
                 .murmurText(.captionMuted)
                 .foregroundStyle(theme.palette.inkQuiet)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if scope != nil {
+                PastelButton(title: "Search all folders", kind: .secondary) {
+                    scope = nil
+                }
+                .padding(.top, 4)
+            }
+
+            if !recent.isEmpty {
+                Text("Recent")
+                    .murmurText(.sectionHeading)
+                    .foregroundStyle(theme.palette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, 14)
+
+                FlowLayout(spacing: 8) {
+                    ForEach(recent, id: \.self) { term in
+                        FilterChip(title: term, tint: nil, isSelected: false) {
+                            query = term
+                        }
+                    }
+                }
+            }
         }
         .padding(.top, 28)
     }
@@ -371,26 +419,70 @@ struct SearchView: View {
             .padding(.bottom, 8)
     }
 
-    /// A title match as a filled card in its folder's pastel, the matched word semibold and
-    /// underlined in ink.
+    /// A title match following the card-state rule: filled pastel when ready, dashed outline while
+    /// on its way, rimmed raised card when failed or transcript-only.
     private func titleResult(_ capture: CaptureSummary) -> some View {
+        let palette = theme.palette
         let tint = theme.tint(forFolder: capture.folderId, in: folders)
         let folder = folders.first { $0.id == capture.folderId }?.name ?? "No folder"
-        return VStack(alignment: .leading, spacing: 4) {
-            highlighted(capture.title, style: .cardTitleGrid, emphasis: theme.palette.inkOnCard, underline: true)
-                .foregroundStyle(theme.palette.inkOnCard)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("\(folder) · \(CardMetaText.stamp(for: capture.startedAt))")
-                .murmurText(.cardMeta)
-                .foregroundStyle(theme.palette.mutedInk(on: tint))
+        let treatment = CardTreatment.of(capture)
+        let shape = RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        let isFilled: Bool = {
+            if case .filled = treatment { return true }
+            return false
+        }()
+        let titleColor = isFilled ? palette.inkOnCard : palette.ink
+        let emphasisColor = isFilled ? palette.inkOnCard : palette.fill(for: tint)
+        let metaColor: Color = {
+            switch treatment {
+            case .filled: return palette.mutedInk(on: tint)
+            case .outline: return palette.inkFaint
+            case .rimmed: return palette.inkQuiet
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                highlighted(capture.title, style: .cardTitleGrid, emphasis: emphasisColor, underline: true)
+                    .foregroundStyle(titleColor)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(folder) · \(CardMetaText.stamp(for: capture.startedAt))")
+                    .murmurText(.cardMeta)
+                    .foregroundStyle(metaColor)
+            }
+
+            switch treatment {
+            case .filled(let chip):
+                if let chip { DarkChip(text: chip) }
+            case .outline(let strip):
+                StageStripRow(strip: strip, tint: tint)
+            case .rimmed(let chip, let glyph):
+                DarkChip(text: chip, showsAlertGlyph: glyph)
+            }
         }
         .padding(PastelMetrics.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            theme.palette.fill(for: tint),
-            in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
-        )
+        .background {
+            switch treatment {
+            case .filled: shape.fill(palette.fill(for: tint))
+            case .outline: shape.fill(palette.ground)
+            case .rimmed: shape.fill(palette.groundRaised)
+            }
+        }
+        .overlay {
+            switch treatment {
+            case .filled:
+                EmptyView()
+            case .outline:
+                shape.strokeBorder(
+                    palette.fill(for: tint),
+                    style: StrokeStyle(lineWidth: PastelMetrics.outlineWidth, dash: PastelMetrics.dash)
+                )
+            case .rimmed:
+                shape.strokeBorder(palette.fill(for: tint), lineWidth: PastelMetrics.rimWidth)
+            }
+        }
         .accessibilityElement(children: .combine)
     }
 
