@@ -289,6 +289,37 @@ final class PolishFlowTests: XCTestCase {
         XCTAssertTrue(CaptureMoveFence.shared.isCurrent(detail))
     }
 
+    /// The bug: the Library's create-and-move checked only the move turn after its folder reload,
+    /// so a sign-out during that wait still sent the PATCH with the previous account's client.
+    func testACreateAndMoveIsNotSentAfterTheAccountChanges() async {
+        let log = CaptureMutations()
+        let account = AccountFence(log: log)
+        let flow = FolderCreateMove()
+        let turn = CaptureMoveFence.shared.begin(captureA)
+        var filed: [String] = []
+
+        let moved = try? await flow.run(
+            create: { "folder-new" },
+            // Signed out (or enrolled again) while the folder reload was awaited.
+            recordCreated: { _ in log.accountChanged() },
+            mayMove: { CaptureMoveFence.shared.maySend(turn, under: account) },
+            move: { filed.append($0) }
+        )
+
+        XCTAssertEqual(moved, false)
+        XCTAssertEqual(filed, [], "the move went out under the previous enrolment")
+    }
+
+    /// Same account, still the latest turn: the move is sent.
+    func testACreateAndMoveUnderTheSameAccountIsSent() async {
+        let log = CaptureMutations()
+        let account = AccountFence(log: log)
+        let turn = CaptureMoveFence.shared.begin(captureB)
+        XCTAssertTrue(CaptureMoveFence.shared.maySend(turn, under: account))
+        _ = CaptureMoveFence.shared.begin(captureB)
+        XCTAssertFalse(CaptureMoveFence.shared.maySend(turn, under: account))
+    }
+
     /// Stands for a second screen: it holds no fence of its own, only the shared one.
     private struct DetailScreenStandIn {
         @MainActor func beginMove(of captureId: String) -> CaptureMoveFence.Turn {

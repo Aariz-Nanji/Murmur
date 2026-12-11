@@ -1310,7 +1310,9 @@ struct LibraryView: View {
                     ).id
                 },
                 recordCreated: { _ in await settle(after: .createFolder) },
-                mayMove: { moves.isCurrent(turn) },
+                // The account as well as the turn: the folder reload above is a suspension, and a
+                // sign-out in it must not send this move with the previous enrolment's client.
+                mayMove: { moves.maySend(turn, under: fence) },
                 move: { folderId in
                     try await client.updateCapture(id: capture.id, CaptureUpdate.file(.folder(folderId)))
                     await settle(

@@ -96,4 +96,12 @@ final class CaptureMoveFence {
     }
 
     func isCurrent(_ turn: Turn) -> Bool { latest[turn.captureId] == turn.number }
+
+    /// Whether a move may be sent now: still the latest turn for its lecture, *and* still the
+    /// enrolment the screen asked in. Asked immediately before the request, after every
+    /// suspension: a create-and-move waits on its folder reload, and a sign-out (or a new
+    /// enrolment) in that wait must not let the move go out with the previous account's client.
+    func maySend(_ turn: Turn, under account: AccountFence) -> Bool {
+        account.holds && isCurrent(turn)
+    }
 }
