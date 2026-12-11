@@ -18,8 +18,9 @@ import Foundation
 /// 2. The marker is the commit point. It is written only after the student confirmed a discard,
 ///    and before anything is deleted. If it cannot be written the discard does not happen and the
 ///    recording stays (never losing a recording wins over finishing a discard).
-/// 3. Once written, a marker is absolute: the recording is never adopted, and every pass retries
-///    removing its outbox entry and its audio. Ordinary starts use a fresh UUID, so an id is never
+/// 3. Once written, a marker is absolute, and the outbox is where it is enforced: `SyncQueue`
+///    asks for it inside its own actor before it writes an entry, before it sends one, and it is
+///    the only thing that clears one. Every pass retries removing the entry and the audio. Ordinary starts use a fresh UUID, so an id is never
 ///    reused for a later recording.
 /// 4. The marker is removed only after the audio is confirmed gone: each `unlink` either succeeded
 ///    or reported that there was no such file. Any other answer (no permission, an I/O error)
@@ -47,34 +48,64 @@ public struct DiscardedRecordings: Sendable {
         })
     }
 
-    /// Write the marker. Throws when it cannot be written, and then the discard must not go ahead:
-    /// without the marker a crash could bring the recording back.
+    /// Write the marker. **Returns normally exactly when the marker exists; throws exactly when it
+    /// is confirmed not to.** A throw means the discard must not go ahead: without the marker a
+    /// crash could bring the recording back.
     ///
     /// An empty file, so there is no partial write: it exists or it does not. Synced before
-    /// returning so the discard is on disk before anything is deleted.
+    /// returning. If the sync fails the marker is taken back and the call throws; if it cannot be
+    /// taken back it stands, and a marker that stands is a committed discard, so the call returns.
+    /// (Throwing there would tell the caller "not discarded" about a recording every later pass
+    /// would go on to delete.)
     public func mark(_ clientId: UUID) throws {
-        let path = markerURL(for: clientId).path
-        let descriptor = open(path, O_WRONLY | O_CREAT, 0o644)
+        try mark(clientId, sync: { fsync($0) }, takeBack: ConfirmedAbsence.unlink)
+    }
+
+    /// The seam for the two steps a test cannot otherwise make fail.
+    func mark(_ clientId: UUID, sync: (Int32) -> Int32, takeBack: (URL) -> Bool) throws {
+        let url = markerURL(for: clientId)
+        let descriptor = open(url.path, O_WRONLY | O_CREAT, 0o644)
         guard descriptor >= 0 else { throw Self.posixError() }
-        let synced = fsync(descriptor) == 0
+        let synced = sync(descriptor) == 0
         let syncError = Self.posixError()
         close(descriptor)
-        guard synced else {
-            // Not known to be durable, so not a commit. Take it back if possible; if it stays, it
-            // only ever condemns a recording the student did ask to discard.
-            unlink(path)
-            throw syncError
-        }
+        if synced { return }
+        if takeBack(url) { throw syncError }
     }
 
     private static func posixError() -> NSError {
         NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
     }
 
+    /// Whether a recording is marked, asked of the file itself.
+    public enum State: Equatable, Sendable {
+        case marked
+        /// Reported as not existing.
+        case unmarked
+        /// Could not be looked at. Not the same as unmarked.
+        case unknown
+    }
+
+    public func state(of clientId: UUID) -> State {
+        let url = markerURL(for: clientId)
+        if ConfirmedAbsence.isPresent(url) { return .marked }
+        return ConfirmedAbsence.isConfirmed(of: url) ? .unmarked : .unknown
+    }
+
+    /// Every marked recording, or nil when the recordings directory cannot be listed.
+    public func markedNow() -> Set<UUID>? {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: recordingsDirectory.path)
+        else { return nil }
+        return Self.marked(in: names)
+    }
+
     /// How far a discard got.
     public enum Completion: Equatable, Sendable {
         /// The audio is confirmed gone and the marker has been removed.
         case complete
+        /// The outbox entry (or its checkpoint) could not be removed. Reported by `SyncQueue`,
+        /// which removes those first; the audio and the marker have not been touched.
+        case entryRemains
         /// Some audio may still exist. The marker stays, so it is never adopted and is retried.
         case audioRemains
         /// The audio is confirmed gone but the marker could not be removed. Harmless (there is
@@ -83,6 +114,10 @@ public struct DiscardedRecordings: Sendable {
     }
 
     /// Delete the audio, then the marker, and say truthfully how far that got.
+    ///
+    /// On a phone with an outbox this is called only by `SyncQueue`, inside the queue, after the
+    /// entry has gone: that is what keeps a marker from being cleared while something could
+    /// still write or send an entry for the recording.
     ///
     /// Safe to repeat and safe to be killed in: a pass that died after the audio went finds no
     /// such file next time, which is confirmation, and removes the marker.
@@ -108,6 +143,12 @@ enum ConfirmedAbsence {
     /// Remove the file. True when it is gone: removed now, or reported as not existing.
     static func unlink(_ url: URL) -> Bool {
         Darwin.unlink(url.path) == 0 || errno == ENOENT
+    }
+
+    /// True only when the file was looked at and is there.
+    static func isPresent(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
     }
 
     /// True only when the file is reported as not existing. False when it exists and when it

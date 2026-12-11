@@ -199,6 +199,9 @@ public actor SyncQueue {
     private let activity: SyncActivity
     private let isAuthorised: @Sendable () -> Bool
     private let protector: any FileProtecting
+    /// Recordings the student discarded. Asked inside this actor wherever an entry is written or
+    /// sent, and cleared only here. Nil on the Mac, which has no discard markers.
+    private let discards: DiscardedRecordings?
 
     /// - Parameter isAuthorised: whether this device may talk to the server **right now** —
     ///   whether it is still signed in.
@@ -226,8 +229,10 @@ public actor SyncQueue {
         now: @escaping @Sendable () -> Date = { Date() },
         activity: SyncActivity = .shared,
         isAuthorised: @escaping @Sendable () -> Bool = { true },
-        protector: any FileProtecting = PlatformFileProtection()
+        protector: any FileProtecting = PlatformFileProtection(),
+        discards: DiscardedRecordings? = nil
     ) {
+        self.discards = discards
         self.directory = directory
         self.client = client
         self.policy = policy
@@ -361,6 +366,7 @@ public actor SyncQueue {
     public func enqueue(
         _ payload: CapturePayload, filing: CaptureUpdate.Filing = .unchanged
     ) async throws {
+        try refuseIfDiscarded(payload.clientId)
         try write(QueuedCapture(payload: payload, filing: filing))
         // So the library can show "waiting to upload" the moment a recording is transcribed,
         // rather than only once it reaches the server — which, on a phone with no signal, is
@@ -383,6 +389,7 @@ public actor SyncQueue {
     public func enqueueAwaitingTranscription(
         _ payload: CapturePayload, filing: CaptureUpdate.Filing = .unchanged
     ) async throws {
+        try refuseIfDiscarded(payload.clientId)
         try write(QueuedCapture(payload: payload, filing: filing, needsTranscription: true))
         // Published for the same reason `enqueue` publishes, and it matters more here: this is the
         // event that puts the recording on screen at Stop rather than minutes later, which is what
@@ -458,6 +465,102 @@ public actor SyncQueue {
         removeCheckpoint(id)
     }
 
+    // MARK: - Discards
+
+    /// Thrown by the two enqueues for a recording the student discarded.
+    public struct DiscardedRecordingError: Error {}
+
+    /// Only a marker that is confirmed present refuses the write. An enqueue is what makes a
+    /// recording durable at Stop, so when the marker cannot be looked at the recording is kept:
+    /// never losing one wins.
+    private func refuseIfDiscarded(_ id: UUID) throws {
+        if discards?.state(of: id) == .marked { throw DiscardedRecordingError() }
+    }
+
+    /// Give an orphaned recording its entry, if it is still an orphan **now**.
+    ///
+    /// Every condition is checked here, synchronously, in the same actor turn as the write, so
+    /// nothing the adopter saw earlier is trusted across a suspension:
+    ///
+    /// - it is confirmed not discarded (a marker that cannot be looked at defers the adoption to
+    ///   the next pass; the audio is untouched, so nothing is lost by waiting);
+    /// - its audio is there;
+    /// - it has no entry file at all. An entry that exists but cannot be read is still an entry:
+    ///   overwriting it would replace a lecture's name, folder and transcript with a guess.
+    ///
+    /// False, and nothing written, when any of those fails.
+    public func adopt(
+        _ payload: CapturePayload,
+        filing: CaptureUpdate.Filing,
+        audio: URL
+    ) async throws -> Bool {
+        let id = payload.clientId
+        if let discards, discards.state(of: id) != .unmarked { return false }
+        guard ConfirmedAbsence.isPresent(audio),
+              ConfirmedAbsence.isConfirmed(of: url(for: id))
+        else { return false }
+        try write(QueuedCapture(payload: payload, filing: filing, needsTranscription: true))
+        await activity.publish(.capturesChanged)
+        return true
+    }
+
+    /// Discard a recording that is in the outbox: marker, entry, audio, marker removed.
+    ///
+    /// One synchronous turn of this actor, so no enqueue, adoption or drain step can run between
+    /// the marker and the removal. Throws when the marker cannot be written, and then nothing has
+    /// been removed. Nil when this queue keeps no markers (the Mac): the entry is removed as it
+    /// always was and the audio is the caller's to delete.
+    @discardableResult
+    public func discard(_ id: UUID) throws -> DiscardedRecordings.Completion? {
+        guard let discards else {
+            remove(id)
+            return nil
+        }
+        try discards.mark(id)
+        return complete(id, with: discards)
+    }
+
+    /// Finish one committed discard. Nil when this queue keeps no markers.
+    @discardableResult
+    public func completeDiscard(_ id: UUID) -> DiscardedRecordings.Completion? {
+        discards.map { complete(id, with: $0) }
+    }
+
+    /// Finish every committed discard that was interrupted. Answers the recordings it found
+    /// marked; empty when there are none or the recordings directory cannot be listed.
+    @discardableResult
+    public func completeDiscards() -> Set<UUID> {
+        guard let discards, let marked = discards.markedNow() else { return [] }
+        for id in marked { complete(id, with: discards) }
+        return marked
+    }
+
+    /// The order that keeps the marker until nothing is left to come back: entry and checkpoint
+    /// first, each confirmed gone by its own `unlink` (an entry that cannot be read or removed is
+    /// not gone), then the audio, then the marker.
+    @discardableResult
+    private func complete(_ id: UUID, with discards: DiscardedRecordings) -> DiscardedRecordings.Completion {
+        let entryGone = ConfirmedAbsence.unlink(url(for: id))
+        let checkpointGone = ConfirmedAbsence.unlink(checkpointURL(for: id))
+        guard entryGone, checkpointGone else { return .entryRemains }
+        return discards.finish(id)
+    }
+
+    /// Whether a drain may send this item now: its entry is still there and it is confirmed not
+    /// discarded. Asked before each request, because the one before it suspended.
+    private func mayStillSend(_ id: UUID) -> Bool {
+        guard ConfirmedAbsence.isPresent(url(for: id)) else { return false }
+        return discards.map { $0.state(of: id) == .unmarked } ?? true
+    }
+
+    /// Record a failed attempt on an entry that is still there. **Never creates one**: the request
+    /// suspended, and a recording discarded meanwhile has no entry to update. Writing it back
+    /// would bring a discarded recording back into the outbox.
+    private func rewrite(_ item: QueuedCapture) {
+        guard ConfirmedAbsence.isPresent(url(for: item.payload.clientId)) else { return }
+        try? write(item)
+    }
+
     /// Un-park everything, for a "try again" button.
     ///
     /// Returns how many items it un-parked, so a caller can skip a pointless drain and so a
@@ -526,6 +629,14 @@ public actor SyncQueue {
                 continue
             }
 
+            // **And last before sending:** a recording the student discarded is not sent, whether
+            // or not its entry could be removed yet. Nor is one whose entry has gone since this
+            // drain read the outbox.
+            guard mayStillSend(item.payload.clientId) else {
+                report.deferred += 1
+                continue
+            }
+
             do {
                 // Skipped when the transcript is already up there. A filing that failed and is
                 // being retried must not resend the payload: that is megabytes of transcript over
@@ -535,6 +646,8 @@ public actor SyncQueue {
                 if item.syncedId == nil {
                     item.syncedId = try await client.sync(item.payload).id
                 }
+                // Discarded while the upload was in flight: stop here, and write nothing back.
+                guard mayStillSend(item.payload.clientId) else { continue }
                 if let id = item.syncedId, item.filing != .unchanged {
                     // The filing carried through as the enum, not rebuilt from an id. Going via
                     // `CaptureUpdate.file(into:)` would mean unwrapping to a `String?` and
@@ -565,11 +678,11 @@ public actor SyncQueue {
                     } else {
                         item.isParked = true
                         report.parked += 1
-                        try? write(item)
+                        rewrite(item)
                     }
                 } else {
                     report.deferred += 1
-                    try? write(item)
+                    rewrite(item)
                 }
             }
         }

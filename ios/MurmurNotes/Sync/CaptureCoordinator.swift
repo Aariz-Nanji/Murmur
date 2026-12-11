@@ -52,7 +52,10 @@ final class CaptureCoordinator {
         guard let key = DeviceEnrolment.deviceKey else { return nil }
         let built = SyncQueue(
             directory: URL.documentsDirectory.appendingPathComponent("SyncQueue", isDirectory: true),
-            client: MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
+            client: MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key),
+            // The queue is where a discard is enforced: it asks for the marker before it writes
+            // or sends an entry, and it is the only thing that clears one.
+            discards: Self.discards
         )
         cachedQueue = built
         return built
@@ -70,7 +73,6 @@ final class CaptureCoordinator {
             pipeline: SpeechPipeline(),
             recordingsDirectory: AudioRecorderService.recordingsDirectory,
             plans: Self.plans,
-            discards: Self.discards,
             // Screen-off transcription: iOS 26's continued-processing task when the system will
             // run one, inline otherwise. See `BackgroundTranscription`.
             host: ContinuedTaskHost(),
@@ -324,10 +326,16 @@ final class CaptureCoordinator {
     /// change — the record button coming back where the "return to recording" button was — is
     /// `recorder.isCapturing`, which is `@Observable` and updates itself.
     func discardInProgress(_ clientId: UUID) async {
-        Self.plans.remove(for: clientId)
         // Through the marker written before the discard was acknowledged: it goes only once no
-        // file of this recording is left, and orphan adoption retries the deletion until then.
-        Self.discards.finish(clientId)
+        // file of this recording is left, and every later pass retries until then. Inside the
+        // queue when there is one, so the marker cannot be cleared between an adoption's checks
+        // and its write. With no device key there is no queue, so nothing can adopt or send.
+        if let finisher {
+            await finisher.completeDiscard(clientId)
+        } else {
+            Self.plans.remove(for: clientId)
+            Self.discards.finish(clientId)
+        }
     }
 
     /// Delete the audio for captures that no longer need it.

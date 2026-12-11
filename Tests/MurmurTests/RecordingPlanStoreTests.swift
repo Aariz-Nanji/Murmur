@@ -14,6 +14,59 @@ private struct PlanStubPipeline: TranscriptionPipeline {
 
 /// Never answers, so an inline pass is held at `prepare` and the test can look at the outbox
 /// between the durable write and the transcript.
+/// Counts what reaches the server, and can hold an upload in flight until the test releases it
+/// with a 503.
+private final class RecordingClient: CaptureSyncing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sent = 0
+    private var held: CheckedContinuation<Void, Never>?
+    private var onHeld: CheckedContinuation<Void, Never>?
+    private let holds: Bool
+
+    init(holdingUploads: Bool = false) { holds = holdingUploads }
+
+    var uploads: Int { lock.withLock { sent } }
+
+    func sync(_ payload: CapturePayload) async throws -> SyncOutcome {
+        lock.withLock { sent += 1 }
+        if holds {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    held = continuation
+                    defer { onHeld = nil }
+                    return onHeld
+                }
+                waiter?.resume()
+            }
+        }
+        throw APIError.server(503)
+    }
+
+    func updateCapture(id: String, _ update: CaptureUpdate) async throws -> CaptureEdited {
+        throw APIError.server(503)
+    }
+
+    /// Returns once an upload is in flight and held.
+    func waitUntilHeld() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let already = lock.withLock { () -> Bool in
+                if held != nil { return true }
+                onHeld = continuation
+                return false
+            }
+            if already { continuation.resume() }
+        }
+    }
+
+    /// Let the held upload fail with its 503.
+    func release() {
+        lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            defer { held = nil }
+            return held
+        }?.resume()
+    }
+}
+
 private struct NoNetworkClient: CaptureSyncing {
     func sync(_ payload: CapturePayload) async throws -> SyncOutcome { throw APIError.server(503) }
     func updateCapture(id: String, _ update: CaptureUpdate) async throws -> CaptureEdited {
@@ -86,8 +139,21 @@ final class RecordingPlanStoreTests: XCTestCase {
 
     private var discards: DiscardedRecordings { DiscardedRecordings(recordingsDirectory: audioDirectory) }
 
-    private func makeQueue() -> SyncQueue {
-        SyncQueue(directory: queueDirectory, client: NoNetworkClient())
+    private func makeQueue(client: any CaptureSyncing = NoNetworkClient()) -> SyncQueue {
+        SyncQueue(directory: queueDirectory, client: client, discards: discards)
+    }
+
+    private func entryURL(for id: UUID) -> URL {
+        queueDirectory.appendingPathComponent("\(id.uuidString.lowercased()).json")
+    }
+
+    /// An entry that is transcribed and ready to upload.
+    private func enqueueReadyToSend(_ id: UUID, in queue: SyncQueue) async throws {
+        try await queue.enqueue(CapturePayload(
+            clientId: id, type: .lecture, title: "Ready",
+            startedAt: Date(timeIntervalSince1970: 1_000), durationSeconds: 60,
+            transcript: TranscriptPayload(fullText: "Lecture.", segments: [], engine: "stub")
+        ))
     }
 
     private func makeFinisher(
@@ -96,7 +162,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     ) -> CaptureFinisher {
         CaptureFinisher(
             queue: queue, pipeline: PlanStubPipeline(), recordingsDirectory: audioDirectory,
-            adopting: adoption, plans: plans, discards: discards
+            adopting: adoption, plans: plans
         )
     }
 
@@ -738,5 +804,223 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertNil(plans.plan(for: id))
         let entry = await queue.pending().first
         XCTAssertEqual(entry?.filing, .folder("folder-b"))
+    }
+
+    // MARK: - The marker and the upload queue (second review)
+
+    /// Reproduction 1: the marker was committed, the entry could not be unlinked, and a fresh
+    /// drain uploaded the discarded recording.
+    func testADrainNeverSendsAMarkedRecordingWhoseEntryCouldNotBeRemoved() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let client = RecordingClient()
+        let queue = makeQueue(client: client)
+        try await enqueueReadyToSend(id, in: queue)
+
+        try makeReadOnly(queueDirectory)
+        let outcome = try await queue.discard(id)
+        XCTAssertEqual(outcome, .entryRemains)
+        XCTAssertTrue(isMarked(id))
+        XCTAssertNotNil(RecordingFile.existingURL(for: id, in: audioDirectory), "audio waits for the entry")
+
+        _ = await queue.drain()
+        XCTAssertEqual(client.uploads, 0, "a discarded recording was uploaded")
+        try makeWritable(queueDirectory)
+        _ = await makeQueue(client: client).drain()  // a fresh queue, as after a relaunch
+        XCTAssertEqual(client.uploads, 0, "a discarded recording was uploaded")
+
+        await queue.completeDiscards()
+        let ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(isMarked(id))
+    }
+
+    /// Reproduction 2: the recording was discarded while its upload was in flight (entry, audio
+    /// and marker all gone), and the failed upload then wrote its entry back.
+    func testAFailedUploadNeverRecreatesAnEntryDiscardedWhileItWasInFlight() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let client = RecordingClient(holdingUploads: true)
+        let queue = makeQueue(client: client)
+        try await enqueueReadyToSend(id, in: queue)
+
+        let drain = Task { await queue.drain() }
+        await client.waitUntilHeld()
+        let outcome = try await queue.discard(id)
+        XCTAssertEqual(outcome, .complete)
+        var ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+
+        client.release()
+        _ = await drain.value
+        ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty, "the failed upload wrote a discarded recording back")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: entryURL(for: id).path))
+        let adopted = await makeFinisher(queue).adoptOrphans()
+        XCTAssertTrue(adopted.isEmpty)
+    }
+
+    /// The same boundary without markers (the Mac, and the base behaviour): a removed entry is
+    /// not written back by the upload that was in flight.
+    func testAFailedUploadNeverRecreatesARemovedEntryWithoutMarkers() async throws {
+        let id = UUID()
+        let client = RecordingClient(holdingUploads: true)
+        let queue = SyncQueue(directory: queueDirectory, client: client)
+        try await enqueueReadyToSend(id, in: queue)
+        let drain = Task { await queue.drain() }
+        await client.waitUntilHeld()
+        await queue.remove(id)
+        client.release()
+        _ = await drain.value
+        let ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+    }
+
+    /// A failed upload of a recording that was not discarded still records its attempt.
+    func testAFailedUploadStillRecordsItsAttemptOnAnEntryThatIsThere() async throws {
+        let id = UUID()
+        let client = RecordingClient()
+        let queue = makeQueue(client: client)
+        try await enqueueReadyToSend(id, in: queue)
+        _ = await queue.drain()
+        XCTAssertEqual(client.uploads, 1)
+        let entry = await queue.pending().first
+        XCTAssertEqual(entry?.failureCount, 1)
+    }
+
+    /// Reproduction 3: an entry that could be neither removed nor read was taken for absent, so
+    /// the audio and the marker went while the entry was still on disk.
+    func testAnEntryThatCannotBeReadOrRemovedKeepsTheMarker() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let queue = makeQueue()
+        try await enqueueReadyToSend(id, in: queue)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: entryURL(for: id).path)
+        try makeReadOnly(queueDirectory)
+        var ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty, "fixture: the entry does not decode, so pending() cannot see it")
+
+        let outcome = try await queue.discard(id)
+        XCTAssertEqual(outcome, .entryRemains)
+        XCTAssertTrue(isMarked(id))
+        XCTAssertNotNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+
+        try makeWritable(queueDirectory)
+        await queue.completeDiscards()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: entryURL(for: id).path))
+        XCTAssertNil(RecordingFile.existingURL(for: id, in: audioDirectory))
+        XCTAssertFalse(isMarked(id))
+        ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+    }
+
+    /// Reproduction 3, adoption side: an entry that exists but cannot be read is still an entry.
+    /// Adoption must not overwrite it with an invented one.
+    func testAdoptionNeverOverwritesAnEntryItCannotRead() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        let queue = makeQueue()
+        try await enqueueReadyToSend(id, in: queue)
+        let original = try Data(contentsOf: entryURL(for: id))
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: entryURL(for: id).path)
+
+        let adopted = await makeFinisher(queue).adoptOrphans()
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: entryURL(for: id).path)
+
+        XCTAssertTrue(adopted.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: entryURL(for: id)), original)
+        let entry = await queue.pending().first
+        XCTAssertEqual(entry?.payload.title, "Ready")
+    }
+
+    /// The enqueue boundary: no entry is ever written for a marked recording, by either enqueue
+    /// or by adoption, and an unmarked one is written as before.
+    func testNoEntryIsWrittenForAMarkedRecording() async throws {
+        let id = UUID()
+        let audio = try writeAudio(for: id)
+        try discards.mark(id)
+        let queue = makeQueue()
+        let payload = CapturePayload(
+            clientId: id, type: .lecture, title: "Discarded",
+            startedAt: Date(timeIntervalSince1970: 1_000), durationSeconds: 60,
+            transcript: .notYetTranscribed
+        )
+        do { try await queue.enqueueAwaitingTranscription(payload); XCTFail("written") }
+        catch { XCTAssertTrue(error is SyncQueue.DiscardedRecordingError) }
+        do { try await queue.enqueue(payload); XCTFail("written") }
+        catch { XCTAssertTrue(error is SyncQueue.DiscardedRecordingError) }
+        let adoptedMarked = try await queue.adopt(payload, filing: .unchanged, audio: audio)
+        XCTAssertFalse(adoptedMarked)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: entryURL(for: id).path))
+
+        // Adoption also needs the audio to be there at the moment of the write.
+        let gone = UUID()
+        let gonePayload = CapturePayload(
+            clientId: gone, type: .lecture, title: "Gone",
+            startedAt: Date(timeIntervalSince1970: 1_000), durationSeconds: 60,
+            transcript: .notYetTranscribed
+        )
+        let adoptedGone = try await queue.adopt(
+            gonePayload, filing: .unchanged,
+            audio: RecordingFile.url(for: gone, in: audioDirectory)
+        )
+        XCTAssertFalse(adoptedGone)
+        let ids = await queuedIds(queue)
+        XCTAssertTrue(ids.isEmpty)
+    }
+
+    /// Finding 4 of the second review: `mark` threw after an fsync failure even when the marker
+    /// could not be taken back, so the caller was told "not discarded" about a recording the
+    /// next pass would delete. It returns exactly when the marker stands.
+    func testMarkReturnsExactlyWhenTheMarkerStands() throws {
+        let takenBack = UUID(), stuck = UUID()
+        XCTAssertThrowsError(
+            try discards.mark(takenBack, sync: { _ in errno = EIO; return -1 }, takeBack: ConfirmedAbsence.unlink)
+        )
+        XCTAssertEqual(discards.state(of: takenBack), .unmarked)
+
+        XCTAssertNoThrow(
+            try discards.mark(stuck, sync: { _ in errno = EIO; return -1 }, takeBack: { _ in false })
+        )
+        XCTAssertEqual(discards.state(of: stuck), .marked)
+    }
+
+    /// The marker's three answers: there, confirmed not there, could not look.
+    func testAMarkerThatCannotBeLookedAtIsNotReadAsAbsent() async throws {
+        let id = UUID()
+        _ = try writeAudio(for: id)
+        try discards.mark(id)
+        XCTAssertEqual(discards.state(of: id), .marked)
+        XCTAssertEqual(discards.state(of: UUID()), .unmarked)
+        try makeInaccessible(audioDirectory)
+        XCTAssertEqual(discards.state(of: id), .unknown)
+        XCTAssertNil(discards.markedNow())
+
+        // Could not look: a drain defers rather than sends.
+        let client = RecordingClient()
+        let queue = makeQueue(client: client)
+        try await enqueueReadyToSend(UUID(), in: queue)
+        _ = await queue.drain()
+        try makeWritable(audioDirectory)
+        XCTAssertEqual(client.uploads, 0)
+        _ = await queue.drain()
+        XCTAssertEqual(client.uploads, 1, "and sends once it can see there is no marker")
+    }
+
+    /// The live-adoption window is the base's: only audio that existed when adoption was entered
+    /// is considered, so a recording that starts while adoption is suspended is not a candidate.
+    func testARecordingThatStartsDuringAdoptionIsNotAdopted() async throws {
+        let orphan = UUID(), startedMeanwhile = UUID()
+        _ = try writeAudio(for: orphan)
+        let audioDirectory = self.audioDirectory!
+        let adoption = CaptureFinisher.Adoption(type: .lecture, source: .ios) { _ in
+            let url = audioDirectory.appendingPathComponent("\(startedMeanwhile.uuidString.lowercased()).caf")
+            try? Data("audio".utf8).write(to: url)
+            return "Recovered"
+        }
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue, adopting: adoption).adoptOrphans()
+        XCTAssertEqual(adopted, [orphan])
     }
 }

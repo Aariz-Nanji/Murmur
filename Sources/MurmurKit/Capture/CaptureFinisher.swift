@@ -157,8 +157,6 @@ public actor CaptureFinisher {
     /// The latest name and folder chosen for each recording still being made. Nil on the Mac and
     /// in tests that predate it: adoption then invents a plan, as it always did.
     private let plans: RecordingPlanStore?
-    /// Recordings the student discarded. Never adopted; their discards are finished here.
-    private let discards: DiscardedRecordings?
     private let host: (any ContinuedTranscriptionHost)?
     private let betweenChunks: @Sendable () async throws -> Void
     private let now: @Sendable () -> Date
@@ -206,7 +204,6 @@ public actor CaptureFinisher {
         recordingsDirectory: URL,
         adopting adoption: Adoption = .lecture,
         plans: RecordingPlanStore? = nil,
-        discards: DiscardedRecordings? = nil,
         host: (any ContinuedTranscriptionHost)? = nil,
         betweenChunks: @escaping @Sendable () async throws -> Void = {},
         stopSignal: TranscriptionStopSignal = TranscriptionStopSignal(),
@@ -217,7 +214,6 @@ public actor CaptureFinisher {
         self.recordingsDirectory = recordingsDirectory
         self.adoption = adoption
         self.plans = plans
-        self.discards = discards
         self.host = host
         self.betweenChunks = betweenChunks
         self.stopSignal = stopSignal
@@ -601,12 +597,13 @@ public actor CaptureFinisher {
     /// Returns what it adopted, so a caller can say something and a test can assert on it.
     @discardableResult
     public func adoptOrphans(excluding busy: Set<UUID> = []) async -> [UUID] {
+        // Listed first, before anything suspends, as it always was: `busy` was read by the caller
+        // just before this call, and only audio that already existed at this point is considered.
+        // A recording that starts while the awaits below are suspended is not in this listing.
+        // If it cannot be listed nothing is known to exist, so nothing is adopted or removed.
+        guard let names = recordingNames() else { return [] }
         await completeDiscards()
         let queued = Set(await queue.pending().map(\.payload.clientId))
-        // One listing, taken after the awaits above, for the audio and the discard markers
-        // together. If it fails nothing is known to exist, so nothing is adopted and nothing is
-        // removed; the next pass tries again.
-        guard let names = recordingNames() else { return [] }
         let candidates = OrphanedRecordings.identify(
             fileNames: names, queued: queued,
             busy: busy.union(inFlight).union(DiscardedRecordings.marked(in: names))
@@ -614,14 +611,11 @@ public actor CaptureFinisher {
 
         var adopted: [UUID] = []
         for id in candidates {
-            // Listed again for each recording, immediately before its entry is written: the
-            // enqueue below suspends, so the listing above is old news for every candidate after
-            // the first. A recording discarded or removed in the meantime is not adopted.
-            guard let fresh = recordingNames(),
-                  !DiscardedRecordings.marked(in: fresh).contains(id),
-                  fresh.contains(where: { RecordingFile.clientId(forFileName: $0) == id }),
-                  let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory)
-            else { continue }
+            // A first look only. What decides is `SyncQueue.adopt`, which checks the marker, the
+            // audio and the entry again inside the queue, in the same turn as the write.
+            guard let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory) else {
+                continue
+            }
             // The file's creation date, because it is the only record of when the lecture
             // happened that survived: the session that knew `startedAt` died with the process.
             // It is right to within the time it took the recorder to create the file.
@@ -647,9 +641,9 @@ public actor CaptureFinisher {
                 transcript: .notYetTranscribed
             )
             do {
-                try await queue.enqueueAwaitingTranscription(
-                    payload, filing: stored?.filing ?? .unchanged
-                )
+                guard try await queue.adopt(
+                    payload, filing: stored?.filing ?? .unchanged, audio: audio
+                ) else { continue }
                 plans?.remove(for: id)
                 adopted.append(id)
             } catch {
@@ -679,43 +673,35 @@ public actor CaptureFinisher {
     ///
     /// The marker first. Removing the entry and then the audio left a window (the app killed
     /// between the two, or an audio file that would not go) in which the audio had no entry, and
-    /// the next adoption brought the discarded recording back. With the marker written first,
-    /// every later step can fail or be interrupted and `completeDiscards` finishes the job.
+    /// the next adoption brought the discarded recording back. The whole sequence runs inside the
+    /// queue (`SyncQueue.discard`), which is also what refuses to write or send an entry for a
+    /// marked recording; `completeDiscards` finishes whatever was interrupted.
     ///
     /// Throws when the marker cannot be written, and then nothing has been removed: the recording
     /// is still in the outbox, exactly as it was.
     public func discardWaiting(_ clientId: UUID) async throws {
-        guard let discards else {
-            await queue.remove(clientId)
+        if try await queue.discard(clientId) == nil {
+            // No markers on this platform: the entry is gone, the audio goes as it always did.
             RecordingFile.removeAll(for: clientId, in: recordingsDirectory)
-            return
         }
-        try discards.mark(clientId)
-        await complete(clientId, with: discards)
+        plans?.remove(for: clientId)
+    }
+
+    /// Finish the discard of a recording that was thrown away while it was being made. Its marker
+    /// is already written; there is normally no entry, but the queue is still the one place a
+    /// marker is cleared.
+    public func completeDiscard(_ clientId: UUID) async {
+        plans?.remove(for: clientId)
+        await queue.completeDiscard(clientId)
     }
 
     /// Finish every discard that was written down and not completed: the app was killed part-way,
-    /// or the audio could not be removed at the time.
+    /// or something could not be removed at the time.
     ///
-    /// Run before adoption and before the outbox is drained, so a recording whose discard was
-    /// committed is neither adopted nor sent.
+    /// Run before adoption and before the outbox is drained. (A drain refuses a marked recording
+    /// by itself; this is what removes it.)
     public func completeDiscards() async {
-        guard let discards, let names = recordingNames() else { return }
-        for id in DiscardedRecordings.marked(in: names) {
-            await complete(id, with: discards)
-        }
-    }
-
-    /// One discard, in the order that keeps the marker until nothing is left to come back: the
-    /// outbox entry, then the audio, then (inside `finish`) the marker.
-    private func complete(_ id: UUID, with discards: DiscardedRecordings) async {
-        await queue.remove(id)
-        plans?.remove(for: id)
-        // The queue does not report a failed removal, so look. While an entry is still there the
-        // marker and the audio stay, and the next pass tries again.
-        let stillQueued = await queue.pending().contains { $0.payload.clientId == id }
-        guard !stillQueued else { return }
-        discards.finish(id)
+        for id in await queue.completeDiscards() { plans?.remove(for: id) }
     }
 }
 
