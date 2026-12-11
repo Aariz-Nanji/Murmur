@@ -37,6 +37,24 @@ const NOTES_IN_PROGRESS = ['transcribing', 'syncing', 'generating']
 
 class LostOwnershipError extends Error {}
 
+/** The item's run stopped being `running` before a Drive write started; `status` is what it is now. */
+class RunStoppedError extends Error {
+  constructor(readonly status: ExportRunRow['status'] | null) {
+    super(`export run is ${status ?? 'gone'}`)
+  }
+}
+
+/**
+ * The run's status, read under a `FOR SHARE` lock on its row. Inside a transaction this holds
+ * off `cancelRun` (whose run update needs the row) until the transaction ends, so a write made in
+ * the same transaction cannot slip between a cancel's run update and its sweep of pending items.
+ */
+async function lockedRunStatus(db: DbClient, runId: string, userId: string): Promise<ExportRunRow['status'] | null> {
+  const [run] = await db.select({ status: exportRuns.status }).from(exportRuns)
+    .where(and(eq(exportRuns.id, runId), eq(exportRuns.userId, userId))).limit(1).for('share')
+  return run?.status ?? null
+}
+
 /**
  * Claim one item of `userId`'s running runs: due `pending`, or `running` and stranded for longer
  * than the note pipeline's lease. Oldest capture first. The claim is a `version`
@@ -77,6 +95,36 @@ async function fencedItem(db: DbClient, item: ExportItemRow, set: Partial<Export
   return row
 }
 
+/**
+ * `fencedItem` for a write that leaves the item open (`pending`): the run's status is re-read
+ * under a lock in the same transaction, and if the run has been cancelled (or is gone) the item
+ * is closed as `skipped/cancelled` instead. A cancel only sweeps the items that are pending when
+ * it runs, so without this an item handed back after the sweep would stay pending for good.
+ */
+async function reopenItem(db: DbClient, item: ExportItemRow, set: Partial<ExportItemRow> & { status: 'pending' }): Promise<'open' | 'cancelled'> {
+  return db.transaction(async (tx) => {
+    const status = await lockedRunStatus(tx, item.runId, item.userId)
+    if (status === null || status === 'cancelled') {
+      await fencedItem(tx, item, { status: 'skipped', errorCode: 'cancelled' })
+      return 'cancelled'
+    }
+    await fencedItem(tx, item, set)
+    return 'open'
+  })
+}
+
+/** Throws `RunStoppedError` unless the item's run is still `running`. Called before every Drive write. */
+async function assertRunStillRunning(db: DbClient, item: ExportItemRow): Promise<void> {
+  const [run] = await db.select({ status: exportRuns.status }).from(exportRuns)
+    .where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId))).limit(1)
+  if (run?.status !== 'running') throw new RunStoppedError(run?.status ?? null)
+}
+
+/** The item's run stopped before a write: close the item if it was cancelled, else hand it back. */
+async function stopItem(db: DbClient, item: ExportItemRow): Promise<ItemOutcome> {
+  return (await reopenItem(db, item, { status: 'pending' })) === 'cancelled' ? 'skipped' : 'paused'
+}
+
 type ItemOutcome = 'done' | 'skipped' | 'failed' | 'retry' | 'paused'
 
 /**
@@ -91,15 +139,9 @@ export async function advanceItem(deps: ExportDeps, item: ExportItemRow): Promis
   try {
     const [run] = await db.select().from(exportRuns)
       .where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId))).limit(1)
-    if (!run || run.status === 'cancelled') {
-      await fencedItem(db, item, { status: 'skipped', errorCode: 'cancelled' })
-      return 'skipped'
-    }
-    if (run.status !== 'running') {
-      // Paused or failed under us: hand the item back untouched for whenever the run resumes.
-      await fencedItem(db, item, { status: 'pending' })
-      return 'paused'
-    }
+    // Cancelled (or gone): closed as skipped. Paused or failed under us: handed back untouched for
+    // whenever the run resumes.
+    if (!run || run.status !== 'running') return stopItem(db, item)
     const req = run.request as unknown as ExportRequest
 
     const capture = await userCapture(db, item.userId, item.captureId)
@@ -152,6 +194,10 @@ export async function advanceItem(deps: ExportDeps, item: ExportItemRow): Promis
       userId: item.userId, googleAccountId: run.googleAccountId, captureId: capture.id,
       parentDriveFolderId: item.parentDriveFolderId, name, html, hash: contentHash(name, html),
       noteId: note?.id ?? null, exportItemId: item.id,
+      // The status read above is stale by now (the reads, a Drive search): look again before each
+      // write, so a cancel stops any write that has not started. One already sent finishes, and
+      // the item is recorded `done` below, truthfully: the Doc is there. The run stays cancelled.
+      beforeWrite: () => assertRunStillRunning(db, item),
     })
     await fencedItem(db, item, {
       status: 'done', outcome: result.outcome, driveFileId: result.fileId, errorCode: null,
@@ -160,6 +206,14 @@ export async function advanceItem(deps: ExportDeps, item: ExportItemRow): Promis
     return 'done'
   } catch (error) {
     if (error instanceof LostOwnershipError) return 'retry'
+    if (error instanceof RunStoppedError) {
+      try {
+        return await stopItem(db, item)
+      } catch (inner) {
+        if (inner instanceof LostOwnershipError) return 'retry'
+        throw inner
+      }
+    }
     return recordItemFailure(deps, item, error)
   }
 }
@@ -171,26 +225,27 @@ async function recordItemFailure(deps: ExportDeps, item: ExportItemRow, error: u
       // The connection is gone, not the item: pause every active run of this user's, count nothing.
       await db.update(exportRuns).set({ status: 'paused_reconnect', updatedAt: new Date() })
         .where(and(eq(exportRuns.userId, item.userId), inArray(exportRuns.status, [...WORKABLE_RUN_STATUSES])))
-      await fencedItem(db, item, { status: 'pending' })
-      return 'paused'
+      return (await reopenItem(db, item, { status: 'pending' })) === 'cancelled' ? 'skipped' : 'paused'
     }
     const failure = classifyDriveError(error)
     const lastError = describeError(error)
     if (failure.stopRun) {
       await fencedItem(db, item, { status: 'failed', errorCode: failure.code, lastError })
+      // Only a run that is still active fails: a cancel that landed during the write stands.
       await db.update(exportRuns).set({
         status: 'failed', errorCode: failure.code, finishedAt: new Date(), updatedAt: new Date(),
         version: sql`${exportRuns.version} + 1`,
-      }).where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId)))
+      }).where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId),
+        inArray(exportRuns.status, [...POLLED_RUN_STATUSES])))
       return 'failed'
     }
     const attempts = item.attempts + 1
     if (failure.transient && attempts < MAX_ITEM_ATTEMPTS) {
-      await fencedItem(db, item, {
+      const reopened = await reopenItem(db, item, {
         status: 'pending', attempts, errorCode: failure.code, lastError,
         nextAttemptAt: new Date(Date.now() + driveBackoffMs(item.attempts)),
       })
-      return 'retry'
+      return reopened === 'cancelled' ? 'skipped' : 'retry'
     }
     await fencedItem(db, item, { status: 'failed', attempts, errorCode: failure.code, lastError })
     return 'failed'
@@ -198,6 +253,23 @@ async function recordItemFailure(deps: ExportDeps, item: ExportItemRow, error: u
     if (inner instanceof LostOwnershipError) return 'retry'
     throw inner
   }
+}
+
+/**
+ * Items still open under this user's cancelled runs become `skipped/cancelled`: pending ones a
+ * cancel outside `cancelRun` missed (a disconnect's `cancelActiveRuns` sweeps in a statement of
+ * its own), and running ones whose worker died, which nothing would ever claim again.
+ */
+async function closeCancelledItems(db: DbClient, userId: string): Promise<void> {
+  const strandedBefore = new Date(Date.now() - STRANDED_AFTER_MS)
+  await db.update(exportItems).set({
+    status: 'skipped', errorCode: 'cancelled', updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
+  }).where(and(
+    eq(exportItems.userId, userId),
+    or(eq(exportItems.status, 'pending'), and(eq(exportItems.status, 'running'), lt(exportItems.updatedAt, strandedBefore))),
+    inArray(exportItems.runId, db.select({ id: exportRuns.id }).from(exportRuns)
+      .where(and(eq(exportRuns.userId, userId), eq(exportRuns.status, 'cancelled')))),
+  ))
 }
 
 /** Runs of this user's with nothing left to do become `finished`. */
@@ -260,6 +332,7 @@ export async function drainExports(
     steps += 1
   }
 
+  await closeCancelledItems(deps.db, userId)
   await finishIdleRuns(deps.db, userId)
   return { steps, active: await workableCount(deps.db, userId) }
 }
@@ -427,13 +500,19 @@ export async function retryRun(db: DbClient, userId: string, runId: string, item
   if (!run) return { ok: false, status: 404, error: 'not_found' }
   if (itemIds && !itemIds.every(isUuid)) return { ok: false, status: 404, error: 'not_found' }
 
-  await db.update(exportItems).set({
-    status: 'pending', attempts: 0, errorCode: null, nextAttemptAt: new Date(), updatedAt: new Date(),
-    version: sql`${exportItems.version} + 1`,
-  }).where(and(
-    eq(exportItems.runId, run.id), eq(exportItems.userId, userId), eq(exportItems.status, 'failed'),
-    itemIds && itemIds.length ? inArray(exportItems.id, itemIds) : undefined,
-  ))
+  // A cancelled run is final: its failed items stay failed. Checked under the run's lock, so a
+  // cancel cannot land between the check and the reset and leave the reset items pending.
+  await db.transaction(async (tx) => {
+    const status = await lockedRunStatus(tx, run.id, userId)
+    if (status === null || status === 'cancelled') return
+    await tx.update(exportItems).set({
+      status: 'pending', attempts: 0, errorCode: null, nextAttemptAt: new Date(), updatedAt: new Date(),
+      version: sql`${exportItems.version} + 1`,
+    }).where(and(
+      eq(exportItems.runId, run.id), eq(exportItems.userId, userId), eq(exportItems.status, 'failed'),
+      itemIds && itemIds.length ? inArray(exportItems.id, itemIds) : undefined,
+    ))
+  })
 
   const [open] = await db.select({ n: sql<number>`count(*)::int` }).from(exportItems).where(and(
     eq(exportItems.runId, run.id), eq(exportItems.userId, userId), inArray(exportItems.status, ['pending', 'running']),
@@ -445,7 +524,7 @@ export async function retryRun(db: DbClient, userId: string, runId: string, item
     try {
       await db.update(exportRuns).set({
         status: next, errorCode: null, finishedAt: null, updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
-      }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId)))
+      }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId), eq(exportRuns.status, run.status)))
     } catch (error) {
       // Reopening a bulk run while another bulk run is active trips the one-active-bulk index.
       const e = error as { code?: string; cause?: { code?: string } }
@@ -464,21 +543,27 @@ export async function retryRun(db: DbClient, userId: string, runId: string, item
 }
 
 /**
- * Cancel: pending items become `skipped/cancelled`; an item already running finishes its current
- * Drive call and is then marked skipped by `advanceItem`. Nothing in Drive is deleted.
+ * Cancel: the run becomes `cancelled` and its pending items `skipped/cancelled`, in one
+ * transaction. Nothing in Drive is deleted. An item already running starts no further Drive
+ * write (`advanceItem` checks the run before each one); a write already sent finishes and its item
+ * is recorded `done`, since the Doc does exist. An item that would go back to `pending` after this
+ * is closed as `skipped/cancelled` instead (`reopenItem`), so none stays pending under the run.
+ * Only an active run is cancelled: one that finished or failed meanwhile is left as it is.
  */
 export async function cancelRun(db: DbClient, userId: string, runId: string): Promise<ExportRunSummaryJson | null> {
   const run = await runFor(db, userId, runId)
   if (!run) return null
-  if (['pending', 'preparing', 'running', 'paused_reconnect'].includes(run.status)) {
-    await db.update(exportRuns).set({
+  await db.transaction(async (tx) => {
+    const cancelled = await tx.update(exportRuns).set({
       status: 'cancelled', finishedAt: new Date(), updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
-    }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId)))
-    await db.update(exportItems).set({
+    }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId),
+      inArray(exportRuns.status, [...POLLED_RUN_STATUSES])))
+      .returning({ id: exportRuns.id })
+    if (cancelled.length === 0) return
+    await tx.update(exportItems).set({
       status: 'skipped', errorCode: 'cancelled', updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
     }).where(and(eq(exportItems.runId, run.id), eq(exportItems.userId, userId), eq(exportItems.status, 'pending')))
-  }
+  })
   const fresh = await runFor(db, userId, run.id)
   return summarise(db, fresh!)
 }
-

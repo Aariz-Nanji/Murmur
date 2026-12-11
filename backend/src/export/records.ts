@@ -14,6 +14,11 @@ export type ExportOneInput = {
   hash: string
   noteId: string | null
   exportItemId: string
+  /**
+   * Called immediately before each Drive write (create or update). It throws to stop the write:
+   * the runner uses it to start no new write for a run that was cancelled or paused meanwhile.
+   */
+  beforeWrite?: () => Promise<void>
 }
 
 export type ExportOneResult = {
@@ -46,6 +51,8 @@ const isGone = (e: unknown) => e instanceof DriveError && e.kind === 'not_found'
  *    crashed before the record write; the oldest is adopted and updated. Otherwise create.
  * 3. **Record immediately** after the Drive call, so the crash window is milliseconds.
  *
+ * `beforeWrite` runs before every Drive write, after the reads that decide which write it is.
+ *
  * More than one search match is the residual window the spec admits (search lag plus a stalled
  * worker). The oldest is kept, the rest are logged and returned, and nothing is deleted.
  */
@@ -69,6 +76,7 @@ export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<Ex
       if (record.contentHash === a.hash) {
         return { fileId: live.id, outcome: 'unchanged', duplicates: [] }
       }
+      await a.beforeWrite?.()
       await withDrive(deps, a.userId, (t) => deps.drive.updateDoc(t, live.id, { name: a.name, html: a.html }))
       await writeRecord(deps.db, a, live.id)
       return { fileId: live.id, outcome: 'updated', duplicates: [] }
@@ -86,11 +94,13 @@ export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<Ex
       // Operator-facing: ids only, never a token or a Google message.
       console.warn(`export ${a.exportItemId}: kept ${oldest.id}, duplicate Docs left in place: ${duplicates.join(', ')}`)
     }
+    await a.beforeWrite?.()
     await withDrive(deps, a.userId, (t) => deps.drive.updateDoc(t, oldest.id, { name: a.name, html: a.html }))
     await writeRecord(deps.db, a, oldest.id)
     return { fileId: oldest.id, outcome: 'adopted', duplicates }
   }
 
+  await a.beforeWrite?.()
   const created = await withDrive(deps, a.userId, (t) => deps.drive.createDoc(t, {
     name: a.name, parentId: a.parentDriveFolderId, html: a.html, appProperties: props,
   }))
