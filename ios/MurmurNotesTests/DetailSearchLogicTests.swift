@@ -88,4 +88,39 @@ final class DetailSearchLogicTests: XCTestCase {
         XCTAssertEqual(DetailSearch.status(query: "eigen", index: nil, count: 0, titleMatched: false), "No matches for “eigen”")
         XCTAssertEqual(DetailSearch.announcement(index: 1, count: 3, tab: .transcript), "Match 2 of 3, in the transcript")
     }
+
+    // MARK: - The occurrence itself, not just its row
+
+    /// The bug: the jump checked only that the row met the screen, so in a long summary a hit
+    /// near the end stayed below it. The marker is placed after the text up to the hit.
+    func testPrefixEndsAtTheCurrentOccurrence() {
+        let text = "Eigenvalues and eigenvectors"
+        let hit = DetailSearch.hits(for: "eigen", in: [field("r", 0, text)])[1]
+        XCTAssertEqual(DetailSearch.prefix(through: hit, in: text), "Eigenvalues and eigen")
+        let stale = DetailSearch.Hit(tab: .notes, anchor: "r", key: "r#0", occurrence: 0, location: 90, length: 5)
+        XCTAssertNil(DetailSearch.prefix(through: stale, in: text))
+    }
+
+    func testVisibilityIsTheOccurrencesNotTheRows() {
+        XCTAssertTrue(DetailSearch.isVisible(minY: 100, maxY: 120, viewportHeight: 600))
+        XCTAssertFalse(DetailSearch.isVisible(minY: 900, maxY: 920, viewportHeight: 600), "below")
+        XCTAssertFalse(DetailSearch.isVisible(minY: -40, maxY: -20, viewportHeight: 600), "above")
+        XCTAssertFalse(DetailSearch.isVisible(minY: 590, maxY: 610, viewportHeight: 600), "cut off")
+    }
+
+    /// The bug: when the selected hit disappeared, the index moved to a hit on the other tab but
+    /// the screen stayed on the old one.
+    func testAReplacedHitIsReportedSoTheScreenCanFollowItsTab() {
+        let gone = DetailSearch.hits(for: "matrix", in: [field("t-3", 0, "the matrix", tab: .transcript)])[0]
+        let now = DetailSearch.hits(for: "matrix", in: [field("s-0", 0, "A matrix")])
+        let result = DetailSearch.reconciled(current: gone, previousIndex: 0, in: now)
+        XCTAssertEqual(result?.index, 0)
+        XCTAssertEqual(result?.replaced, true)
+        XCTAssertEqual(now[result!.index].tab, .notes)
+
+        let same = DetailSearch.reconciled(current: now[0], previousIndex: 0, in: now)
+        XCTAssertEqual(same?.replaced, false)
+        let first = DetailSearch.reconciled(current: nil, previousIndex: 0, in: now)
+        XCTAssertEqual(first?.replaced, false, "no hit was selected, so nothing was replaced")
+    }
 }

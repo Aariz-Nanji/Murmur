@@ -78,6 +78,32 @@ enum DetailSearch {
         return min(max(previousIndex, 0), hits.count - 1)
     }
 
+    /// What `reconcile` chose, and whether it replaced a hit that was selected and is gone (or
+    /// moved), in which case the screen follows the replacement to its tab and scrolls to it.
+    struct Reconciled: Equatable, Sendable {
+        var index: Int
+        var replaced: Bool
+    }
+
+    static func reconciled(current: Hit?, previousIndex: Int, in hits: [Hit]) -> Reconciled? {
+        guard let index = reconcile(current: current, previousIndex: previousIndex, in: hits) else { return nil }
+        let replaced = current.map { hits[index] != $0 } ?? false
+        return Reconciled(index: index, replaced: replaced)
+    }
+
+    /// The text up to and including `hit`, for measuring where the occurrence's line is. Nil when
+    /// the hit no longer fits the text (it changed under it).
+    static func prefix(through hit: Hit, in text: String) -> String? {
+        let ns = text as NSString
+        guard hit.location >= 0, hit.location + hit.length <= ns.length else { return nil }
+        return ns.substring(to: hit.location + hit.length)
+    }
+
+    /// Whether an occurrence's line is wholly inside the scroll view's visible height.
+    static func isVisible(minY: Double, maxY: Double, viewportHeight: Double) -> Bool {
+        minY >= 0 && maxY <= viewportHeight
+    }
+
     static func next(after index: Int, count: Int) -> Int {
         count == 0 ? 0 : (index + 1) % count
     }

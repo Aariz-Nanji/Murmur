@@ -64,10 +64,10 @@ struct CaptureDetailView: View {
 
     /// The row a jump is taking the reader to. A new request replaces (and cancels) the last.
     @State private var scrollRequest: ScrollRequest?
-    /// Where the current match's row is in the scroll view, once laid out, and the viewport's
-    /// height: a lazily built row can land off screen on the first scroll, and is scrolled to
-    /// again when its real frame arrives.
-    @State private var currentRowFrame: CGRect?
+    /// Where the current match's own line is in the scroll view (not its row: a hit near the end
+    /// of a long summary sits far below the row's middle), and the viewport's height. A jump is
+    /// corrected until that line is on screen.
+    @State private var currentOccurrenceFrame: CGRect?
     @State private var viewportHeight: CGFloat = 0
     @State private var scrollCorrections = 0
     @State private var isScrollSettled = true
@@ -89,10 +89,14 @@ struct CaptureDetailView: View {
 
     struct ScrollRequest: Equatable {
         let anchor: String
+        /// A search hit: after its row, the occurrence's own line is scrolled to.
+        var toOccurrence = false
         let token = UUID()
     }
 
     nonisolated static let scrollSpace = "capture-detail-scroll"
+    /// The id of the marker on the current occurrence's line. Only one exists at a time.
+    nonisolated static let occurrenceAnchor = "current-search-occurrence"
 
     #if DEBUG
     /// Sample contents for the debug gallery and the design screenshots. Nil in the app; when set,
@@ -194,18 +198,23 @@ struct CaptureDetailView: View {
                     guard let request = scrollRequest else { return }
                     await Task.yield()
                     guard !Task.isCancelled else { return }
+                    // The row first, so a lazy stack builds it; then the occurrence's own line.
                     proxy.scrollTo(request.anchor, anchor: .center)
+                    guard request.toOccurrence else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(Self.occurrenceAnchor, anchor: .center)
                 }
-                // Layout-driven correction: a row a lazy stack built only during the scroll can
-                // land off screen; scroll again once its real frame is known.
-                .onChange(of: currentRowFrame) { _, frame in
-                    guard let frame, let request = scrollRequest, !isScrollSettled,
+                // Layout-driven correction on the occurrence itself: whenever its line reports a
+                // frame during the jump, scroll to it again until it is wholly on screen.
+                .onChange(of: currentOccurrenceFrame) { _, frame in
+                    guard let frame, let request = scrollRequest, request.toOccurrence, !isScrollSettled,
                           request.anchor == currentHit?.anchor, viewportHeight > 0 else { return }
-                    if frame.maxY > 0 && frame.minY < viewportHeight {
+                    if DetailSearch.isVisible(minY: frame.minY, maxY: frame.maxY, viewportHeight: viewportHeight) {
                         isScrollSettled = true
                     } else if scrollCorrections < 3 {
                         scrollCorrections += 1
-                        proxy.scrollTo(request.anchor, anchor: .center)
+                        proxy.scrollTo(Self.occurrenceAnchor, anchor: .center)
                     } else {
                         isScrollSettled = true
                     }
@@ -230,7 +239,7 @@ struct CaptureDetailView: View {
             if isLoading && detail != nil {
                 ProgressView().tint(palette.inkMuted)
             }
-            if let detail, detail.latestNotes != nil || hasTranscript(detail) {
+            if let detail, detail.latestNotes != nil || canExport(detail) || !driveLocations.isEmpty {
                 shareMenu(detail)
             }
             editMenu
@@ -246,11 +255,14 @@ struct CaptureDetailView: View {
                     Label("Share notes…", systemImage: "square.and.arrow.up")
                 }
             }
-            // A transcript-only lecture exports too: the server sends its transcript.
-            Button {
-                isExportingToDrive = true
-            } label: {
-                Label(DriveExportText.exportToDriveMenuItem, systemImage: "externaldrive")
+            // A transcript-only lecture exports too (the server sends its transcript), but not while
+            // it is transcribing, syncing or generating: the server skips it then.
+            if canExport(detail) {
+                Button {
+                    isExportingToDrive = true
+                } label: {
+                    Label(DriveExportText.exportToDriveMenuItem, systemImage: "externaldrive")
+                }
             }
             if !driveLocations.isEmpty {
                 Divider()
@@ -860,11 +872,20 @@ struct CaptureDetailView: View {
         )
     }
 
+    /// The text up to the current occurrence, styled the same, when `key` holds the current match:
+    /// laid out invisibly behind the text, its last line is where the occurrence is.
+    private func occurrencePrefix(_ text: String, query: String, key: String, style: MurmurTextStyle, onCard: Bool) -> AttributedString? {
+        guard let match = currentMatchContext, match.hit.key == key,
+              let prefix = DetailSearch.prefix(through: match.hit, in: text) else { return nil }
+        return searchText(prefix, query: query, key: key, style: style, onCard: onCard)
+    }
+
     @ViewBuilder
     private func bodyTextView(_ text: String, key: String) -> some View {
         if let query = activeSearchQuery {
             Text(searchText(text, query: query, key: key, style: .body, onCard: false))
             .murmurText(.body)
+            .modifier(OccurrenceMarker(prefix: occurrencePrefix(text, query: query, key: key, style: .body, onCard: false), style: .body))
             .foregroundStyle(palette.inkBody)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -904,6 +925,10 @@ struct CaptureDetailView: View {
                         }
                         Text(searchText(field.value, query: query, key: Self.key(anchor, index), style: style, onCard: true))
                         .murmurText(style)
+                        .modifier(OccurrenceMarker(
+                            prefix: occurrencePrefix(field.value, query: query, key: Self.key(anchor, index), style: style, onCard: true),
+                            style: style
+                        ))
                         .foregroundStyle(field.isQuiet ? palette.mutedInk(on: tint) : palette.inkOnCard)
                         .fixedSize(horizontal: false, vertical: true)
                     }
@@ -930,6 +955,11 @@ struct CaptureDetailView: View {
                 Group {
                     if let query = activeSearchQuery {
                         Text(searchText(item.heading, query: query, key: Self.key(anchor, 0), style: .rowSelected, onCard: false))
+                            .murmurText(.rowSelected)
+                            .modifier(OccurrenceMarker(
+                                prefix: occurrencePrefix(item.heading, query: query, key: Self.key(anchor, 0), style: .rowSelected, onCard: false),
+                                style: .rowSelected
+                            ))
                     } else {
                         Text(item.heading)
                     }
@@ -1141,6 +1171,10 @@ struct CaptureDetailView: View {
 
                 Text(searchText(text, query: query, key: Self.key(anchor, 0), style: .body, onCard: false))
                 .murmurText(.body)
+                .modifier(OccurrenceMarker(
+                    prefix: occurrencePrefix(text, query: query, key: Self.key(anchor, 0), style: .body, onCard: false),
+                    style: .body
+                ))
                 .foregroundStyle(palette.inkBody)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1278,7 +1312,7 @@ struct CaptureDetailView: View {
         let tab: Section = hit.tab == .notes ? .notes : .transcript
         if section != tab { section = tab }
         if hit.tab == .transcript { showsFullTranscriptWhileProcessing = true }
-        requestScroll(to: hit.anchor)
+        requestScroll(to: hit.anchor, toOccurrence: true)
         if announce {
             AccessibilityNotification.Announcement(
                 DetailSearch.announcement(index: index, count: hits.count, tab: hit.tab)
@@ -1293,11 +1327,11 @@ struct CaptureDetailView: View {
         requestScroll(to: Self.segmentAnchor(index))
     }
 
-    private func requestScroll(to anchor: String) {
-        currentRowFrame = nil
+    private func requestScroll(to anchor: String, toOccurrence: Bool = false) {
+        currentOccurrenceFrame = nil
         scrollCorrections = 0
         isScrollSettled = false
-        scrollRequest = ScrollRequest(anchor: anchor)
+        scrollRequest = ScrollRequest(anchor: anchor, toOccurrence: toOccurrence)
         // The correction window closes on its own, so a reader scrolling away later is not pulled
         // back. Replaced (and so cancelled) by the next request.
         let token = scrollRequest?.token
@@ -1310,13 +1344,18 @@ struct CaptureDetailView: View {
     /// The hits were recomputed: keep the current one by place, and make the first jump as soon
     /// as there is something to jump to.
     private func reconcileHits(_ hits: [DetailSearch.Hit]) {
-        guard let index = DetailSearch.reconcile(current: currentHit, previousIndex: currentMatchIndex, in: hits) else {
+        guard let result = DetailSearch.reconciled(current: currentHit, previousIndex: currentMatchIndex, in: hits) else {
             currentHit = nil
             currentMatchIndex = 0
             return
         }
+        let index = result.index
         if initialJump.shouldJump(hitCount: hits.count) {
             go(to: index, in: hits, announce: false)
+        } else if result.replaced {
+            // The selected hit is gone or moved: follow its replacement, to its tab if that is
+            // another one, and say where it is now.
+            go(to: index, in: hits, announce: true)
         } else {
             currentMatchIndex = index
             currentHit = hits[index]
@@ -1325,7 +1364,7 @@ struct CaptureDetailView: View {
 
     private var currentMatchContext: CurrentMatch? {
         guard activeSearchQuery != nil, let currentHit else { return nil }
-        return CurrentMatch(hit: currentHit, frame: $currentRowFrame)
+        return CurrentMatch(hit: currentHit, frame: $currentOccurrenceFrame)
     }
 
     private var searchHits: [DetailSearch.Hit] {
@@ -1398,6 +1437,12 @@ struct CaptureDetailView: View {
 
     private func hasTranscript(_ detail: CaptureDetail) -> Bool {
         !(detail.transcript?.segments.isEmpty ?? true)
+    }
+
+    private func canExport(_ detail: CaptureDetail) -> Bool {
+        LectureExportRule.canExport(
+            hasNotes: detail.latestNotes != nil, hasTranscript: hasTranscript(detail), status: detail.status
+        )
     }
 
     // MARK: - This version
@@ -1905,7 +1950,7 @@ extension EnvironmentValues {
 }
 
 /// A row a search jump can scroll to. The current match's row says so to VoiceOver ("Current
-/// match") and reports its frame in the scroll view.
+/// match"); the occurrence's own line is marked by `OccurrenceMarker`.
 struct MatchAnchor: ViewModifier {
     let anchor: String
 
@@ -1916,10 +1961,44 @@ struct MatchAnchor: ViewModifier {
         content
             .id(anchor)
             .accessibilityValue(isCurrent ? Text("Current match") : Text(""))
-            .onGeometryChange(for: CGRect?.self) { proxy in
-                isCurrent ? proxy.frame(in: .named(CaptureDetailView.scrollSpace)) : nil
-            } action: { frame in
-                if let frame { current?.frame.wrappedValue = frame }
+    }
+}
+
+/// Marks the line of the current occurrence inside a text, so a jump can scroll to the word
+/// itself rather than the middle of its row.
+///
+/// The text up to and including the occurrence (`prefix`, styled the same) is laid out invisibly
+/// behind the real text at the same width, so it wraps the same way: its last line is the
+/// occurrence's line. A marker one line tall sits on that line, carries the scroll id, and
+/// reports its frame for the jump's visibility check.
+struct OccurrenceMarker: ViewModifier {
+    let prefix: AttributedString?
+    let style: MurmurTextStyle
+
+    @Environment(\.currentMatch) private var current
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        content.background(alignment: .topLeading) {
+            if let prefix {
+                let line = style.scaledSize(for: typeSize) * 1.4
+                Text(prefix)
+                    .murmurText(style)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .opacity(0)
+                    .overlay(alignment: .bottomLeading) {
+                        Color.clear
+                            .frame(width: 1, height: line)
+                            .id(CaptureDetailView.occurrenceAnchor)
+                            .onGeometryChange(for: CGRect.self) { proxy in
+                                proxy.frame(in: .named(CaptureDetailView.scrollSpace))
+                            } action: { frame in
+                                current?.frame.wrappedValue = frame
+                            }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
+        }
     }
 }

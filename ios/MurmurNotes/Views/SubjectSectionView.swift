@@ -110,16 +110,38 @@ struct SubjectSectionView: View {
                 .frame(width: 6, height: 6)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
                 .accessibilityHidden(true)
-            Text(Self.attributed(
-                text, query: query, style: .body, typeSize: typeSize, emphasis: theme.palette.fill(for: tint),
-                current: Self.currentOccurrence(for: key, in: currentMatch),
-                currentFill: theme.palette.fill(for: tint), currentInk: theme.palette.inkOnCard
-            ))
+            Text(bulletText(text, query: query, key: key))
                 .murmurText(.body)
+                .modifier(OccurrenceMarker(
+                    prefix: prefix(text, key: key).map { bulletText($0, query: query, key: key) }, style: .body
+                ))
                 .foregroundStyle(theme.palette.inkBody)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func bulletText(_ text: String, query: String, key: String) -> AttributedString {
+        Self.attributed(
+            text, query: query, style: .body, typeSize: typeSize, emphasis: theme.palette.fill(for: tint),
+            current: Self.currentOccurrence(for: key, in: currentMatch),
+            currentFill: theme.palette.fill(for: tint), currentInk: theme.palette.inkOnCard
+        )
+    }
+
+    private func recordText(_ text: String, query: String, key: String, style: MurmurTextStyle) -> AttributedString {
+        let palette = theme.palette
+        return Self.attributed(
+            text, query: query, style: style, typeSize: typeSize, emphasis: palette.inkOnCard, underline: true,
+            current: Self.currentOccurrence(for: key, in: currentMatch),
+            currentFill: palette.ground, currentInk: palette.ink
+        )
+    }
+
+    /// The text up to the current occurrence, when `key` holds it (see `OccurrenceMarker`).
+    private func prefix(_ text: String, key: String) -> String? {
+        guard let currentMatch, currentMatch.hit.key == key else { return nil }
+        return DetailSearch.prefix(through: currentMatch.hit, in: text)
     }
 
     private func highlightedRecordCard(fields: [NoteRecordCard.Field], query: String, itemIndex: Int) -> some View {
@@ -134,12 +156,13 @@ struct SubjectSectionView: View {
                             .murmurText(.micro)
                             .foregroundStyle(palette.mutedInk(on: tint))
                     }
-                    Text(Self.attributed(
-                        field.value, query: query, style: style, typeSize: typeSize, emphasis: palette.inkOnCard, underline: true,
-                        current: Self.currentOccurrence(for: key(itemIndex, index), in: currentMatch),
-                        currentFill: palette.ground, currentInk: palette.ink
-                    ))
+                    let fieldKey = key(itemIndex, index)
+                    Text(recordText(field.value, query: query, key: fieldKey, style: style))
                         .murmurText(style)
+                        .modifier(OccurrenceMarker(
+                            prefix: prefix(field.value, key: fieldKey).map { recordText($0, query: query, key: fieldKey, style: style) },
+                            style: style
+                        ))
                         .foregroundStyle(field.isQuiet ? palette.mutedInk(on: tint) : palette.inkOnCard)
                         .fixedSize(horizontal: false, vertical: true)
                 }
