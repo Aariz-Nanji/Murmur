@@ -3,8 +3,8 @@ import Foundation
 
 /// "Start Recording" — for a Shortcut or Siri phrase that should only ever start.
 ///
-/// A start while something is already recording does nothing, rather than stopping it: that is
-/// the difference between this and `ToggleRecordingIntent`. `LiveActivityIntent` for the same
+/// A start while something is already recording does nothing, rather than marking it: that is
+/// the difference between this and `RecordOrMarkIntent`. `LiveActivityIntent` for the same
 /// reason as there: it is what lets a background start put the Live Activity up.
 struct StartRecordingIntent: AppIntent, LiveActivityIntent, ForegroundContinuableIntent {
     static let title: LocalizedStringResource = "Start Recording"
@@ -47,13 +47,13 @@ extension StopRecordingIntent: AudioRecordingIntent {}
 struct MurmurShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: ToggleRecordingIntent(),
+            intent: RecordOrMarkIntent(),
             phrases: [
-                "Start or stop recording in \(.applicationName)",
-                "Toggle recording in \(.applicationName)",
+                "Record or mark in \(.applicationName)",
+                "Mark this in \(.applicationName)",
                 "\(.applicationName) record",
             ],
-            shortTitle: "Start or Stop Recording",
+            shortTitle: "Record or Mark",
             systemImageName: "record.circle"
         )
         AppShortcut(

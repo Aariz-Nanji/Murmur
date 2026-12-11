@@ -59,7 +59,7 @@ final class RecordingLiveActivity {
         if !recorder.isCapturing {
             let all = Activity<RecordingActivityAttributes>.activities
             // An after-Stop card left by a dead process is not a recording: counting it as one
-            // would make the next Action Button press "recover" instead of start. It is taken down;
+            // would make the next Stop "recover" a recording that was already saved. It is taken down;
             // the recording it described is in the outbox and resumes from its checkpoint.
             let afterStop = Set(all.filter { $0.content.state.status == .afterStop }.map(\.id))
             if !afterStop.isEmpty {
@@ -79,8 +79,8 @@ final class RecordingLiveActivity {
 
     /// Opening Murmur also settles a leftover: the library adopts the dead process's audio from
     /// disk on its refresh, so the Lock Screen should stop claiming a recording. Only on becoming
-    /// active — a background launch by the Action Button must still see the leftover, because
-    /// that press means "stop it".
+    /// active — a background launch by an explicit Stop Recording must still see the leftover,
+    /// because that command means "save it".
     private func observeBecomingActive() {
         guard activeObserver == nil else { return }
         activeObserver = NotificationCenter.default.addObserver(

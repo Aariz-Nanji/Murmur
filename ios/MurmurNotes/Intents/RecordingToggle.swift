@@ -2,8 +2,11 @@ import Foundation
 
 // MARK: - The gesture, stated once
 //
-// **One activation starts. The next activation stops and saves. Releasing the button does
-// nothing.**
+// **One activation starts. While recording, the next activation adds a mark. Releasing the
+// button does nothing. Nothing on the Action Button or the Control Center tile stops a
+// recording** (DESIGN.md, "Action Button and recording intents"): a pocket press, or a student
+// reaching for a bookmark, must never end the lecture. Stopping is the app's Stop button, or an
+// explicit "Stop Recording" Shortcut or Siri phrase.
 //
 // The Action Button's activation *is* the system's press-and-hold: iOS waits for the hold, fires
 // the assigned intent exactly once, and tells the app nothing else — not when the finger lands,
@@ -35,14 +38,15 @@ enum RecorderActivity: Equatable, Sendable {
     case interrupted
     /// A recording was running in a process that is gone — iOS killed Murmur mid-lecture, or it
     /// crashed — and this process has no recorder for it. Its audio is on disk (the CAF survives a
-    /// kill) and its Live Activity is still on the Lock Screen saying "Recording". The person
-    /// pressing the button is looking at that, so a press means "stop", not "start another".
+    /// kill) and its Live Activity is still on the Lock Screen saying "Recording". An explicit
+    /// Stop saves it; an Action Button press records again, so the rest of the lecture is kept.
     case orphaned
 }
 
 enum RecordingCommand: Equatable, Sendable {
-    /// One button for both: the Action Button's command.
-    case toggle
+    /// The Action Button's and the Control Center tile's command: start when idle, mark while
+    /// recording. Never stops.
+    case recordOrMark
     case start
     case stop
 }
@@ -57,8 +61,13 @@ enum RecordingDecision: Equatable, Sendable {
     /// A second press while the first is still starting. Ignored, so one press never makes two
     /// recordings and a double press never stops a lecture a second after it began.
     case alreadyStarting
-    /// A toggle right after a stop. Ignored, so a double press never stops a lecture and then
-    /// immediately starts an empty one.
+    /// Add a mark at this moment to the recording in progress. The recording carries on.
+    case mark
+    /// A press while the recording is paused or interrupted. Nothing is being captured, so there
+    /// is no moment to mark; the press neither marks, resumes nor stops.
+    case notMarkedWhilePaused
+    /// A press right after a stop. Ignored, so a stop and a press a moment later never start an
+    /// empty recording.
     case alreadyStopped
     /// Start asked for while a recording is already live (recording, paused or interrupted).
     case alreadyRecording
@@ -68,12 +77,12 @@ enum RecordingDecision: Equatable, Sendable {
 
 enum RecordingToggle {
 
-    /// How long after a start or a stop a *toggle* is still treated as part of that press.
+    /// How long after a start or a stop a *press* is still treated as part of that press.
     ///
     /// The Action Button is press-and-hold, so a deliberate second activation inside 1.5 s is not
     /// a thing people do; a duplicated delivery of the same activation, or a nervous double press,
-    /// is. Stopping a lecture one second in costs the lecture; ignoring the press costs nothing.
-    /// The explicit Start and Stop commands are not subject to this — they say what they mean.
+    /// is. A mark one second into a lecture marks nothing useful; ignoring the press costs
+    /// nothing. The explicit Start and Stop commands are not subject to this.
     static let debounceSeconds: TimeInterval = 1.5
 
     static func decide(_ command: RecordingCommand, activity: RecorderActivity) -> RecordingDecision {
@@ -86,7 +95,7 @@ enum RecordingToggle {
 
         case .justStopped:
             switch command {
-            case .toggle: return .alreadyStopped
+            case .recordOrMark: return .alreadyStopped
             case .start: return .start
             case .stop: return .nothingToStop
             }
@@ -95,17 +104,29 @@ enum RecordingToggle {
             return command == .stop ? .nothingToStop : .start
 
         case .orphaned:
-            // An explicit Start is honoured — the orphan is saved from disk either way, by the
-            // library's next refresh — but a toggle or a Stop is about the recording the Lock
-            // Screen still shows.
-            return command == .start ? .start : .recoverOrphan
+            // Only an explicit Stop is about the dead recording the Lock Screen still shows; it is
+            // saved from disk. A press — like an explicit Start — records again: the person thinks
+            // Murmur is recording, and starting is what keeps the rest of the lecture. The orphan
+            // is saved from disk either way, by the library's next refresh.
+            return command == .stop ? .recoverOrphan : .start
 
-        // Interrupted and paused stop like recording does, and all three keep everything recorded
-        // so far: `stop()` closes the file with whatever was written before the call or the
-        // pause. A press during a phone call is a person saying "I'm done", and resuming against
-        // a call that still owns the microphone would fail anyway.
-        case .recording, .paused, .interrupted:
-            return command == .start ? .alreadyRecording : .stop
+        case .recording:
+            switch command {
+            case .recordOrMark: return .mark
+            case .start: return .alreadyRecording
+            case .stop: return .stop
+            }
+
+        // An explicit Stop keeps everything recorded so far: `stop()` closes the file with
+        // whatever was written before the pause or the call. A press does nothing — there is no
+        // live moment to mark, and resuming against a call that still owns the microphone would
+        // fail anyway.
+        case .paused, .interrupted:
+            switch command {
+            case .recordOrMark: return .notMarkedWhilePaused
+            case .start: return .alreadyRecording
+            case .stop: return .stop
+            }
         }
     }
 
@@ -153,6 +174,8 @@ protocol RecordingControlling: AnyObject {
     func beginRecording() async throws
     /// Stop and hand the audio to the save → transcribe pipeline. Never discards.
     func endRecording()
+    /// Add a mark at this moment to the recording in progress.
+    func markRecording()
     /// Save a recording whose process died (see `RecorderActivity.orphaned`) and take its Live
     /// Activity down. Never discards.
     func recoverOrphanedRecording() async
@@ -189,11 +212,45 @@ final class RecordingCommandRunner {
             try await controller.beginRecording()
         case .stop:
             controller.endRecording()
+        case .mark:
+            controller.markRecording()
         case .recoverOrphan:
             await controller.recoverOrphanedRecording()
-        case .alreadyStarting, .alreadyStopped, .alreadyRecording, .nothingToStop:
+        case .alreadyStarting, .alreadyStopped, .alreadyRecording, .nothingToStop, .notMarkedWhilePaused:
             break
         }
         return decision
+    }
+}
+
+// MARK: - Microphone permission
+
+/// The microphone permission as this file sees it, so the rule below is testable without
+/// AVFoundation. `AudioRecorderService` and `RecordingRemote` map `AVAudioApplication`'s value in.
+enum MicrophoneAccess: Equatable, Sendable {
+    case granted
+    case denied
+    case undetermined
+}
+
+/// Whether a recording may start, as far as the microphone permission goes.
+enum MicrophoneGate {
+    enum Refusal: Equatable, Sendable {
+        /// Turned off in Settings (or by Screen Time). Starting would record silence; the UI
+        /// shows the recovery screen instead.
+        case denied
+        /// Never asked, and the system prompt cannot be shown here (the app is not in front).
+        case notAskedYet
+    }
+
+    /// - Parameter canAsk: whether the system permission prompt can appear now, which needs the
+    ///   app in front. An unasked permission with the app in front is not refused: starting the
+    ///   audio session is what raises the prompt.
+    static func refusal(for access: MicrophoneAccess, canAsk: Bool) -> Refusal? {
+        switch access {
+        case .granted: return nil
+        case .denied: return .denied
+        case .undetermined: return canAsk ? nil : .notAskedYet
+        }
     }
 }

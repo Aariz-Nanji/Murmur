@@ -83,6 +83,10 @@ final class RecordingRemote: RecordingControlling {
         switch decision {
         case .start:
             return "Recording."
+        case .mark:
+            return "Marked."
+        case .notMarkedWhilePaused:
+            return "The recording is paused, so nothing was marked. Open Murmur to resume it."
         case .stop, .recoverOrphan:
             return "Stopped. Murmur is saving and transcribing it."
         case .alreadyStarting:
@@ -119,15 +123,19 @@ final class RecordingRemote: RecordingControlling {
     func beginRecording() async throws {
         guard DeviceEnrolment.isEnrolled else { throw RemoteError.notSetUp }
 
-        switch AVAudioApplication.shared.recordPermission {
-        case .denied:
-            throw RemoteError.microphoneDenied
-        case .undetermined where UIApplication.shared.applicationState != .active:
-            // The permission prompt can only be shown over the app. Opening the app for it is
-            // what the iOS 17 path does anyway; on 18+ this is a first-run-only case.
-            if #available(iOS 18.0, *) { throw RemoteError.microphoneNotAskedYet }
-        default:
-            break
+        // The permission prompt can only be shown over the app. Opening the app for it is what
+        // the iOS 17 path does anyway; on 18+ an unasked permission in the background is a
+        // first-run-only case.
+        let canAsk: Bool
+        if #available(iOS 18.0, *) {
+            canAsk = UIApplication.shared.applicationState == .active
+        } else {
+            canAsk = true
+        }
+        switch MicrophoneGate.refusal(for: AudioRecorderService.microphoneAccess, canAsk: canAsk) {
+        case .denied: throw RemoteError.microphoneDenied
+        case .notAskedYet: throw RemoteError.microphoneNotAskedYet
+        case nil: break
         }
 
         if #unavailable(iOS 18.0), UIApplication.shared.applicationState != .active {
@@ -193,6 +201,10 @@ final class RecordingRemote: RecordingControlling {
     /// The process that was recording died (see `RecorderActivity.orphaned`). Its audio is on disk
     /// as a readable CAF; save it through the same outbox `finish` writes to, and take its Live
     /// Activity down so the Lock Screen stops claiming a recording.
+    func markRecording() {
+        mark()
+    }
+
     func recoverOrphanedRecording() async {
         liveActivity.endLeftovers()
         lastStart = nil
@@ -249,6 +261,8 @@ final class RecordingRemote: RecordingControlling {
         )
         do {
             try recorder.start(type: .lecture)
+        } catch AudioRecorderService.RecordingError.microphoneDenied {
+            throw RemoteError.microphoneDenied
         } catch {
             throw RemoteError.couldNotStart(error.localizedDescription)
         }
