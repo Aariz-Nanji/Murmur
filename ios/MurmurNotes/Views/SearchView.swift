@@ -40,6 +40,8 @@ struct SearchView: View {
     @State private var scope: Folder?
     /// The whole library, refetched while Search is open; see `SearchSnapshot`.
     @State private var everything = SearchSnapshot<CaptureSummary>()
+    /// The enrolment this screen was made in; see `AccountFence`.
+    @State private var fence = AccountFence()
     @State private var recent: [String] = RecentSearches.load()
     /// The lecture a result opened. A button sets it, not a link, so the search is saved by the
     /// result's own action: a tap, VoiceOver and Switch Control all go through it.
@@ -127,6 +129,7 @@ struct SearchView: View {
     /// Something changed: fetch the whole library again, unless a fetch is running (it will find
     /// its answer outdated and ask again itself).
     private func lookAgain() {
+        guard fence.holds else { return }
         absorbMutations()
         guard let ticket = everything.invalidate() else { return }
         Task { await refetch(ticket) }
@@ -137,6 +140,7 @@ struct SearchView: View {
         var ticket = first
         while true {
             let fetched = await loadAll()
+            guard fence.holds else { return }
             absorbMutations()
             guard everything.publish(fetched, for: ticket) == .outdated else { return }
             ticket = everything.beginFetch()

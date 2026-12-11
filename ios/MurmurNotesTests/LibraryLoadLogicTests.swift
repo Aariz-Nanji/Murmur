@@ -499,6 +499,148 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertEqual(log.read(from: log.at(1)), .expired(next: log.at(3)))
     }
 
+    // MARK: - The enrolment lifecycle (the real `Enrolment`, with a fake Keychain)
+
+    /// What a screen's continuation did after its request came back.
+    @MainActor
+    private final class Screen {
+        let fence: AccountFence
+        var release: CheckedContinuation<Void, Never>?
+        var followUps: [String] = []
+        init(log: CaptureMutations) { fence = AccountFence(log: log) }
+
+        /// A request and its continuation, written as every screen writes them: ask the fence
+        /// after the `await`, then post, publish and ask for more.
+        func deleteLecture(_ id: String) async {
+            await withCheckedContinuation { release = $0 }   // the server call, held by the test
+            guard fence.holds else { return }
+            followUps.append(fence.post(.removed(captureId: id)) ? "posted" : "refused")
+            followUps.append("event published")
+            followUps.append("rows changed")
+            followUps.append("reload requested")
+        }
+
+        /// Start the request and return once it is waiting on the server.
+        func begin(_ id: String) async -> Task<Void, Never> {
+            let task = Task { await self.deleteLecture(id) }
+            while release == nil { await Task.yield() }
+            return task
+        }
+
+        func answer(_ task: Task<Void, Never>) async {
+            release?.resume()
+            release = nil
+            await task.value
+        }
+    }
+
+    @MainActor
+    private final class FakeKeychain {
+        var hasKey = true
+        var otherResets = 0
+    }
+
+    @MainActor
+    private func makeEnrolment(_ log: CaptureMutations, _ keychain: FakeKeychain) -> Enrolment {
+        Enrolment(
+            isEnrolled: keychain.hasKey, mutations: log,
+            forgetKey: { keychain.hasKey = false },
+            onAccountChange: { keychain.otherResets += 1 }
+        )
+    }
+
+    /// With no account change the held request does everything: the harness is not vacuous.
+    @MainActor
+    func testARequestAnsweredInItsOwnEnrolmentCarriesOn() async {
+        let log = CaptureMutations()
+        let screen = Screen(log: log)
+        var loads = started([p1, p2], with: log)
+
+        let request = await screen.begin("p1")
+        await screen.answer(request)
+
+        XCTAssertEqual(screen.followUps, ["posted", "event published", "rows changed", "reload requested"])
+        XCTAssertTrue(catchUp(&loads, with: log))
+        XCTAssertEqual(cached(loads, .all), [p2])
+    }
+
+    /// `Enrolment.signOut()` with a request in flight. When the answer arrives the screen does
+    /// nothing: no post, no event, no state, no further request. Every cursor from before reads
+    /// expired, so the Library's cache is emptied and a fetch from before is not published, and
+    /// Search serves neither its rows nor the Library's.
+    @MainActor
+    func testSignOutFencesARequestHeldAcrossIt() async {
+        let log = CaptureMutations()
+        let keychain = FakeKeychain()
+        let enrolment = makeEnrolment(log, keychain)
+        let screen = Screen(log: log)
+        var loads = started([p1, p2], with: log)
+        let libraryReflects = loads.readTo!
+        let inFlight = loads.begin(for: .all)
+        var search = SearchSnapshot<SearchRow>()
+        search.catchUp(with: log, edit: { row, _ in row })
+        search.publish([SearchRow(id: "p1")], for: search.beginFetch())
+        let request = await screen.begin("p1")
+
+        enrolment.signOut()
+
+        XCTAssertFalse(enrolment.isEnrolled)
+        XCTAssertFalse(keychain.hasKey)
+        XCTAssertEqual(keychain.otherResets, 1)
+        XCTAssertFalse(screen.fence.holds)
+
+        await screen.answer(request)
+        XCTAssertEqual(screen.followUps, [])
+        XCTAssertFalse(screen.fence.post(.removed(captureId: "p1")), "even unguarded, the post is refused")
+
+        XCTAssertEqual(log.read(from: libraryReflects), .expired(next: log.end))
+        XCTAssertTrue(catchUp(&loads, with: log))
+        XCTAssertEqual(cached(loads, .all), [])
+        XCTAssertFalse(loads.publish([p1, p2], for: inFlight, filter: .all))
+        XCTAssertEqual(
+            search.pool(fallback: [SearchRow(id: "p2")], reflecting: libraryReflects, log: log, edit: { row, _ in row }),
+            []
+        )
+    }
+
+    /// The same request held across sign-out *and* the next enrolment, which is when a
+    /// continuation could otherwise act under the new device key. `Enrolment.enrolled()` begins
+    /// a new account of its own: a screen or cursor made between the two does not carry over.
+    @MainActor
+    func testEnrollingAgainFencesARequestHeldAcrossBoth() async {
+        let log = CaptureMutations()
+        let keychain = FakeKeychain()
+        let enrolment = makeEnrolment(log, keychain)
+        let screen = Screen(log: log)
+        let request = await screen.begin("p1")
+
+        enrolment.signOut()
+        let between = AccountFence(log: log)
+        let betweenCursor = log.end
+        enrolment.enrolled()
+
+        XCTAssertTrue(enrolment.isEnrolled)
+        XCTAssertEqual(keychain.otherResets, 2)
+        XCTAssertFalse(between.holds)
+        XCTAssertEqual(log.read(from: betweenCursor), .expired(next: log.end))
+
+        // The next enrolment's Library, with a lecture of its own.
+        var loads = started([p1, p2], with: log)
+        let next = Screen(log: log)
+
+        await screen.answer(request)
+        XCTAssertEqual(screen.followUps, [])
+        XCTAssertFalse(catchUp(&loads, with: log), "nothing reached the new account's log")
+        XCTAssertEqual(cached(loads, .all), [p1, p2])
+
+        // And the new enrolment's own screen works.
+        let own = await next.begin("p1")
+        await next.answer(own)
+        XCTAssertEqual(next.followUps.first, "posted")
+        XCTAssertTrue(catchUp(&loads, with: log))
+        XCTAssertEqual(cached(loads, .all), [p2])
+    }
+
     /// A rename, new notes, an upload, a folder edit: the cache keeps its rows, but an answer
     /// read before the change is not published over it.
     func testAReloadBegunBeforeAnEditCannotPublishAfterIt() {
@@ -724,6 +866,8 @@ final class LibraryLoadLogicTests: XCTestCase {
         )
     }
 }
+
+struct SearchRow: Identifiable, Equatable { let id: String }
 
 extension CaptureMutations {
     /// A post for the account as it stands, as a screen made in it would.

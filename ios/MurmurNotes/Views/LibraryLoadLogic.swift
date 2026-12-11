@@ -282,7 +282,7 @@ enum CaptureMutation: Equatable, Sendable {
 ///      - every cursor from an earlier account reads `.expired`, *including one that had read
 ///        everything*, so every cache drops what it holds before it serves or takes anything;
 ///      - nothing posted before is kept.
-///    A screen takes `account` when it is created and passes it with each `post`; a screen
+///    A screen takes an `AccountFence` when it is created and posts through it; a screen
 ///    lives inside one enrolment (`RootView` replaces the Library on sign-out).
 @MainActor
 @Observable
@@ -347,6 +347,95 @@ final class CaptureMutations {
         first += kept.count
         kept = []
         account = Account(generation: account.generation + 1)
+    }
+}
+
+// MARK: - The account boundary
+
+/// A screen's hold on the enrolment it was made in.
+///
+/// Made once, when the screen is (`@State private var fence = AccountFence()`). **After every
+/// `await`, before the screen writes state, posts, publishes an event or sends another request,
+/// it asks `holds`** — and its `makeClient()` asks too, so a continuation that slipped past
+/// cannot send under the next enrolment's key. While the request was away the phone may have
+/// signed out, and enrolled again: what came back is the previous account's, and the screen it
+/// came back to is no longer on screen.
+@MainActor
+struct AccountFence {
+    let account: CaptureMutations.Account
+    private let log: CaptureMutations
+
+    init(log: CaptureMutations) {
+        self.log = log
+        account = log.account
+    }
+
+    init() {
+        self.init(log: .shared)
+    }
+
+    /// Whether the phone is still in the enrolment this screen was made in.
+    var holds: Bool { log.isCurrent(account) }
+
+    /// Log a change the server confirmed for this screen's account. False, and nothing logged,
+    /// once the fence no longer holds.
+    @discardableResult
+    func post(_ mutation: CaptureMutation) -> Bool {
+        log.post(mutation, for: account)
+    }
+}
+
+/// Whether this phone has a device key, as something a screen can change — and the one place
+/// the account boundary is crossed.
+///
+/// It used to be a `@State` on `MurmurNotesApp`, seeded once from the Keychain, which was fine
+/// while enrolling was the only thing that could change it — `EnrolmentView` is a child of the
+/// same view and could flip it directly. Settings can now forget the key, and Settings is
+/// presented from the library, several views down: there was no way for it to say so, and a
+/// sign-out would have left the user looking at a library that could no longer load anything.
+///
+/// Here rather than beside `RootView`, and with the Keychain and the other resets handed in, so
+/// `MurmurNotesTests` (no host app) can call the real `signOut()` and `enrolled()`. The app's
+/// instance, `Enrolment.shared`, is made in `MurmurNotesApp.swift`.
+@MainActor
+@Observable
+final class Enrolment {
+
+    private(set) var isEnrolled: Bool
+
+    @ObservationIgnored private let mutations: CaptureMutations
+    @ObservationIgnored private let forgetKey: () -> Void
+    @ObservationIgnored private let onAccountChange: () -> Void
+
+    /// `forgetKey` deletes the device key. `onAccountChange` resets whatever else was read
+    /// under the old key (Drive state); it runs on enrolment and on sign-out.
+    init(
+        isEnrolled: Bool, mutations: CaptureMutations,
+        forgetKey: @escaping () -> Void, onAccountChange: @escaping () -> Void
+    ) {
+        self.isEnrolled = isEnrolled
+        self.mutations = mutations
+        self.forgetKey = forgetKey
+        self.onAccountChange = onAccountChange
+    }
+
+    func enrolled() {
+        isEnrolled = true
+        crossBoundary()
+    }
+
+    func signOut() {
+        forgetKey()
+        isEnrolled = false
+        crossBoundary()
+    }
+
+    /// Synchronous, and before any screen of the next enrolment exists: requests still in flight
+    /// for the last one can no longer post, their screens' fences no longer hold, and no cache
+    /// may serve what it has. See `CaptureMutations`, "One account".
+    private func crossBoundary() {
+        onAccountChange()
+        mutations.accountChanged()
     }
 }
 

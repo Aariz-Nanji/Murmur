@@ -49,36 +49,16 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     }
 }
 
-/// Whether this phone has a device key, as something a screen can change.
-///
-/// It used to be a `@State` on `MurmurNotesApp`, seeded once from the Keychain, which was fine
-/// while enrolling was the only thing that could change it — `EnrolmentView` is a child of the
-/// same view and could flip it directly. Settings can now forget the key, and Settings is
-/// presented from the library, several views down: there was no way for it to say so, and a
-/// sign-out would have left the user looking at a library that could no longer load anything.
-@MainActor
-@Observable
-final class Enrolment {
-
-    static let shared = Enrolment()
-
-    private(set) var isEnrolled = DeviceEnrolment.isEnrolled
-
-    func enrolled() {
-        isEnrolled = true
+extension Enrolment {
+    /// The app's own: the Keychain's device key, and Drive state reset with it. See `Enrolment`
+    /// in `LibraryLoadLogic.swift`, which is where `signOut()` and `enrolled()` are.
+    static let shared = Enrolment(
+        isEnrolled: DeviceEnrolment.isEnrolled,
+        mutations: .shared,
+        forgetKey: { DeviceEnrolment.signOut() },
         // A new device key: whatever Drive state was read under the old one is not this device's.
-        DriveExportCenter.shared.reset()
-        CaptureMutations.shared.accountChanged()
-    }
-
-    func signOut() {
-        DeviceEnrolment.signOut()
-        isEnrolled = false
-        DriveExportCenter.shared.reset()
-        // Before any screen of the next enrolment exists: requests still in flight for this one
-        // can no longer post, and no cache may serve what it holds. See `CaptureMutations`.
-        CaptureMutations.shared.accountChanged()
-    }
+        onAccountChange: { DriveExportCenter.shared.reset() }
+    )
 }
 
 /// The switch between setup and the library.

@@ -145,8 +145,9 @@ struct LibraryView: View {
     /// logged mutation below it. Search applies the rest to those rows; see `SearchSnapshot.pool`.
     @State private var contentsReadTo: CaptureMutations.Cursor?
     /// The enrolment this screen was made in. Once it is no longer the current one this screen
-    /// publishes nothing, posts nothing and fetches nothing for Search. See `CaptureMutations`.
-    @State private var account = CaptureMutations.shared.account
+    /// writes no state, posts nothing and sends nothing: asked after every `await`. See
+    /// `AccountFence`.
+    @State private var fence = AccountFence()
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -305,6 +306,7 @@ struct LibraryView: View {
         .task {
             guard !isPreview else { return }
             let events = await SyncActivity.shared.events()
+            guard fence.holds else { return }
             // This task stops while the screen is away and the stream is future events only, so
             // a move, delete or rename confirmed on a lecture screen meanwhile was announced to
             // nobody. `CaptureMutations` kept it: apply it now, and look again.
@@ -312,6 +314,7 @@ struct LibraryView: View {
                 Task { await reload() }
             }
             for await _ in events {
+                guard fence.holds else { return }
                 absorbMutations()
                 loads.commit(.edited)
                 if !isLoading {
@@ -753,7 +756,9 @@ struct LibraryView: View {
     private func finishTranscribing() async {
         // Already durable and already visible, whatever this says. See
         // `TranscriptionAttemptFailure` for why the message names the speech model.
-        if let message = await transcription.finishTranscribing() {
+        let message = await transcription.finishTranscribing()
+        guard fence.holds else { return }
+        if let message {
             self.error = LibraryError(title: "Transcription paused", message: message)
         }
         await reload()
@@ -801,7 +806,7 @@ struct LibraryView: View {
     /// shows fetched or cached rows. A mutation found here outdates `ticket`, so `reload` asks
     /// again and the rows it then reads are corrected.
     private func mayPublish(_ ticket: LibraryLoads<FolderFilter, CaptureSummary>.Ticket) -> Bool {
-        guard CaptureMutations.shared.isCurrent(account) else { return false }
+        guard fence.holds else { return false }
         absorbMutations()
         return loads.mayPublish(ticket, filter: filter)
     }
@@ -936,11 +941,14 @@ struct LibraryView: View {
         // The live recording is excluded by id. Audio for a lecture in progress is on disk from
         // its first second and has no queue entry until Stop, so without this it would look
         // exactly like an orphan. See `CaptureFinisher.adoptOrphans`.
+        guard fence.holds else { return }
         await CaptureCoordinator.shared.adoptOrphanedRecordings(
             excluding: recorder.session?.clientId
         )
+        guard fence.holds else { return }
         await CaptureCoordinator.shared.drainPending()
         await reload(pushingQueue: true)
+        guard fence.holds else { return }
         // A pass iOS interrupted — background time ran out, a recording pre-empted it, the app was
         // killed — carries on from its checkpoint, if the model is here. Not awaited: it is
         // minutes of work and the pill shows it.
@@ -953,7 +961,7 @@ struct LibraryView: View {
     /// *by* a drain or a nudge, and re-entering the thing that published it is a loop — and one
     /// that costs a model call per turn.
     private func reload(pushingQueue: Bool = false) async {
-        guard !isPreview else { return }
+        guard !isPreview, fence.holds else { return }
         var ticket = loads.begin(for: filter)
         isLoading = true
         await load(ticket, pushingQueue: pushingQueue)
@@ -965,6 +973,7 @@ struct LibraryView: View {
             ticket = loads.begin(for: filter)
             await load(ticket, pushingQueue: pushingQueue)
         }
+        guard fence.holds else { return }
         if loads.isNewest(ticket) {
             isLoading = false
             hasLoadedOnce = true
@@ -1017,7 +1026,7 @@ struct LibraryView: View {
             // this vocabulary, and a status this build has never heard of should not start a
             // loop that spends money. Before the staleness check: what the server said is true
             // whichever reload is now current.
-            if pushingQueue, loadedCaptures.contains(where: { $0.status == "generating" }) {
+            if pushingQueue, fence.holds, loadedCaptures.contains(where: { $0.status == "generating" }) {
                 NoteQueueNudger.shared.nudge()
             }
 
@@ -1083,7 +1092,7 @@ struct LibraryView: View {
         guard let client = makeClient() else { return }
         let mark = loads.changeMark
         guard let loaded = try? await client.listFolders() else { return }
-        guard loads.isUnchanged(since: mark) else { return }
+        guard fence.holds, loads.isUnchanged(since: mark) else { return }
         folders = loaded
     }
 
@@ -1120,10 +1129,10 @@ struct LibraryView: View {
     /// cache: the log is drained in order, so a change this screen confirms now is applied after
     /// one a lecture screen confirmed earlier and this screen had not read yet.
     private func settle(after action: LibraryAction, mutation: CaptureMutation? = nil) async {
-        guard CaptureMutations.shared.isCurrent(account) else { return }
+        guard fence.holds else { return }
         absorbMutations()
         if let mutation {
-            CaptureMutations.shared.post(mutation, for: account)
+            fence.post(mutation)
             absorbMutations()
         } else {
             loads.commit(Self.change(for: action))
@@ -1157,13 +1166,14 @@ struct LibraryView: View {
     /// through. Nil when the server cannot be reached: the rows on screen may be one folder's,
     /// and Search must not take them for the whole library (it has them as `localCaptures`).
     private func loadEverythingForSearch() async -> [CaptureSummary]? {
-        guard !isPreview, CaptureMutations.shared.isCurrent(account), let client = makeClient() else { return nil }
+        guard !isPreview, let client = makeClient() else { return nil }
         let fetched = try? await client.listCaptures(in: .all)
-        return CaptureMutations.shared.isCurrent(account) ? fetched : nil
+        return fence.holds ? fetched : nil
     }
 
     private func makeClient() -> MurmurAPIClient? {
-        guard let key = DeviceEnrolment.deviceKey else { return nil }
+        // Never the next enrolment's key for a screen of the last one.
+        guard fence.holds, let key = DeviceEnrolment.deviceKey else { return nil }
         return MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
     }
 
@@ -1195,6 +1205,7 @@ struct LibraryView: View {
                 mutation: .renamed(captureId: capture.id, title: update.title ?? wanted)
             )
         } catch {
+            guard fence.holds else { return }
             self.error = Self.plainError(for: error, title: "Couldn’t rename lecture")
         }
     }
@@ -1226,6 +1237,7 @@ struct LibraryView: View {
                 mutation: .moved(captureId: capture.id, toFolderId: destination)
             )
         } catch {
+            guard fence.holds else { return }
             self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
         }
     }
@@ -1255,11 +1267,13 @@ struct LibraryView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.deleteCapture(id: capture.id)
+            guard fence.holds else { return }
             show(contents.removingCapture(id: capture.id))
             // Drops the row from every cached filter, and makes a reload that still lists it ask
             // again instead of bringing it back.
             await settle(after: .deleteCapture, mutation: .removed(captureId: capture.id))
         } catch {
+            guard fence.holds else { return }
             self.error = Self.plainError(for: error, title: "Couldn’t delete lecture")
             // A delete that failed may have failed because the row was already gone. Looking
             // again is how the list stops offering a recording that is not there — and it is one
@@ -1455,7 +1469,9 @@ struct LibraryView: View {
         // inline pass. See `BackgroundTranscription.finish`.
         let stop = transcription.finish(recording: url, session: session, plan: finished)
         Task {
-            if let message = await stop.value {
+            let message = await stop.value
+            guard fence.holds else { return }
+            if let message {
                 // The audio file is still on disk and the capture keeps its clientId, so this is
                 // recoverable rather than a lost lecture (design §4).
                 self.error = LibraryError(title: "Transcription paused", message: message)

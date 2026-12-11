@@ -35,9 +35,10 @@ struct CaptureDetailView: View {
     @State private var isRenaming = false
     @State private var renamedTitle = ""
     @State private var isConfirmingDelete = false
-    /// The enrolment this screen was made in; a change confirmed for an earlier one is not
-    /// logged. See `CaptureMutations`.
-    @State private var account = CaptureMutations.shared.account
+    /// The enrolment this screen was made in. Once it is no longer the current one this screen
+    /// writes no state, posts nothing and sends nothing: asked after every `await`. See
+    /// `AccountFence`.
+    @State private var fence = AccountFence()
 
     /// True only while the regeneration request is being *queued* — a couple of seconds. The
     /// generation itself takes minutes and happens on the server, so nothing on this screen waits
@@ -1232,8 +1233,10 @@ struct CaptureDetailView: View {
 
     /// Quiet on failure: a server without Drive export, or a lecture never exported, has no line.
     private func loadDriveLocations() async {
-        guard !isPreview, let api = DriveExportCenter.shared.api else { return }
-        driveLocations = (try? await api.captureExports(captureId: summary.id)) ?? []
+        guard !isPreview, fence.holds, let api = DriveExportCenter.shared.api else { return }
+        let found = (try? await api.captureExports(captureId: summary.id)) ?? []
+        guard fence.holds else { return }
+        driveLocations = found
     }
 
     // MARK: - Search match bar (Paper S3)
@@ -1675,7 +1678,8 @@ struct CaptureDetailView: View {
     }
 
     private func makeClient() -> MurmurAPIClient? {
-        guard !isPreview, let key = DeviceEnrolment.deviceKey else { return nil }
+        // Never the next enrolment's key for a screen of the last one.
+        guard !isPreview, fence.holds, let key = DeviceEnrolment.deviceKey else { return nil }
         return MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
     }
 
@@ -1685,7 +1689,7 @@ struct CaptureDetailView: View {
     private func loadFolders() async {
         guard let client = makeClient() else { return }
         // A failed read keeps the folders already loaded; an empty list would say there are none.
-        guard let loaded = try? await client.listFolders() else { return }
+        guard let loaded = try? await client.listFolders(), fence.holds else { return }
         folders = loaded
     }
 
@@ -1697,12 +1701,14 @@ struct CaptureDetailView: View {
             // recording out of its folder with nothing on screen to say so.
             let update = try CaptureUpdate.rename(to: renamedTitle)
             try await client.updateCapture(id: summary.id, update)
+            guard fence.holds else { return }
             if let title = update.title {
-                CaptureMutations.shared.post(.renamed(captureId: summary.id, title: title), for: account)
+                fence.post(.renamed(captureId: summary.id, title: title))
             }
             await SyncActivity.shared.publish(.capturesChanged)
             await reload()
         } catch {
+            guard fence.holds else { return }
             self.error = error.localizedDescription
         }
     }
@@ -1711,10 +1717,12 @@ struct CaptureDetailView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.updateCapture(id: summary.id, .file(into: folderId))
-            CaptureMutations.shared.post(.moved(captureId: summary.id, toFolderId: folderId), for: account)
+            guard fence.holds else { return }
+            fence.post(.moved(captureId: summary.id, toFolderId: folderId))
             await SyncActivity.shared.publish(.capturesChanged)
             await reload()
         } catch {
+            guard fence.holds else { return }
             self.error = error.localizedDescription
         }
     }
@@ -1725,11 +1733,13 @@ struct CaptureDetailView: View {
             let created = try await client.createFolder(
                 name: intent.name, tint: intent.tint.tint, subject: intent.subject
             )
+            guard fence.holds else { return }
             // The folder exists whether or not the move below succeeds.
             await SyncActivity.shared.publish(.capturesChanged)
             await loadFolders()
             await file(into: created.id)
         } catch {
+            guard fence.holds else { return }
             self.error = error.localizedDescription
         }
     }
@@ -1740,10 +1750,13 @@ struct CaptureDetailView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.deleteCapture(id: summary.id)
-            CaptureMutations.shared.post(.removed(captureId: summary.id), for: account)
+            guard fence.holds else { return }
+            fence.post(.removed(captureId: summary.id))
             await SyncActivity.shared.publish(.capturesChanged)
+            guard fence.holds else { return }
             dismiss()
         } catch {
+            guard fence.holds else { return }
             self.error = error.localizedDescription
         }
     }
@@ -1758,13 +1771,14 @@ struct CaptureDetailView: View {
     /// Fetch the capture again, whatever is already on screen. Does not clear `detail` on failure:
     /// a refresh that could not reach the server leaves the notes where they were.
     private func reload() async {
-        guard !isPreview, !isLoading, let key = DeviceEnrolment.deviceKey else { return }
+        guard !isPreview, !isLoading, fence.holds, let key = DeviceEnrolment.deviceKey else { return }
         isLoading = true
         defer { isLoading = false }
 
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         do {
             let fetched = try await client.fetchCapture(id: summary.id)
+            guard fence.holds else { return }
             detail = fetched
 
             if isGenerating(fetched) {
@@ -1777,6 +1791,7 @@ struct CaptureDetailView: View {
                 regenerationNotice = nil
             }
         } catch {
+            guard fence.holds else { return }
             self.error = error.localizedDescription
         }
     }
@@ -1785,19 +1800,21 @@ struct CaptureDetailView: View {
     /// endpoint answers 202 and the notes appear minutes later — so this pushes the queue and
     /// returns.
     private func regenerate() async {
-        guard !isPreview, !isRegenerating, let key = DeviceEnrolment.deviceKey else { return }
+        guard !isPreview, !isRegenerating, fence.holds, let key = DeviceEnrolment.deviceKey else { return }
         isRegenerating = true
         defer { isRegenerating = false }
 
         let client = MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         do {
             let queued = try await client.regenerateNotes(captureId: summary.id)
+            guard fence.holds else { return }
             regenerationNotice = queued.alreadyRunning
                 ? "A version was already being written, so that one was left to finish rather than restarted. It appears here when it is ready."
                 : "Queued on a different, stronger model. This takes a few minutes; anything already here is kept."
             NoteQueueNudger.shared.nudge()
             await reload()
         } catch {
+            guard fence.holds else { return }
             self.error = error.localizedDescription
         }
     }
