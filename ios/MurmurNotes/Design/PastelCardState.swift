@@ -175,7 +175,19 @@ enum CardTreatment: Equatable, Sendable {
 /// can change.
 enum CardMetaText {
 
+    /// Day and time wherever the day is one word ("Today, 09:00", "Yesterday, 14:00"). What
+    /// Search and the lecture screen show.
     static func stamp(
+        for date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        sentenceCase(CaptureCardText.stamp(for: date, now: now, style: .full, calendar: calendar))
+    }
+
+    /// The Library card's shorter line: the time only for today ("Today, 09:00"), the day alone
+    /// otherwise ("Yesterday", "11 Nov"), so a half-width card's date never wraps.
+    static func libraryStamp(
         for date: Date,
         now: Date = Date(),
         calendar: Calendar = .autoupdatingCurrent
@@ -183,7 +195,10 @@ enum CardMetaText {
         let style: CaptureCardText.StampStyle = calendar.isDate(date, inSameDayAs: now)
             ? .full
             : .compact
-        let raw = CaptureCardText.stamp(for: date, now: now, style: style, calendar: calendar)
+        return sentenceCase(CaptureCardText.stamp(for: date, now: now, style: style, calendar: calendar))
+    }
+
+    private static func sentenceCase(_ raw: String) -> String {
         let parts = raw.components(separatedBy: " · ")
         let day = parts[0].lowercased().localizedCapitalized
         guard parts.count > 1 else { return day }
