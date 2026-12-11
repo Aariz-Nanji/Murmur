@@ -32,9 +32,19 @@ struct DriveExportProgressView: View {
     private var isStopping: Bool { center.stopping.contains(runId) }
     private var stopOutcome: DriveStopLogic.Settlement? { center.stopOutcomes[runId] }
 
+    private var headingTitle: String {
+        guard !isStopping else { return DriveExportText.progressHeading }
+        switch run?.status {
+        case .finished: return "Export finished"
+        case .cancelled: return "Export stopped"
+        case .failed: return "Export failed"
+        default: return DriveExportText.progressHeading
+        }
+    }
+
     var body: some View {
         DriveSheetBody(
-            title: DriveExportText.progressHeading,
+            title: headingTitle,
             subtitle: isStopping ? DriveStopLogic.stopping : run.map { DriveExportText.statusLabel(for: $0.status) }
         ) {
             if let run {
@@ -235,7 +245,7 @@ struct DriveExportProgressView: View {
 
     private func failures(_ run: ExportRunSummary) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            GroupLabel(DriveExportText.couldntExportHeading.uppercased())
+            GroupLabel(DriveExportText.couldntExportHeading)
             GroupSurface {
                 ForEach(Array(failed.enumerated()), id: \.element.id) { index, item in
                     if index > 0 { DriveRowDivider() }

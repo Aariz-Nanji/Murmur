@@ -82,7 +82,7 @@ struct DriveExportSheet: View {
         if mode == .mirror || destinationFolder == nil || library.folders.isEmpty {
             GroupSurface {
                 DriveRow(
-                    title: DriveExportText.intoLine(destinationFolder?.name ?? DriveExportText.chooseDriveFolder)
+                    title: destinationFolder.map { DriveExportText.intoLine($0.name) } ?? "Choose a Drive folder"
                 ) {
                     if center.connection?.defaultFolder == nil && destination == nil {
                         isChoosingDefault = true
@@ -161,7 +161,7 @@ struct DriveExportSheet: View {
             }
 
             if hasUnpairedFolders {
-                GroupLabel(DriveExportText.unpairedFoldersHeading.uppercased())
+                GroupLabel(DriveExportText.unpairedFoldersHeading)
                 GroupSurface {
                     unmappedChoice(.default, title: DriveExportText.putInChoice(defaultFolderName: into))
                     DriveRowDivider()
@@ -332,7 +332,7 @@ struct DriveDestinationSheet: View {
     @State private var error: String?
 
     var body: some View {
-        DriveSheetBody(title: DriveExportText.changeEllipsis) {
+        DriveSheetBody(title: "Choose Drive folder") {
             WideAccentButton(
                 title: DriveExportText.chooseDriveFolder, systemImage: "folder",
                 isDisabled: center.isBusy
@@ -356,7 +356,7 @@ struct DriveDestinationSheet: View {
 
             if !center.knownFolders.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
+                    GroupLabel(DriveExportText.knownFoldersHeading)
                     GroupSurface {
                         ForEach(Array(center.knownFolders.enumerated()), id: \.element.id) { index, folder in
                             if index > 0 { DriveRowDivider() }

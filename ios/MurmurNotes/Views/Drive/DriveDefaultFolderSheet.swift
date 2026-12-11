@@ -54,7 +54,7 @@ struct DriveDefaultFolderSheet: View {
 
             if !center.knownFolders.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
+                    GroupLabel(DriveExportText.knownFoldersHeading)
                     GroupSurface {
                         ForEach(Array(center.knownFolders.enumerated()), id: \.element.id) { index, folder in
                             if index > 0 { DriveRowDivider() }

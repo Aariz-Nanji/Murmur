@@ -47,7 +47,7 @@ struct DriveFolderMappingView: View {
                 .background(theme.palette.ground.ignoresSafeArea())
                 .toolbar(.hidden, for: .navigationBar)
             case .sheet:
-                DriveSheetBody(title: folder.name, subtitle: DriveExportText.driveFolderMenuItem) {
+                DriveSheetBody(title: folder.name, subtitle: "Drive folder") {
                     mappingContent
                 }
             }
@@ -156,7 +156,7 @@ private struct DriveFolderChoices: View {
 
             let others = center.knownFolders.filter { $0.id != defaultFolder?.id }
             if !others.isEmpty {
-                GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
+                GroupLabel(DriveExportText.knownFoldersHeading)
                 GroupSurface {
                     ForEach(Array(others.enumerated()), id: \.element.id) { index, driveFolder in
                         if index > 0 { DriveRowDivider() }
