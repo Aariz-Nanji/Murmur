@@ -77,6 +77,7 @@ struct SettingsView: View {
         .frame(width: PastelChrome.settingsWidth)
         .background(PastelCards.charcoal)
         .background(DarkWindowAppearance())
+        .background(SettingsWindowTitleSync(title: navigation.tab.title))
         .onDisappear { state.engine.applySettings() }
     }
 
@@ -88,6 +89,44 @@ struct SettingsView: View {
         case .recording: RecordingSettingsTab(state: state)
         case .permissions: PermissionsSettingsTab(state: state)
         case .syncAndDrive: SyncAndDriveSettingsTab(state: state, drive: drive, enrolled: enrolledOverride)
+        }
+    }
+}
+
+/// Syncs the hosting `NSWindow`'s title with the active Settings tab (Paper titles the window
+/// after the active tab rather than a static "Murmur Settings").
+struct SettingsWindowTitleSync: NSViewRepresentable {
+    let title: String
+
+    func makeNSView(context: Context) -> TitleView {
+        TitleView(title: title)
+    }
+
+    func updateNSView(_ nsView: TitleView, context: Context) {
+        nsView.title = title
+        nsView.apply()
+    }
+
+    final class TitleView: NSView {
+        var title: String
+
+        init(title: String) {
+            self.title = title
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            if let window, window.title != title {
+                window.title = title
+            }
         }
     }
 }
@@ -818,6 +857,18 @@ struct AccountSettingsTab: View {
                 SettingsRow("Status") {
                     SettingsStatus(text: "Connected", systemImage: "checkmark.circle.fill")
                 }
+                SettingsRow("Name") {
+                    Text(verbatim: deviceName)
+                        .font(PastelType.settingsValue.font)
+                        .foregroundStyle(PastelCards.textTertiary)
+                        .multilineTextAlignment(.trailing)
+                }
+                SettingsRow("Waiting on this Mac") {
+                    Text(verbatim: AccountSettingsPresentation.waitingSummary(count: state.waitingMeetings.count))
+                        .font(PastelType.settingsValue.font.monospacedDigit())
+                        .foregroundStyle(PastelCards.textTertiary)
+                        .multilineTextAlignment(.trailing)
+                }
                 Text(verbatim: "Classes recorded here are written up and appear in your library, on this Mac's account, alongside the ones recorded on your phone.")
                     .font(PastelType.settingsRowDetail.font)
                     .foregroundStyle(PastelCards.textTertiary)
@@ -951,6 +1002,17 @@ struct AccountSettingsTab: View {
             } catch {
                 failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             }
+        }
+    }
+}
+
+/// Presentation helpers for connected `This Mac` rows, kept pure so unit tests can pin them.
+enum AccountSettingsPresentation {
+    static func waitingSummary(count: Int) -> String {
+        switch count {
+        case ...0: return "None"
+        case 1: return "1 class"
+        default: return "\(count) classes"
         }
     }
 }

@@ -1,4 +1,6 @@
+import AppKit
 import CoreGraphics
+import SwiftUI
 import XCTest
 @testable import MurmurCore
 @testable import MurmurKit
@@ -221,5 +223,31 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertTrue(message.contains("1.2 GB on disk"))
         XCTAssertFalse(message.contains("600 MB"))
         XCTAssertFalse(SpeechModelText.redownloadTitle.contains("600"))
+    }
+
+    // MARK: - Finding 22: Settings titlebar and connected This Mac rows
+
+    func testSettingsWindowTitleSyncUpdatesHostingWindowTitle() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Murmur Settings"
+
+        let titleView = SettingsWindowTitleSync.TitleView(title: SettingsTab.recording.title)
+        window.contentView = titleView
+        XCTAssertEqual(window.title, "Recording")
+
+        titleView.title = SettingsTab.syncAndDrive.title
+        titleView.apply()
+        XCTAssertEqual(window.title, "Sync & Drive")
+    }
+
+    func testAccountSettingsWaitingSummaryFormatting() {
+        XCTAssertEqual(AccountSettingsPresentation.waitingSummary(count: 0), "None")
+        XCTAssertEqual(AccountSettingsPresentation.waitingSummary(count: 1), "1 class")
+        XCTAssertEqual(AccountSettingsPresentation.waitingSummary(count: 3), "3 classes")
     }
 }
