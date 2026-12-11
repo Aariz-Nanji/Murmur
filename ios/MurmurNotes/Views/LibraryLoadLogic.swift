@@ -381,8 +381,12 @@ struct NewNotesTracker: Codable, Equatable, Sendable {
         return record.seen != Self.tag(note, epoch: record.epoch)
     }
 
+    /// Records the version opened. A lecture not yet observed (opened from Search before the
+    /// Library's filter listed it) gets a record of its settled version, so the Library's first
+    /// sight of it does not light it up; one still in progress records nothing.
     mutating func markSeen(_ note: NoteSnapshot) {
-        guard note.settledState != nil, var record = records[note.id] else { return }
+        guard note.settledState != nil else { return }
+        var record = records[note.id] ?? Record(seen: nil, epoch: 0, inFlight: false)
         record.seen = Self.tag(note, epoch: record.epoch)
         record.inFlight = false
         records[note.id] = record

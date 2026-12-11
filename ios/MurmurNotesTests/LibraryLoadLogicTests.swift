@@ -398,6 +398,37 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertFalse(tracker.isChanged(working))
     }
 
+    /// Opened from Search before the Library's filter ever listed it: a lecture started after
+    /// seeding is not lit up as New when the Library first sees it, since it was already read.
+    func testALectureOpenedBeforeTheLibrarySawItIsNotNewLater() {
+        var tracker = seeded([])
+        let fresh = note("s", state: "ready", startedHoursAfterSeed: 2)
+        tracker.markSeen(fresh)
+        tracker.observe([fresh], now: seedDay.addingTimeInterval(5 * 3600))
+        XCTAssertFalse(tracker.isChanged(fresh))
+    }
+
+    /// Opened before it was observed, then regenerated: the new notes are New again.
+    func testARegenerationAfterAnOpenBeforeObserveIsNew() {
+        var tracker = seeded([])
+        let fresh = note("s", state: "ready", startedHoursAfterSeed: 2)
+        tracker.markSeen(fresh)
+        tracker.observe([fresh], now: seedDay.addingTimeInterval(5 * 3600))
+        tracker.observe([note("s", state: nil, startedHoursAfterSeed: 2)], now: seedDay.addingTimeInterval(6 * 3600))
+        tracker.observe([fresh], now: seedDay.addingTimeInterval(7 * 3600))
+        XCTAssertTrue(tracker.isChanged(fresh))
+    }
+
+    /// Opening a lecture still in progress records nothing: its notes are New when they arrive.
+    func testOpeningAnInProgressLectureBeforeObserveRecordsNothing() {
+        var tracker = seeded([])
+        tracker.markSeen(note("s", state: nil, startedHoursAfterSeed: 2))
+        tracker.observe([note("s", state: nil, startedHoursAfterSeed: 2)], now: seedDay.addingTimeInterval(3 * 3600))
+        let done = note("s", state: "ready", startedHoursAfterSeed: 2)
+        tracker.observe([done], now: seedDay.addingTimeInterval(5 * 3600))
+        XCTAssertTrue(tracker.isChanged(done))
+    }
+
     func testTheTrackerSurvivesARoundTrip() throws {
         var tracker = seeded([note("a", state: nil)])
         tracker.observe([note("a", state: "ready")], now: seedDay)
