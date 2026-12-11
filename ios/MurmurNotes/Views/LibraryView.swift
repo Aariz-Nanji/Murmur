@@ -133,9 +133,9 @@ struct LibraryView: View {
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
-    /// Which lectures changed since they were last opened, backing the 10pt "New" dot. See
-    /// `NewNotesTracker`.
-    @State private var newNotes = NewNotesStore.load()
+    /// Which lectures changed since they were last opened, backing the 10pt "New" dot. Shared, so
+    /// a lecture opened from Search clears its dot too. See `NewNotesTracker`.
+    private let newNotes = NewNotes.shared
     /// Which reload may publish. One that finishes after a newer one began is dropped.
     @State private var reloadGate = ReloadGeneration()
     /// The server's last rows for each filter, shown when it cannot be asked.
@@ -625,7 +625,8 @@ struct LibraryView: View {
             meta: [CardMetaText.stamp(for: item.payload.startedAt)
                 + " · " + CaptureCardText.duration(seconds: item.payload.durationSeconds)],
             tint: tint,
-            treatment: .of(item, transcribingNow: transcribingProgress != nil && item.needsTranscription),
+            treatment: .of(item, transcribingNow: transcribingProgress != nil
+                && TranscribingMatch.isActive(item.payload.clientId, active: transcription.status?.clientId)),
             size: .wide
         )
         .contextMenu {
@@ -737,26 +738,18 @@ struct LibraryView: View {
 
     private func isChanged(_ capture: CaptureSummary) -> Bool {
         guard !isPreview else { return false }
-        return newNotes.isChanged(NewNotesStore.snapshot(capture))
+        return newNotes.isChanged(capture)
     }
 
     /// Called when the lecture screen appears, however it was opened.
     private func markSeen(_ capture: CaptureSummary) {
         guard !isPreview else { return }
-        var next = newNotes
-        next.markSeen(NewNotesStore.snapshot(capture))
-        guard next != newNotes else { return }
-        newNotes = next
-        NewNotesStore.save(next)
+        newNotes.markSeen(capture)
     }
 
     private func observeNewNotes(_ captures: [CaptureSummary]) {
         guard !isPreview else { return }
-        var next = newNotes
-        next.observe(captures.map(NewNotesStore.snapshot), now: Date())
-        guard next != newNotes else { return }
-        newNotes = next
-        NewNotesStore.save(next)
+        newNotes.observe(captures)
     }
 
     /// The server's last rows for `filter`, or the loaded page of All narrowed to it — never
@@ -782,8 +775,10 @@ struct LibraryView: View {
             // Stop is shown — as its stage, in words, never as a percentage (user decision). When a
             // waiting card on screen is itself showing "transcribing" it carries this status on its
             // own; a queued row that only needs uploading does not, so it must not hide it.
-            if transcribingProgress != nil
-                && !contents.waiting.contains(where: { $0.needsTranscription }) {
+            if transcribingProgress != nil, TranscribingMatch.showsNotice(
+                waiting: contents.waiting.map(\.payload.clientId),
+                active: transcription.status?.clientId
+            ) {
                 transcribingNotice
             }
 
@@ -907,8 +902,9 @@ struct LibraryView: View {
         guard !isPreview else { return }
         // Every await below is a point where the user can change folders or another reload can
         // start. Only the newest reload publishes, and it publishes for the filter it asked about.
-        let generation = reloadGate.begin()
-        let requested = filter
+        let ticket = reloadGate.begin(for: filter)
+        let generation = ticket.generation
+        let requested = ticket.filter
         isLoading = true
         defer {
             if reloadGate.isCurrent(generation) {
@@ -923,7 +919,7 @@ struct LibraryView: View {
         // Read into a local and held, rather than assigned to state here. One reload, one change
         // to the rows — see `show(_:)`.
         let allPending = await CaptureCoordinator.shared.pendingUploads()
-        guard reloadGate.isCurrent(generation) else { return }
+        guard reloadGate.mayPublish(ticket, filter: filter) else { return }
         let pending = allPending.filter { Self.matches($0, filter: requested) }
 
         // Re-read here rather than once at launch: the user can leave for Settings, download the
@@ -957,7 +953,7 @@ struct LibraryView: View {
                 NoteQueueNudger.shared.nudge()
             }
 
-            guard reloadGate.isCurrent(generation) else { return }
+            guard reloadGate.mayPublish(ticket, filter: filter) else { return }
 
             // The selected folder can be deleted from the sheet, or from another device. Its
             // recordings were *not* deleted — they are unfiled now — so falling back to All shows
@@ -983,7 +979,7 @@ struct LibraryView: View {
             allWaiting = allPending
             show(LibraryContents(waiting: pending, captures: loadedCaptures))
         } catch {
-            guard reloadGate.isCurrent(generation) else { return }
+            guard reloadGate.mayPublish(ticket, filter: filter) else { return }
             // Deliberately keeps this filter's rows from its last good load: a failed refresh
             // should leave what the user was reading rather than blanking a library. The outbox
             // was read locally and did not fail, so that half is still worth showing.
@@ -1105,6 +1101,13 @@ struct LibraryView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.updateCapture(id: capture.id, CaptureUpdate.file(filing))
+            // Every cached filter that held the lecture before the move is now wrong about it.
+            // `.unchanged` never reaches here — `CaptureUpdate.file(_:)` refuses it.
+            let destination: FolderFilter = {
+                if case .folder(let id) = filing { return .folder(id) }
+                return .unfiled
+            }()
+            serverRows.invalidateAfterMove(where: { $0.id == capture.id }, to: destination, wider: .all)
             await settle(after: .fileCapture)
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
@@ -1428,24 +1431,52 @@ private struct LibraryError: Equatable {
     let message: String
 }
 
-/// Where the "New" dot's `NewNotesTracker` is kept between launches, and how a capture maps onto
-/// it.
-private enum NewNotesStore {
+/// The app's one "New" dot state: a `NewNotesTracker` kept between launches.
+///
+/// Shared rather than Library state so any screen that opens a lecture can clear its dot. The
+/// Library clears it from `CaptureCard`; another screen that pushes `CaptureDetailView` needs
+/// only `.onAppear { NewNotes.shared.markSeen(capture) }` on it.
+@MainActor
+@Observable
+final class NewNotes {
+    static let shared = NewNotes()
+
     private static let key = "murmur.library.newNotesTracker"
+    private var tracker: NewNotesTracker
 
-    static func load() -> NewNotesTracker {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let tracker = try? JSONDecoder().decode(NewNotesTracker.self, from: data)
-        else { return NewNotesTracker() }
-        return tracker
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.key),
+           let saved = try? JSONDecoder().decode(NewNotesTracker.self, from: data) {
+            tracker = saved
+        } else {
+            tracker = NewNotesTracker()
+        }
     }
 
-    static func save(_ tracker: NewNotesTracker) {
-        guard let data = try? JSONEncoder().encode(tracker) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+    func isChanged(_ capture: CaptureSummary) -> Bool {
+        tracker.isChanged(Self.snapshot(capture))
     }
 
-    static func snapshot(_ capture: CaptureSummary) -> NoteSnapshot {
+    func markSeen(_ capture: CaptureSummary) {
+        var next = tracker
+        next.markSeen(Self.snapshot(capture))
+        commit(next)
+    }
+
+    func observe(_ captures: [CaptureSummary]) {
+        var next = tracker
+        next.observe(captures.map(Self.snapshot), now: Date())
+        commit(next)
+    }
+
+    private func commit(_ next: NewNotesTracker) {
+        guard next != tracker else { return }
+        tracker = next
+        guard let data = try? JSONEncoder().encode(next) else { return }
+        UserDefaults.standard.set(data, forKey: Self.key)
+    }
+
+    private static func snapshot(_ capture: CaptureSummary) -> NoteSnapshot {
         NoteSnapshot(
             id: capture.id,
             startedAt: capture.startedAt,
