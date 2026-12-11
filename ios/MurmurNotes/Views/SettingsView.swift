@@ -383,7 +383,7 @@ private struct RecordingsPrivacyPage: View {
     private var host: String { DeviceEnrolment.baseURL.host() ?? "your server" }
 
     var body: some View {
-        SettingsPageScaffold(title: "How Murmur handles your recordings") {
+        SettingsPageScaffold(title: "Your recordings") {
             VStack(alignment: .leading, spacing: 12) {
                 step("mic", "Recording",
                      "Murmur records audio to a file on this iPhone.")
@@ -507,7 +507,7 @@ private struct ServerPage: View {
                     DriveInfoRow(text: registrationLine)
                     RowDivider()
                     rowLayout {
-                        Text("Lectures waiting to upload")
+                        Text("Recordings waiting to upload")
                             .murmurText(.row)
                             .foregroundStyle(theme.palette.ink)
                             .fixedSize(horizontal: false, vertical: true)
@@ -582,7 +582,7 @@ private struct DeviceKeyPage: View {
                         Text(UIDevice.current.name)
                             .murmurText(.row)
                             .foregroundStyle(theme.palette.ink)
-                        Text("This iPhone's key is kept in the Keychain. Murmur uses it to talk to Murmur’s server.")
+                        Text("This iPhone's key is kept in the Keychain. Murmur uses it to talk to your server.")
                             .murmurText(.footnote)
                             .foregroundStyle(theme.palette.inkQuiet)
                             .fixedSize(horizontal: false, vertical: true)
@@ -600,7 +600,7 @@ private struct DeviceKeyPage: View {
                 .padding(.top, 4)
 
                 GroupFootnote(
-                    "Your lectures stay on the server. Anything still waiting to upload is lost."
+                    "Your recordings stay on the server. Anything still waiting to upload is lost."
                 )
             }
         }
@@ -625,9 +625,9 @@ private struct DeviceKeyPage: View {
         case .some(0), .none:
             return "Everything on this phone has reached the server."
         case .some(1):
-            return "One lecture has not finished uploading. It is only on this phone, and forgetting the key means it can't be sent. Cancel, connect to a network, and let it upload first."
+            return "One recording has not finished uploading. It is only on this phone, and forgetting the key means it can't be sent. Cancel, connect to a network, and let it upload first."
         case .some(let count):
-            return "\(count) lectures have not finished uploading. They are only on this phone, and forgetting the key means they can't be sent. Cancel, connect to a network, and let them upload first."
+            return "\(count) recordings have not finished uploading. They are only on this phone, and forgetting the key means they can't be sent. Cancel, connect to a network, and let them upload first."
         }
     }
 }
