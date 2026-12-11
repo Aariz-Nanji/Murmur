@@ -114,6 +114,122 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertFalse(cache.rows(for: .all, wider: .all, belongs: belongs).contains(p1))
     }
 
+    // MARK: - Changes outdate reloads in flight (review 3)
+
+    private typealias Loads = LibraryLoads<Filter, Row>
+    private let p1 = Row(id: "p1", folder: "physics")
+    private let p2 = Row(id: "p2", folder: "physics")
+    private let c1 = Row(id: "c1", folder: "chemistry")
+
+    private func cached(_ loads: Loads, _ filter: Filter) -> [Row] {
+        loads.rows(for: filter, wider: .all, belongs: belongs)
+    }
+
+    /// The reviewer's race. Physics is reloading when p1's move to Chemistry is confirmed. The
+    /// reload's answer was read before the move; it must not come back on screen or into the
+    /// cache, where a failed refresh would find it.
+    func testAReloadBegunBeforeAMoveCannotPublishOrCacheAfterIt() {
+        var loads = Loads()
+        let first = loads.begin(for: .folder("physics"))
+        XCTAssertTrue(loads.publish([p1, p2], for: first, filter: .folder("physics")))
+
+        let preMove = loads.begin(for: .folder("physics"))
+        loads.commit(.moved(where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all))
+
+        XCTAssertFalse(loads.mayPublish(preMove, filter: .folder("physics")))
+        XCTAssertFalse(loads.publish([p1, p2], for: preMove, filter: .folder("physics")))
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+    }
+
+    /// The outdated reload is still the one the screen is waiting for, so it asks again. Dropping
+    /// it would leave the spinner up with nothing in flight.
+    func testAReloadOutdatedByAChangeRestartsUnlessSuperseded() {
+        var loads = Loads()
+        let preMove = loads.begin(for: .folder("physics"))
+        XCTAssertFalse(loads.mustRestart(preMove, filter: .folder("physics")))
+        loads.commit(.moved(where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all))
+        XCTAssertTrue(loads.mustRestart(preMove, filter: .folder("physics")))
+        // The chip moved on: that filter's own reload reads instead.
+        XCTAssertFalse(loads.mustRestart(preMove, filter: .all))
+
+        let again = loads.begin(for: .folder("physics"))
+        XCTAssertFalse(loads.mustRestart(preMove, filter: .folder("physics")))
+        XCTAssertTrue(loads.isNewest(again))
+        XCTAssertTrue(loads.publish([p2], for: again, filter: .folder("physics")))
+        XCTAssertFalse(loads.mustRestart(again, filter: .folder("physics")))
+    }
+
+    /// A delete is confirmed while a reload that still lists the lecture is on its way back.
+    func testAReloadBegunBeforeADeleteCannotBringTheRowBack() {
+        var loads = Loads()
+        let first = loads.begin(for: .all)
+        loads.publish([p1, p2, c1], for: first, filter: .all)
+
+        let preDelete = loads.begin(for: .all)
+        loads.commit(.removed(where: { $0.id == "p1" }))
+
+        XCTAssertFalse(loads.publish([p1, p2, c1], for: preDelete, filter: .all))
+        XCTAssertEqual(cached(loads, .all), [p2, c1])
+    }
+
+    /// A rename, new notes, an upload, a folder edit: the cache keeps its rows, but an answer
+    /// read before the change is not published over it.
+    func testAReloadBegunBeforeAnEditCannotPublishAfterIt() {
+        var loads = Loads()
+        let first = loads.begin(for: .all)
+        loads.publish([p1], for: first, filter: .all)
+
+        let preEdit = loads.begin(for: .all)
+        loads.commit(.edited)
+
+        XCTAssertFalse(loads.publish([p2], for: preEdit, filter: .all))
+        XCTAssertTrue(loads.mustRestart(preEdit, filter: .all))
+        XCTAssertEqual(cached(loads, .all), [p1])
+    }
+
+    /// Physics is deleted: its lectures are unfiled now, and nothing says which they were. No
+    /// cached filter can be trusted — Physics is gone, No folder lacks them, All files them in
+    /// a folder that does not exist.
+    func testDeletingAFolderLeavesNoCachedRowsAndOutdatesReloads() {
+        var loads = Loads()
+        for (filter, rows) in [(Filter.folder("physics"), [p1, p2]), (.unfiled, []), (.all, [p1, p2, c1])] {
+            let ticket = loads.begin(for: filter)
+            loads.publish(rows, for: ticket, filter: filter)
+        }
+
+        let preDelete = loads.begin(for: .all)
+        loads.commit(.refiledUnknownRows)
+
+        XCTAssertFalse(loads.publish([p1, p2, c1], for: preDelete, filter: .all))
+        XCTAssertEqual(cached(loads, .folder("physics")), [])
+        XCTAssertEqual(cached(loads, .unfiled), [])
+        XCTAssertEqual(cached(loads, .all), [])
+    }
+
+    /// The folder list read on its own after a delete: if another change is confirmed before it
+    /// answers, the answer predates that change and must not replace a newer list.
+    func testAFolderReadIsOutdatedByALaterChange() {
+        var loads = Loads()
+        let mark = loads.changeMark
+        XCTAssertTrue(loads.isUnchanged(since: mark))
+        loads.commit(.edited)
+        XCTAssertFalse(loads.isUnchanged(since: mark))
+        XCTAssertTrue(loads.isUnchanged(since: loads.changeMark))
+    }
+
+    /// Rows reach the cache only with a ticket that may publish: not an older reload's, and not
+    /// one for a filter the screen has left.
+    func testOnlyAPublishableTicketWritesTheCache() {
+        var loads = Loads()
+        let older = loads.begin(for: .all)
+        let newer = loads.begin(for: .all)
+        XCTAssertFalse(loads.publish([p1], for: older, filter: .all))
+        XCTAssertFalse(loads.publish([p1], for: newer, filter: .folder("chemistry")))
+        XCTAssertEqual(cached(loads, .all), [])
+        XCTAssertTrue(loads.publish([p2], for: newer, filter: .all))
+        XCTAssertEqual(cached(loads, .all), [p2])
+    }
+
     // MARK: - Offline errors (finding 2)
 
     func testAPlainURLErrorOfflineIsOffline() {

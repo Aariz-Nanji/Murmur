@@ -14,6 +14,9 @@ import Foundation
 /// if Physics answers last, publishing it shows Physics' lectures under the Chemistry chip.
 struct ReloadGeneration: Equatable, Sendable {
     private(set) var current = 0
+    /// How many changes to the library have been confirmed. A reload that began before the
+    /// latest one asked the server too early to be believed.
+    private(set) var changes = 0
 
     mutating func begin() -> Int {
         current += 1
@@ -22,20 +25,39 @@ struct ReloadGeneration: Equatable, Sendable {
 
     func isCurrent(_ generation: Int) -> Bool { generation == current }
 
-    /// A reload's claim to publish: its generation and the filter it asked about.
+    /// A reload's claim to publish: its generation, the filter it asked about, and how many
+    /// changes had been confirmed when it began.
     struct Ticket<Filter: Hashable>: Equatable {
         let generation: Int
         let filter: Filter
+        let changes: Int
     }
 
     mutating func begin<Filter: Hashable>(for filter: Filter) -> Ticket<Filter> {
-        Ticket(generation: begin(), filter: filter)
+        Ticket(generation: begin(), filter: filter, changes: changes)
     }
 
-    /// Newest, *and* still about the filter on screen. The chip can change before the reload its
-    /// `onChange` starts has begun, so the generation alone is not enough.
+    /// A change was confirmed: no reload already in flight may publish what it fetched.
+    mutating func noteChange() {
+        changes += 1
+    }
+
+    /// Newest, still about the filter on screen, *and* begun after the last confirmed change.
+    /// The chip can change before the reload its `onChange` starts has begun, so the generation
+    /// alone is not enough; and a move, delete or rename can be confirmed while an older answer
+    /// is still on its way back, so the filter is not enough either.
     func mayPublish<Filter: Hashable>(_ ticket: Ticket<Filter>, filter: Filter) -> Bool {
-        isCurrent(ticket.generation) && ticket.filter == filter
+        isCurrent(ticket.generation) && ticket.filter == filter && ticket.changes == changes
+    }
+
+    /// The reload is still the one the screen is waiting for, but a change was confirmed after
+    /// it began: it must ask again rather than publish or give up. Giving up would leave nothing
+    /// in flight — the screen would keep its spinner and its old rows.
+    ///
+    /// False when a newer reload has begun or the filter has moved on: that reload (the filter's
+    /// `onChange` starts one) is the one that reads.
+    func mustRestart<Filter: Hashable>(_ ticket: Ticket<Filter>, filter: Filter) -> Bool {
+        isCurrent(ticket.generation) && ticket.filter == filter && ticket.changes != changes
     }
 }
 
@@ -90,6 +112,11 @@ struct FilteredRowCache<Filter: Hashable, Row> {
         }
     }
 
+    /// Forget every filter — after a change that refiles rows this phone cannot name.
+    mutating func removeEverything() {
+        rows.removeAll()
+    }
+
     /// The filter's own rows; failing that, the wider listing's rows that belong to it (only
     /// the loaded page of them, but never another filter's); failing that, nothing.
     func rows(
@@ -102,6 +129,93 @@ struct FilteredRowCache<Filter: Hashable, Row> {
             return all.filter { belongs($0, filter) }
         }
         return []
+    }
+}
+
+// MARK: - Reloads and the changes that outdate them, under one rule
+
+/// The Library's reload gate and its row cache, behind the two doors that keep them in step.
+///
+/// **A confirmed change goes through `commit`, and rows enter the cache through `publish`.**
+/// `commit` both corrects the cache and outdates every reload already in flight, so a reload
+/// that asked the server before a move, delete or rename cannot put its answer on screen or in
+/// the cache afterwards. Doing the two halves at separate call sites is how each was forgotten
+/// in turn: the cache was corrected after a move while the pre-move reload stayed free to
+/// publish, restoring the row and caching it again.
+struct LibraryLoads<Filter: Hashable, Row> {
+    typealias Ticket = ReloadGeneration.Ticket<Filter>
+
+    /// What the server has confirmed, in as much detail as the phone knows it.
+    enum Change {
+        /// A row is gone for good. It is dropped from every cached filter.
+        case removed(where: (Row) -> Bool)
+        /// A row changed folder. See `FilteredRowCache.invalidateAfterMove`.
+        case moved(where: (Row) -> Bool, to: Filter, wider: Filter)
+        /// Rows changed folder and the phone cannot say which (a folder was deleted and its
+        /// lectures became unfiled). Any cached filter may hold or lack them: all are dropped.
+        case refiledUnknownRows
+        /// Something a row or the folder list shows changed (a rename, new notes, an upload, a
+        /// folder made or edited) and no row changed filter. The cache keeps its rows — an
+        /// older title offline is better than an empty library — but no reload already in
+        /// flight may publish.
+        case edited
+    }
+
+    private var gate = ReloadGeneration()
+    private var cache = FilteredRowCache<Filter, Row>()
+
+    mutating func begin(for filter: Filter) -> Ticket {
+        gate.begin(for: filter)
+    }
+
+    /// Whether no newer reload has begun — the one that owns the loading indicator.
+    func isNewest(_ ticket: Ticket) -> Bool {
+        gate.isCurrent(ticket.generation)
+    }
+
+    func mayPublish(_ ticket: Ticket, filter: Filter) -> Bool {
+        gate.mayPublish(ticket, filter: filter)
+    }
+
+    func mustRestart(_ ticket: Ticket, filter: Filter) -> Bool {
+        gate.mustRestart(ticket, filter: filter)
+    }
+
+    /// The only way rows enter the cache: with a ticket that may still publish. Returns whether
+    /// they were taken.
+    @discardableResult
+    mutating func publish(_ rows: [Row], for ticket: Ticket, filter: Filter) -> Bool {
+        guard gate.mayPublish(ticket, filter: filter) else { return false }
+        cache.store(rows, for: ticket.filter)
+        return true
+    }
+
+    /// The only way a confirmed change is recorded.
+    mutating func commit(_ change: Change) {
+        // First and for every case: whatever is in flight asked before this change.
+        gate.noteChange()
+        switch change {
+        case .removed(let isRow):
+            cache.removeAll(where: isRow)
+        case .moved(let isRow, let destination, let wider):
+            cache.invalidateAfterMove(where: isRow, to: destination, wider: wider)
+        case .refiledUnknownRows:
+            cache.removeEverything()
+        case .edited:
+            break
+        }
+    }
+
+    /// A mark for a read that is not a reload (the folder list on its own): taken before
+    /// asking, checked with `isUnchanged(since:)` before using the answer.
+    var changeMark: Int { gate.changes }
+
+    func isUnchanged(since mark: Int) -> Bool {
+        gate.changes == mark
+    }
+
+    func rows(for filter: Filter, wider: Filter, belongs: (Row, Filter) -> Bool) -> [Row] {
+        cache.rows(for: filter, wider: wider, belongs: belongs)
     }
 }
 

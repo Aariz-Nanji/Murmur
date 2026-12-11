@@ -136,10 +136,10 @@ struct LibraryView: View {
     /// Which lectures changed since they were last opened, backing the 10pt "New" dot. Shared, so
     /// a lecture opened from Search clears its dot too. See `NewNotesTracker`.
     private let newNotes = NewNotes.shared
-    /// Which reload may publish. One that finishes after a newer one began is dropped.
-    @State private var reloadGate = ReloadGeneration()
-    /// The server's last rows for each filter, shown when it cannot be asked.
-    @State private var serverRows = FilteredRowCache<FolderFilter, CaptureSummary>()
+    /// Which reload may publish, and the server's last rows for each filter (shown when it
+    /// cannot be asked). One value, because a confirmed change has to correct the rows *and*
+    /// outdate the reloads in flight — see `LibraryLoads` and `settle(after:change:)`.
+    @State private var loads = LibraryLoads<FolderFilter, CaptureSummary>()
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -280,10 +280,19 @@ struct LibraryView: View {
         // Every mutation in this file publishes through the same broadcaster and lands here,
         // which is why none of them needs its own refresh path. The loop stays impossible because
         // `reload()` mutates nothing, so it publishes nothing.
+        //
+        // The event is recorded as a change the moment it arrives, and the reload is not awaited
+        // here. Awaiting it kept the next event waiting behind a whole server round trip, and the
+        // reload in flight — which had asked before that event's change — published and cached
+        // its answer meanwhile. A reload already in flight re-reads by itself once the change is
+        // recorded (see `reload`), so a burst of events is still one reload.
         .task {
             guard !isPreview else { return }
             for await _ in await SyncActivity.shared.events() {
-                await reload()
+                loads.commit(.edited)
+                if !isLoading {
+                    Task { await reload() }
+                }
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -755,7 +764,7 @@ struct LibraryView: View {
     /// The server's last rows for `filter`, or the loaded page of All narrowed to it — never
     /// another folder's rows.
     private func cachedRows(for filter: FolderFilter) -> [CaptureSummary] {
-        serverRows.rows(for: filter, wider: .all) { capture, filter in
+        loads.rows(for: filter, wider: .all) { capture, filter in
             switch filter {
             case .all: return true
             case .unfiled: return capture.folderId == nil
@@ -900,18 +909,31 @@ struct LibraryView: View {
     /// that costs a model call per turn.
     private func reload(pushingQueue: Bool = false) async {
         guard !isPreview else { return }
-        // Every await below is a point where the user can change folders or another reload can
-        // start. Only the newest reload publishes, and it publishes for the filter it asked about.
-        let ticket = reloadGate.begin(for: filter)
-        let generation = ticket.generation
-        let requested = ticket.filter
+        var ticket = loads.begin(for: filter)
         isLoading = true
-        defer {
-            if reloadGate.isCurrent(generation) {
-                isLoading = false
-                hasLoadedOnce = true
-            }
+        await load(ticket, pushingQueue: pushingQueue)
+        // A change was confirmed (a move, delete, rename, upload…) after this reload asked, so
+        // `load` published nothing. This is still the reload the screen is waiting for, so it
+        // asks again; returning would leave the spinner up and the old rows with nothing in
+        // flight. One more round per change, so it ends when the changes do.
+        while loads.mustRestart(ticket, filter: filter) {
+            ticket = loads.begin(for: filter)
+            await load(ticket, pushingQueue: pushingQueue)
         }
+        if loads.isNewest(ticket) {
+            isLoading = false
+            hasLoadedOnce = true
+        }
+    }
+
+    /// One attempt at a reload. Publishes only while `ticket` may: newest, for the filter on
+    /// screen, and begun after the last confirmed change.
+    private func load(
+        _ ticket: LibraryLoads<FolderFilter, CaptureSummary>.Ticket, pushingQueue: Bool
+    ) async {
+        // Every await below is a point where the user can change folders, another reload can
+        // start, or a change can be confirmed.
+        let requested = ticket.filter
 
         // Outbox recordings carry their own `filing` choice from when Record was tapped, so each
         // folder view shows the local recordings filed into it rather than hiding them until sync.
@@ -919,7 +941,7 @@ struct LibraryView: View {
         // Read into a local and held, rather than assigned to state here. One reload, one change
         // to the rows — see `show(_:)`.
         let allPending = await CaptureCoordinator.shared.pendingUploads()
-        guard reloadGate.mayPublish(ticket, filter: filter) else { return }
+        guard loads.mayPublish(ticket, filter: filter) else { return }
         let pending = allPending.filter { Self.matches($0, filter: requested) }
 
         // Re-read here rather than once at launch: the user can leave for Settings, download the
@@ -953,7 +975,7 @@ struct LibraryView: View {
                 NoteQueueNudger.shared.nudge()
             }
 
-            guard reloadGate.mayPublish(ticket, filter: filter) else { return }
+            guard loads.mayPublish(ticket, filter: filter) else { return }
 
             // The selected folder can be deleted from the sheet, or from another device. Its
             // recordings were *not* deleted — they are unfiled now — so falling back to All shows
@@ -974,12 +996,12 @@ struct LibraryView: View {
             // but keeping it in the same turn as the rows means there is one redraw rather than
             // two, and no window between them where a row names a folder the list no longer has.
             folders = loadedFolders
-            serverRows.store(loadedCaptures, for: requested)
+            loads.publish(loadedCaptures, for: ticket, filter: filter)
             observeNewNotes(loadedCaptures)
             allWaiting = allPending
             show(LibraryContents(waiting: pending, captures: loadedCaptures))
         } catch {
-            guard reloadGate.mayPublish(ticket, filter: filter) else { return }
+            guard loads.mayPublish(ticket, filter: filter) else { return }
             // Deliberately keeps this filter's rows from its last good load: a failed refresh
             // should leave what the user was reading rather than blanking a library. The outbox
             // was read locally and did not fail, so that half is still worth showing.
@@ -1006,9 +1028,15 @@ struct LibraryView: View {
     /// A failure keeps the folders already loaded rather than emptying them. An empty folder list
     /// would take away the filter menu's contents and the "Move to folder" submenu over a network
     /// blip, which is a bigger lie than a count that is one out.
+    ///
+    /// An answer that a later change overtook is dropped: it was read before that change, and
+    /// the change's own re-read (this function again, or a reload) is the one to believe.
     private func reloadFolders() async {
         guard let client = makeClient() else { return }
-        folders = (try? await client.listFolders()) ?? folders
+        let mark = loads.changeMark
+        guard let loaded = try? await client.listFolders() else { return }
+        guard loads.isUnchanged(since: mark) else { return }
+        folders = loaded
     }
 
     /// Put new contents on screen — **the only place the rows change.**
@@ -1032,7 +1060,17 @@ struct LibraryView: View {
     /// One place, driven by the table in `LibraryAction`, so the dangerous combination — putting
     /// the rows right locally *and* asking for them to be re-read — cannot be assembled by
     /// accident at a call site. That combination is what crashed the app.
-    private func settle(after action: LibraryAction) async {
+    ///
+    /// **Also the one place a confirmed change is recorded**, and it is recorded first, with no
+    /// `await` before it: `loads.commit` corrects the cached rows and outdates every reload
+    /// already in flight, so one that asked the server before the change cannot put its answer
+    /// back on screen or into the cache. Call this straight after the server confirms. `change`
+    /// is what the caller knows about the rows; the folder screens know only the action.
+    private func settle(
+        after action: LibraryAction,
+        change: LibraryLoads<FolderFilter, CaptureSummary>.Change? = nil
+    ) async {
+        loads.commit(change ?? Self.change(for: action))
         if action.refresh.rows {
             // Through the broadcaster rather than by calling `reload()` here, so that anything
             // else listening learns at the same moment. The subscriber below turns it into
@@ -1042,6 +1080,18 @@ struct LibraryView: View {
         }
         if action.refresh.folders {
             await reloadFolders()
+        }
+    }
+
+    /// What an action does to the rows when the caller can say no more than which action it was.
+    private static func change(
+        for action: LibraryAction
+    ) -> LibraryLoads<FolderFilter, CaptureSummary>.Change {
+        switch action {
+        // Rows changed folder, and which rows is not known here.
+        case .deleteFolder, .fileCapture: return .refiledUnknownRows
+        // No row changed filter. `deleteCapture` always arrives with its own `.removed`.
+        case .renameCapture, .createFolder, .editFolder, .deleteCapture: return .edited
         }
     }
 
@@ -1079,7 +1129,7 @@ struct LibraryView: View {
             // request carries no `folderId` key, and a rename that sent `folderId: null` would
             // unfile the recording it renamed with nothing on screen to say so.
             try await client.updateCapture(id: capture.id, CaptureUpdate.rename(to: wanted))
-            await settle(after: .renameCapture)
+            await settle(after: .renameCapture, change: .edited)
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t rename lecture")
         }
@@ -1107,8 +1157,10 @@ struct LibraryView: View {
                 if case .folder(let id) = filing { return .folder(id) }
                 return .unfiled
             }()
-            serverRows.invalidateAfterMove(where: { $0.id == capture.id }, to: destination, wider: .all)
-            await settle(after: .fileCapture)
+            await settle(
+                after: .fileCapture,
+                change: .moved(where: { $0.id == capture.id }, to: destination, wider: .all)
+            )
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
         }
@@ -1139,9 +1191,10 @@ struct LibraryView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.deleteCapture(id: capture.id)
-            serverRows.removeAll { $0.id == capture.id }
             show(contents.removingCapture(id: capture.id))
-            await settle(after: .deleteCapture)
+            // Drops the row from every cached filter, and makes a reload that still lists it ask
+            // again instead of bringing it back.
+            await settle(after: .deleteCapture, change: .removed(where: { $0.id == capture.id }))
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t delete lecture")
             // A delete that failed may have failed because the row was already gone. Looking
