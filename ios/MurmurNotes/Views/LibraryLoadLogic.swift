@@ -112,6 +112,13 @@ struct FilteredRowCache<Filter: Hashable, Row> {
         }
     }
 
+    /// Replace a row wherever it is cached — after a rename, which changes no row's filter.
+    mutating func replace(where isRow: (Row) -> Bool, with rewritten: (Row) -> Row) {
+        for key in rows.keys {
+            rows[key] = rows[key]?.map { isRow($0) ? rewritten($0) : $0 }
+        }
+    }
+
     /// Forget every filter — after a change that refiles rows this phone cannot name.
     mutating func removeEverything() {
         rows.removeAll()
@@ -154,6 +161,9 @@ struct LibraryLoads<Filter: Hashable, Row> {
         /// Rows changed folder and the phone cannot say which (a folder was deleted and its
         /// lectures became unfiled). Any cached filter may hold or lack them: all are dropped.
         case refiledUnknownRows
+        /// A row shows something else and the phone knows what (a rename). No row changed
+        /// filter: it is rewritten in place wherever it is cached.
+        case rewritten(where: (Row) -> Bool, as: (Row) -> Row)
         /// Something a row or the folder list shows changed (a rename, new notes, an upload, a
         /// folder made or edited) and no row changed filter. The cache keeps its rows — an
         /// older title offline is better than an empty library — but no reload already in
@@ -163,6 +173,8 @@ struct LibraryLoads<Filter: Hashable, Row> {
 
     private var gate = ReloadGeneration()
     private var cache = FilteredRowCache<Filter, Row>()
+    /// How far into `CaptureMutations` this cache has read. See `catchUp(with:)`.
+    private var cursor = 0
 
     mutating func begin(for filter: Filter) -> Ticket {
         gate.begin(for: filter)
@@ -201,6 +213,8 @@ struct LibraryLoads<Filter: Hashable, Row> {
             cache.invalidateAfterMove(where: isRow, to: destination, wider: wider)
         case .refiledUnknownRows:
             cache.removeEverything()
+        case .rewritten(let isRow, let rewritten):
+            cache.replace(where: isRow, with: rewritten)
         case .edited:
             break
         }
@@ -219,55 +233,91 @@ struct LibraryLoads<Filter: Hashable, Row> {
     }
 }
 
-// MARK: - Moves and deletes confirmed on the lecture screen
+// MARK: - Changes confirmed on another screen
 
-/// A move or delete the server confirmed somewhere other than the Library — the lecture screen —
-/// with what the Library needs to correct its offline cache. `SyncActivity`'s `.capturesChanged`
-/// only says "look again", and is lossy by design; on its own the Library could record it only as
-/// `.edited`, which keeps the moved or deleted row in every cached filter.
+/// A change to one lecture that the server confirmed somewhere other than the cache that holds
+/// its row — on the lecture screen — with what that cache needs to correct itself.
+/// `SyncActivity`'s `.capturesChanged` only says "look again", and is lossy by design; on its own
+/// a cache could record it only as `.edited`, which keeps a moved or deleted row where it was.
 enum CaptureMutation: Equatable, Sendable {
     /// Filed into `toFolderId`, or unfiled when nil.
     case moved(captureId: String, toFolderId: String?)
     case removed(captureId: String)
+    case renamed(captureId: String, title: String)
+
+    var captureId: String {
+        switch self {
+        case .moved(let id, _), .removed(let id), .renamed(let id, _): return id
+        }
+    }
 }
 
-/// Where the lecture screen leaves its confirmed mutations for the Library, which takes them all
-/// on its next `SyncActivity` event. Not lossy: every mutation is kept until taken.
+/// The log of those changes, in the order they were confirmed, for this run of the app.
+///
+/// **Read with a cursor, never emptied.** Each cache (the Library's `LibraryLoads`, Search's
+/// `SearchSnapshot`) keeps its own position and reads everything after it, immediately before it
+/// serves cached rows or takes a fetched answer. So nothing depends on a `SyncActivity` event
+/// arriving: a change confirmed while a screen's event task was not running, or between two of
+/// its events, is applied the next time that screen reads. And one reader cannot take a change
+/// away from another, which a mailbox emptied by its first reader did.
+///
+/// Grows by one small value per move, delete or rename made by hand, so it is not trimmed.
 @MainActor
 final class CaptureMutations {
     static let shared = CaptureMutations()
 
-    private var pending: [CaptureMutation] = []
-    /// Every lecture whose delete was confirmed this session, for Search (which does not `take`).
-    private(set) var removedIds: Set<String> = []
+    private var log: [CaptureMutation] = []
 
     init() {}
 
     func post(_ mutation: CaptureMutation) {
-        pending.append(mutation)
-        if case .removed(let id) = mutation { removedIds.insert(id) }
+        log.append(mutation)
     }
 
-    /// Every mutation posted since the last call, oldest first.
-    func take() -> [CaptureMutation] {
-        defer { pending = [] }
-        return pending
+    /// Every mutation posted at or after `cursor`, oldest first, and the cursor to read from
+    /// next time. A new reader starts at 0.
+    func read(from cursor: Int) -> (mutations: [CaptureMutation], next: Int) {
+        (Array(log.dropFirst(max(0, cursor))), log.count)
     }
 }
 
 extension LibraryLoads {
     /// A mutation from another screen, through the same `.moved` / `.removed` policy the
-    /// Library's own moves and deletes use.
+    /// Library's own moves and deletes use. `edit` gives the row as the mutation leaves it.
     mutating func commit(
         _ mutation: CaptureMutation, id: @escaping (Row) -> String,
-        filter: (String?) -> Filter, wider: Filter
+        filter: (String?) -> Filter, wider: Filter,
+        edit: @escaping (Row, CaptureMutation) -> Row = { row, _ in row }
     ) {
         switch mutation {
         case .moved(let captureId, let folderId):
             commit(.moved(where: { id($0) == captureId }, to: filter(folderId), wider: wider))
         case .removed(let captureId):
             commit(.removed(where: { id($0) == captureId }))
+        case .renamed(let captureId, _):
+            commit(.rewritten(where: { id($0) == captureId }, as: { edit($0, mutation) }))
         }
+    }
+
+    /// Commit everything in `log` this cache has not read yet. Returns whether there was any.
+    ///
+    /// **Call before every read of the cache and before every `publish`** — `LibraryView` does it
+    /// in the one function its reloads ask "may I publish?" through. Each mutation outdates the
+    /// reloads in flight like any other `commit`, so a reload that finds one asks again and then
+    /// reads rows that are already corrected.
+    @MainActor
+    @discardableResult
+    mutating func catchUp(
+        with log: CaptureMutations, id: @escaping (Row) -> String,
+        filter: (String?) -> Filter, wider: Filter,
+        edit: @escaping (Row, CaptureMutation) -> Row = { row, _ in row }
+    ) -> Bool {
+        let unread = log.read(from: cursor)
+        cursor = unread.next
+        for mutation in unread.mutations {
+            commit(mutation, id: id, filter: filter, wider: wider, edit: edit)
+        }
+        return !unread.mutations.isEmpty
     }
 }
 

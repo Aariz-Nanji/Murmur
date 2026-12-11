@@ -21,9 +21,9 @@ struct SearchView: View {
     /// Recordings still on this phone: matched by title only, and labelled so.
     let waiting: [QueuedCapture]
     let isOffline: Bool
-    /// The whole library, fetched once when the screen opens (the library may be showing one
-    /// folder). Falls back to `localCaptures` when the server cannot be reached.
-    let loadAll: () async -> [CaptureSummary]
+    /// The whole library (the library may be showing one folder), or nil when the server cannot
+    /// be reached. See `SearchSnapshot`.
+    let loadAll: () async -> [CaptureSummary]?
     /// Pre-filled text, for the debug gallery's results page. Nil in the app.
     var initialQuery: String? = nil
 
@@ -91,14 +91,17 @@ struct SearchView: View {
                     .onAppear { NewNotes.shared.markSeen(lecture.capture) }
             }
         }
-        .task { await refetch() }
-        // A lecture changed (renamed, moved, deleted, new notes) while Search is open, or its
-        // detail screen closed: look again, so Search does not offer what is no longer there.
+        // The first fetch, then one whenever a lecture changed (renamed, moved, deleted, new
+        // notes) while Search is open or its detail screen closed, so Search does not offer what
+        // is no longer there. The fetch is not awaited here: an event that arrives while one is
+        // running must be recorded at once, or that fetch's answer is taken as current.
         .task {
-            for await _ in await SyncActivity.shared.events() { await refetch() }
+            let events = await SyncActivity.shared.events()
+            lookAgain()
+            for await _ in events { lookAgain() }
         }
         .onChange(of: opened) { _, now in
-            if now == nil { Task { await refetch() } }
+            if now == nil { lookAgain() }
         }
         .task(id: query) {
             // Debounce: results follow the typing 150ms behind, so a fast typist is not shown a
@@ -113,14 +116,28 @@ struct SearchView: View {
         }
     }
 
-    /// Fetch the whole library again. A deletion confirmed on a lecture screen is applied first,
-    /// so it is gone even if this fetch fails; an answer overtaken by a newer fetch is dropped.
-    private func refetch() async {
-        everything.noteRemoved(CaptureMutations.shared.removedIds)
-        let ticket = everything.beginFetch()
-        let fetched = await loadAll()
-        everything.noteRemoved(CaptureMutations.shared.removedIds)
-        everything.publish(fetched, for: ticket)
+    /// What lecture screens confirmed since Search last read `CaptureMutations`.
+    private func absorbMutations() {
+        everything.catchUp(with: .shared) { $0.applying($1) }
+    }
+
+    /// Something changed: fetch the whole library again, unless a fetch is running (it will find
+    /// its answer outdated and ask again itself).
+    private func lookAgain() {
+        absorbMutations()
+        guard let ticket = everything.invalidate() else { return }
+        Task { await refetch(ticket) }
+    }
+
+    /// A failed fetch leaves the last good rows; an answer a change overtook is asked for again.
+    private func refetch(_ first: SearchSnapshot<CaptureSummary>.Ticket) async {
+        var ticket = first
+        while true {
+            let fetched = await loadAll()
+            absorbMutations()
+            guard everything.publish(fetched, for: ticket) == .outdated else { return }
+            ticket = everything.beginFetch()
+        }
     }
 
     // MARK: - The field
@@ -699,5 +716,23 @@ struct FlowLayout: Layout {
             widest = max(widest, x - spacing)
         }
         return (CGSize(width: widest, height: y + lineHeight), origins, sizes)
+    }
+}
+
+extension CaptureSummary {
+    /// This row as a change confirmed on this phone leaves it. A removal leaves nothing to show
+    /// and is the caller's to drop.
+    func applying(_ mutation: CaptureMutation) -> CaptureSummary {
+        var title = title, folderId = folderId
+        switch mutation {
+        case .renamed(_, let renamed): title = renamed
+        case .moved(_, let destination): folderId = destination
+        case .removed: break
+        }
+        return CaptureSummary(
+            id: id, type: type, title: title, startedAt: startedAt,
+            durationSeconds: durationSeconds, status: status, hasNotes: hasNotes,
+            noteFailure: noteFailure, noteSummary: noteSummary, folderId: folderId
+        )
     }
 }

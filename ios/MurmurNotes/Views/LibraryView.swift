@@ -297,15 +297,15 @@ struct LibraryView: View {
         // recorded (see `reload`), so a burst of events is still one reload.
         .task {
             guard !isPreview else { return }
-            for await _ in await SyncActivity.shared.events() {
-                // Moves and deletes made on the lecture screen, with the row and destination, so
-                // the offline cache is corrected as for the Library's own (`file`, `delete`).
-                for mutation in CaptureMutations.shared.take() {
-                    loads.commit(
-                        mutation, id: \.id,
-                        filter: { $0.map(FolderFilter.folder) ?? .unfiled }, wider: .all
-                    )
-                }
+            let events = await SyncActivity.shared.events()
+            // This task stops while the screen is away and the stream is future events only, so
+            // a move, delete or rename confirmed on a lecture screen meanwhile was announced to
+            // nobody. `CaptureMutations` kept it: apply it now, and look again.
+            if absorbMutations(), !isLoading {
+                Task { await reload() }
+            }
+            for await _ in events {
+                absorbMutations()
                 loads.commit(.edited)
                 if !isLoading {
                     Task { await reload() }
@@ -778,6 +778,26 @@ struct LibraryView: View {
         newNotes.observe(captures)
     }
 
+    /// Commit what other screens confirmed since this one last read `CaptureMutations`: moves,
+    /// deletes and renames made on a lecture screen, with the row and destination, so the
+    /// offline cache is corrected as for the Library's own (`file`, `delete`, `commitRename`).
+    @discardableResult
+    private func absorbMutations() -> Bool {
+        loads.catchUp(
+            with: .shared, id: \.id,
+            filter: { $0.map(FolderFilter.folder) ?? .unfiled }, wider: .all,
+            edit: { $0.applying($1) }
+        )
+    }
+
+    /// `loads.mayPublish`, after `absorbMutations()` — the one question `load` asks before it
+    /// shows fetched or cached rows. A mutation found here outdates `ticket`, so `reload` asks
+    /// again and the rows it then reads are corrected.
+    private func mayPublish(_ ticket: LibraryLoads<FolderFilter, CaptureSummary>.Ticket) -> Bool {
+        absorbMutations()
+        return loads.mayPublish(ticket, filter: filter)
+    }
+
     /// The server's last rows for `filter`, or the loaded page of All narrowed to it — never
     /// another folder's rows.
     private func cachedRows(for filter: FolderFilter) -> [CaptureSummary] {
@@ -958,7 +978,7 @@ struct LibraryView: View {
         // Read into a local and held, rather than assigned to state here. One reload, one change
         // to the rows — see `show(_:)`.
         let allPending = await CaptureCoordinator.shared.pendingUploads()
-        guard loads.mayPublish(ticket, filter: filter) else { return }
+        guard mayPublish(ticket) else { return }
         let pending = allPending.filter { Self.matches($0, filter: requested) }
 
         // Re-read here rather than once at launch: the user can leave for Settings, download the
@@ -992,7 +1012,7 @@ struct LibraryView: View {
                 NoteQueueNudger.shared.nudge()
             }
 
-            guard loads.mayPublish(ticket, filter: filter) else { return }
+            guard mayPublish(ticket) else { return }
 
             // The selected folder can be deleted from the sheet, or from another device. Its
             // recordings were *not* deleted — they are unfiled now — so falling back to All shows
@@ -1018,7 +1038,7 @@ struct LibraryView: View {
             allWaiting = allPending
             show(LibraryContents(waiting: pending, captures: loadedCaptures))
         } catch {
-            guard loads.mayPublish(ticket, filter: filter) else { return }
+            guard mayPublish(ticket) else { return }
             // Deliberately keeps this filter's rows from its last good load: a failed refresh
             // should leave what the user was reading rather than blanking a library. The outbox
             // was read locally and did not fail, so that half is still worth showing.
@@ -1113,10 +1133,11 @@ struct LibraryView: View {
     }
 
     /// Every lecture the server will list, whatever the filter on screen — what search looks
-    /// through. Falls back to what is already loaded when the server cannot be reached.
-    private func loadEverythingForSearch() async -> [CaptureSummary] {
-        guard !isPreview, let client = makeClient() else { return contents.captures }
-        return (try? await client.listCaptures(in: .all)) ?? contents.captures
+    /// through. Nil when the server cannot be reached: the rows on screen may be one folder's,
+    /// and Search must not take them for the whole library (it has them as `localCaptures`).
+    private func loadEverythingForSearch() async -> [CaptureSummary]? {
+        guard !isPreview, let client = makeClient() else { return nil }
+        return try? await client.listCaptures(in: .all)
     }
 
     private func makeClient() -> MurmurAPIClient? {
@@ -1146,7 +1167,11 @@ struct LibraryView: View {
             // request carries no `folderId` key, and a rename that sent `folderId: null` would
             // unfile the recording it renamed with nothing on screen to say so.
             try await client.updateCapture(id: capture.id, CaptureUpdate.rename(to: wanted))
-            await settle(after: .renameCapture, change: .edited)
+            let renamed = CaptureMutation.renamed(captureId: capture.id, title: wanted)
+            await settle(
+                after: .renameCapture,
+                change: .rewritten(where: { $0.id == capture.id }, as: { $0.applying(renamed) })
+            )
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t rename lecture")
         }

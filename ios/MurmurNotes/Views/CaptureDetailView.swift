@@ -1681,7 +1681,9 @@ struct CaptureDetailView: View {
     /// the notes and the transcript from appearing.
     private func loadFolders() async {
         guard let client = makeClient() else { return }
-        folders = (try? await client.listFolders()) ?? []
+        // A failed read keeps the folders already loaded; an empty list would say there are none.
+        guard let loaded = try? await client.listFolders() else { return }
+        folders = loaded
     }
 
     private func commitRename() async {
@@ -1690,7 +1692,11 @@ struct CaptureDetailView: View {
             // `.rename(to:)` and nothing hand-built: it is what guarantees the request carries no
             // `folderId` key at all, and a rename that sent `folderId: null` would take this
             // recording out of its folder with nothing on screen to say so.
-            try await client.updateCapture(id: summary.id, CaptureUpdate.rename(to: renamedTitle))
+            let update = try CaptureUpdate.rename(to: renamedTitle)
+            try await client.updateCapture(id: summary.id, update)
+            if let title = update.title {
+                CaptureMutations.shared.post(.renamed(captureId: summary.id, title: title))
+            }
             await SyncActivity.shared.publish(.capturesChanged)
             await reload()
         } catch {
@@ -1716,6 +1722,8 @@ struct CaptureDetailView: View {
             let created = try await client.createFolder(
                 name: intent.name, tint: intent.tint.tint, subject: intent.subject
             )
+            // The folder exists whether or not the move below succeeds.
+            await SyncActivity.shared.publish(.capturesChanged)
             await loadFolders()
             await file(into: created.id)
         } catch {

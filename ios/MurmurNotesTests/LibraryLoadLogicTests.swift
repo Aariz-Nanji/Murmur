@@ -5,7 +5,7 @@ import XCTest
 final class LibraryLoadLogicTests: XCTestCase {
 
     private enum Filter: Hashable { case all, unfiled, folder(String) }
-    private struct Row: Equatable { let id: String; let folder: String? }
+    private struct Row: Equatable { let id: String; let folder: String?; var title = "" }
 
     private func belongs(_ row: Row, _ filter: Filter) -> Bool {
         switch filter {
@@ -217,15 +217,103 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertEqual(cached(loads, .all), [p2, c1])
     }
 
-    /// Nothing posted is lost, however many arrive before the Library's next event, and each is
-    /// taken once.
+    // MARK: - The log is read with a cursor (follow-up review, finding 1)
+
     @MainActor
-    func testPostedMutationsAreTakenOnceInOrder() {
-        let box = CaptureMutations()
-        box.post(.moved(captureId: "p1", toFolderId: "chemistry"))
-        box.post(.removed(captureId: "p2"))
-        XCTAssertEqual(box.take(), [.moved(captureId: "p1", toFolderId: "chemistry"), .removed(captureId: "p2")])
-        XCTAssertEqual(box.take(), [])
+    private func catchUp(_ loads: inout Loads, with log: CaptureMutations) -> Bool {
+        loads.catchUp(
+            with: log, id: \.id, filter: { $0.map(Filter.folder) ?? .unfiled }, wider: .all,
+            edit: { row, mutation in
+                if case .renamed(_, let title) = mutation { return Row(id: row.id, folder: row.folder, title: title) }
+                return row
+            }
+        )
+    }
+
+    /// The Library's event task is not running when a delete is confirmed on the lecture screen,
+    /// so no `SyncActivity` event reaches it. The reload on its return is offline: it catches up
+    /// before it reads the cache, finds its ticket outdated, asks again, and the rows it then
+    /// serves do not hold the lecture.
+    @MainActor
+    func testAChangeConfirmedWithNoListenerIsAppliedBeforeTheNextOfflineRead() {
+        var loads = Loads()
+        let log = CaptureMutations()
+        loads.publish([p1, p2, c1], for: loads.begin(for: .all), filter: .all)
+        XCTAssertFalse(catchUp(&loads, with: log))
+
+        log.post(.removed(captureId: "p1"))
+        log.post(.moved(captureId: "p2", toFolderId: "chemistry"))
+
+        let onReturn = loads.begin(for: .all)
+        XCTAssertTrue(catchUp(&loads, with: log))
+        XCTAssertFalse(loads.mayPublish(onReturn, filter: .all))
+        XCTAssertTrue(loads.mustRestart(onReturn, filter: .all))
+        XCTAssertFalse(cached(loads, .all).contains(p1))
+        XCTAssertFalse(cached(loads, .all).contains(p2))
+
+        // The restarted attempt finds nothing new and may publish.
+        let again = loads.begin(for: .all)
+        XCTAssertFalse(catchUp(&loads, with: log))
+        XCTAssertTrue(loads.mayPublish(again, filter: .all))
+    }
+
+    /// A fetch is in flight when the change is confirmed, and no event arrives. Its answer still
+    /// lists the lecture; catching up before publishing refuses it.
+    @MainActor
+    func testAFetchedAnswerIsNotPublishedOverAChangeItHasNotRead() {
+        var loads = Loads()
+        let log = CaptureMutations()
+        let inFlight = loads.begin(for: .all)
+        log.post(.removed(captureId: "p1"))
+
+        _ = catchUp(&loads, with: log)
+        XCTAssertFalse(loads.publish([p1, p2], for: inFlight, filter: .all))
+        XCTAssertEqual(cached(loads, .all), [])
+    }
+
+    /// Two caches read the same log. Each gets every mutation, once, in order.
+    @MainActor
+    func testEveryReaderOfTheLogGetsEveryMutationOnce() {
+        let log = CaptureMutations()
+        log.post(.moved(captureId: "p1", toFolderId: "chemistry"))
+        log.post(.removed(captureId: "p2"))
+        let all: [CaptureMutation] = [.moved(captureId: "p1", toFolderId: "chemistry"), .removed(captureId: "p2")]
+
+        let first = log.read(from: 0)
+        let second = log.read(from: 0)
+        XCTAssertEqual(first.mutations, all)
+        XCTAssertEqual(second.mutations, all)
+        XCTAssertEqual(log.read(from: first.next).mutations, [])
+
+        log.post(.renamed(captureId: "c1", title: "Acids"))
+        XCTAssertEqual(log.read(from: first.next).mutations, [.renamed(captureId: "c1", title: "Acids")])
+        XCTAssertEqual(log.read(from: second.next).mutations, [.renamed(captureId: "c1", title: "Acids")])
+
+        var one = Loads(), two = Loads()
+        one.publish([p1, p2, c1], for: one.begin(for: .all), filter: .all)
+        two.publish([p2], for: two.begin(for: .folder("physics")), filter: .folder("physics"))
+        XCTAssertTrue(catchUp(&one, with: log))
+        XCTAssertTrue(catchUp(&two, with: log))
+        XCTAssertFalse(cached(one, .all).contains(p2))
+        XCTAssertEqual(cached(two, .folder("physics")), [])
+    }
+
+    /// A rename keeps the row in every cached filter, with its new title, and outdates reloads.
+    @MainActor
+    func testARenameFromTheLectureScreenRewritesTheCachedRow() {
+        var loads = Loads()
+        let log = CaptureMutations()
+        loads.publish([p1, p2], for: loads.begin(for: .folder("physics")), filter: .folder("physics"))
+        loads.publish([p1, p2, c1], for: loads.begin(for: .all), filter: .all)
+        let preRename = loads.begin(for: .all)
+
+        log.post(.renamed(captureId: "p1", title: "Optics"))
+        _ = catchUp(&loads, with: log)
+
+        let renamed = Row(id: "p1", folder: "physics", title: "Optics")
+        XCTAssertEqual(cached(loads, .folder("physics")), [renamed, p2])
+        XCTAssertEqual(cached(loads, .all), [renamed, p2, c1])
+        XCTAssertFalse(loads.mayPublish(preRename, filter: .all))
     }
 
     /// A rename, new notes, an upload, a folder edit: the cache keeps its rows, but an answer
