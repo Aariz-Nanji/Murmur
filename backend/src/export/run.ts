@@ -18,6 +18,15 @@ import { describeError, prepareRun } from '@/export/plan'
 import { driveFolderRefJson, ROOT_REF } from '@/export/destinations'
 import { userCapture, type ExportRequest } from '@/export/runs'
 
+/*
+ * Lock order (shared with `plan.ts` and `google/connection.ts`): the user's `google_connections`
+ * row, then `export_runs` rows (in id order when several), then `export_items` rows. A
+ * transaction may skip a level but never take an earlier one after a later one, and none is
+ * held across a Drive or OAuth call. Every change of a run's status that decides what happens
+ * to its items (cancel, retry, finish, reopening an item) holds that run's row lock while it
+ * reads the items, so two of them never act on each other's stale view.
+ */
+
 /**
  * Each `POST /api/exports/run` works for at most this long. The route's `maxDuration` is 60s:
  * no model call is involved, and a step that cannot finish in a minute is a fault to report.
@@ -319,15 +328,27 @@ export async function settleStrandedItems(db: DbClient, userId: string, runId?: 
   }).where(and(eq(exportItems.userId, userId), stranded, inArray(exportItems.runId, runsIn('failed'))))
 }
 
-/** Runs of this user's with nothing left to do become `finished`. */
+/**
+ * Runs of this user's with nothing left to do become `finished`. The runs are locked first (in id
+ * order) and the items checked in a later statement, so the check sees whatever a `retryRun` or
+ * `reopenItem` holding a run's lock committed: a single `update ... where not exists` would
+ * re-check the run row after waiting for its lock but read the items from its older snapshot,
+ * and could finish a run whose items had just been reopened.
+ */
 async function finishIdleRuns(db: DbClient, userId: string): Promise<void> {
-  await db.update(exportRuns).set({
-    status: 'finished', finishedAt: new Date(), updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
-  }).where(and(
-    eq(exportRuns.userId, userId), eq(exportRuns.status, 'running'),
-    sql`not exists (select 1 from ${exportItems} where ${exportItems.runId} = ${exportRuns.id}
-      and ${exportItems.status} in ('pending', 'running'))`,
-  ))
+  await db.transaction(async (tx) => {
+    const locked = await tx.select({ id: exportRuns.id }).from(exportRuns)
+      .where(and(eq(exportRuns.userId, userId), eq(exportRuns.status, 'running')))
+      .orderBy(asc(exportRuns.id)).for('update')
+    if (locked.length === 0) return
+    await tx.update(exportRuns).set({
+      status: 'finished', finishedAt: new Date(), updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
+    }).where(and(
+      inArray(exportRuns.id, locked.map((r) => r.id)), eq(exportRuns.status, 'running'),
+      sql`not exists (select 1 from ${exportItems} where ${exportItems.runId} = ${exportRuns.id}
+        and ${exportItems.status} in ('pending', 'running'))`,
+    ))
+  })
 }
 
 async function workableCount(db: DbClient, userId: string): Promise<number> {
@@ -549,43 +570,46 @@ export async function retryRun(db: DbClient, userId: string, runId: string, item
   if (!run) return { ok: false, status: 404, error: 'not_found' }
   if (itemIds && !itemIds.every(isUuid)) return { ok: false, status: 404, error: 'not_found' }
 
-  // A cancelled run is final: its failed items stay failed. Checked under the run's lock, so a
-  // cancel cannot land between the check and the reset and leave the reset items pending.
-  await db.transaction(async (tx) => {
-    const status = await lockedRunStatus(tx, run.id, userId)
-    if (status === null || status === 'cancelled') return
-    await tx.update(exportItems).set({
-      status: 'pending', attempts: 0, errorCode: null, nextAttemptAt: new Date(), updatedAt: new Date(),
-      version: sql`${exportItems.version} + 1`,
-    }).where(and(
-      eq(exportItems.runId, run.id), eq(exportItems.userId, userId), eq(exportItems.status, 'failed'),
-      itemIds && itemIds.length ? inArray(exportItems.id, itemIds) : undefined,
-    ))
-  })
-
-  const [open] = await db.select({ n: sql<number>`count(*)::int` }).from(exportItems).where(and(
-    eq(exportItems.runId, run.id), eq(exportItems.userId, userId), inArray(exportItems.status, ['pending', 'running']),
-  ))
-  let next: ExportRunRow['status'] | null = null
-  if (run.status === 'failed' && !run.plan) next = 'pending'
-  else if ((run.status === 'failed' || run.status === 'finished') && (open?.n ?? 0) > 0) next = 'running'
-  if (next) {
-    try {
-      await db.update(exportRuns).set({
-        status: next, errorCode: null, finishedAt: null, updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
-      }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId), eq(exportRuns.status, run.status)))
-    } catch (error) {
-      // Reopening a bulk run while another bulk run is active trips the one-active-bulk index.
-      const e = error as { code?: string; cause?: { code?: string } }
-      if (e?.code === '23505' || e?.cause?.code === '23505') {
-        const [other] = await db.select({ id: exportRuns.id }).from(exportRuns).where(and(
-          eq(exportRuns.userId, userId), eq(exportRuns.kind, 'bulk'), ne(exportRuns.id, run.id),
-          notInArray(exportRuns.status, ['finished', 'failed', 'cancelled']),
-        )).limit(1)
-        return { ok: false, status: 409, error: 'export_in_progress', runId: other?.id }
+  // One transaction under the run's row lock: the next status is decided from the run as it is
+  // now, not as it was read above, and the reset and the reopen commit together or not at all.
+  // `finishIdleRuns` takes the same lock, so a drain cannot finish the run in between; a reopen
+  // the one-active-bulk index refuses rolls the reset back, so no item is left pending under a
+  // run nothing will work. A cancelled run is final: its failed items stay failed.
+  try {
+    await db.transaction(async (tx) => {
+      const [locked] = await tx.select().from(exportRuns)
+        .where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId))).limit(1).for('update')
+      if (!locked || locked.status === 'cancelled') return
+      await tx.update(exportItems).set({
+        status: 'pending', attempts: 0, errorCode: null, nextAttemptAt: new Date(), updatedAt: new Date(),
+        version: sql`${exportItems.version} + 1`,
+      }).where(and(
+        eq(exportItems.runId, run.id), eq(exportItems.userId, userId), eq(exportItems.status, 'failed'),
+        itemIds && itemIds.length ? inArray(exportItems.id, itemIds) : undefined,
+      ))
+      const [open] = await tx.select({ n: sql<number>`count(*)::int` }).from(exportItems).where(and(
+        eq(exportItems.runId, run.id), eq(exportItems.userId, userId), inArray(exportItems.status, ['pending', 'running']),
+      ))
+      let next: ExportRunRow['status'] | null = null
+      if (locked.status === 'failed' && !locked.plan) next = 'pending'
+      else if ((locked.status === 'failed' || locked.status === 'finished') && (open?.n ?? 0) > 0) next = 'running'
+      if (next) {
+        await tx.update(exportRuns).set({
+          status: next, errorCode: null, finishedAt: null, updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
+        }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId)))
       }
-      throw error
+    })
+  } catch (error) {
+    // Reopening a bulk run while another bulk run is active trips the one-active-bulk index.
+    const e = error as { code?: string; cause?: { code?: string } }
+    if (e?.code === '23505' || e?.cause?.code === '23505') {
+      const [other] = await db.select({ id: exportRuns.id }).from(exportRuns).where(and(
+        eq(exportRuns.userId, userId), eq(exportRuns.kind, 'bulk'), ne(exportRuns.id, run.id),
+        notInArray(exportRuns.status, ['finished', 'failed', 'cancelled']),
+      )).limit(1)
+      return { ok: false, status: 409, error: 'export_in_progress', runId: other?.id }
     }
+    throw error
   }
   const fresh = await runFor(db, userId, run.id)
   return { ok: true, run: await summarise(db, fresh!) }
