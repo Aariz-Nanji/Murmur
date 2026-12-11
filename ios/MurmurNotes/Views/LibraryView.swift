@@ -22,6 +22,7 @@ struct LibraryView: View {
     @State private var remoteLink = RecordingRemote.Link()
     @State private var isRecording = false
     @State private var error: LibraryError?
+    @Environment(\.openURL) private var openURL
     /// What is being transcribed on this phone, and how far along. Design §4 requires progress be
     /// shown: transcription of a 90-minute lecture takes a couple of minutes even at ~50× real
     /// time, and a Stop button that appears to do nothing for that long reads as a crash.
@@ -245,7 +246,15 @@ struct LibraryView: View {
             error?.title ?? "Couldn’t finish that",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
         ) {
-            Button("OK") { error = nil }
+            if error?.opensSettings == true {
+                Button(MicrophoneDeniedAlert.openSettings) {
+                    error = nil
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                Button("Not now", role: .cancel) { error = nil }
+            } else {
+                Button("OK") { error = nil }
+            }
         } message: {
             Text(error?.message ?? "")
         }
@@ -1280,6 +1289,14 @@ struct LibraryView: View {
 
         do {
             try recorder.start(type: .lecture)
+        } catch AudioRecorderService.RecordingError.microphoneDenied {
+            // Trying again cannot help while the permission is off; say so and offer Settings.
+            self.error = LibraryError(
+                title: MicrophoneDeniedAlert.title,
+                message: MicrophoneDeniedAlert.message,
+                opensSettings: true
+            )
+            return
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t start recording")
             return
@@ -1482,6 +1499,8 @@ struct LibraryView: View {
 private struct LibraryError: Equatable {
     let title: String
     let message: String
+    /// The alert offers to open Murmur's page in the Settings app (the microphone is off).
+    var opensSettings = false
 }
 
 /// The app's one "New" dot state: a `NewNotesTracker` kept between launches.

@@ -254,6 +254,20 @@ enum OfflineErrors {
     }
 }
 
+// MARK: - Recording refused for the microphone
+
+/// What the Library says when `AudioRecorderService.start` refuses with `.microphoneDenied`.
+///
+/// Not the generic "Couldn’t start recording · Try again in a moment": trying again cannot help
+/// while the permission is off. It names the microphone, says where to turn it on, and offers to
+/// open Settings. The wording matches `RecordingRemote.RemoteError.microphoneDenied`, which the
+/// Action Button and Shortcuts show for the same refusal.
+enum MicrophoneDeniedAlert {
+    static let title = "Microphone turned off"
+    static let message = "Murmur can’t record without the microphone. You can turn it on in Settings."
+    static let openSettings = "Open Settings"
+}
+
 // MARK: - The "New" dot
 
 /// What the "New" dot needs to know about one lecture.

@@ -350,4 +350,19 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertTrue(restored.isChanged(note("a", state: "ready")))
         XCTAssertEqual(restored, tracker)
     }
+
+    // MARK: - Microphone turned off
+
+    /// A denied microphone gets its own words, not the generic "Try again in a moment", and
+    /// says the same thing the Action Button's refusal says.
+    func testTheMicrophoneDeniedAlertNamesTheMicrophoneAndSettings() {
+        XCTAssertEqual(MicrophoneDeniedAlert.title, "Microphone turned off")
+        XCTAssertTrue(MicrophoneDeniedAlert.message.contains("microphone"))
+        XCTAssertTrue(MicrophoneDeniedAlert.message.contains("Settings"))
+        XCTAssertFalse(MicrophoneDeniedAlert.message.contains("Try again"))
+        XCTAssertEqual(
+            MicrophoneDeniedAlert.message.replacingOccurrences(of: "\u{2019}", with: "'"),
+            "Murmur can't record without the microphone. You can turn it on in Settings."
+        )
+    }
 }
