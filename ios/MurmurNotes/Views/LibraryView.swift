@@ -139,8 +139,11 @@ struct LibraryView: View {
     private let newNotes = NewNotes.shared
     /// Which reload may publish, and the server's last rows for each filter (shown when it
     /// cannot be asked). One value, because a confirmed change has to correct the rows *and*
-    /// outdate the reloads in flight — see `LibraryLoads` and `settle(after:change:)`.
+    /// outdate the reloads in flight — see `LibraryLoads` and `settle(after:mutation:)`.
     @State private var loads = LibraryLoads<FolderFilter, CaptureSummary>()
+    /// `loads.readTo` when `load` last put rows on screen: `contents.captures` reflects every
+    /// logged mutation below it. Search applies the rest to those rows; see `SearchSnapshot.pool`.
+    @State private var contentsReadTo: Int?
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -219,6 +222,7 @@ struct LibraryView: View {
             SearchView(
                 folders: folders,
                 localCaptures: contents.captures,
+                localReadTo: contentsReadTo,
                 waiting: allWaiting,
                 isOffline: isOffline,
                 loadAll: { await loadEverythingForSearch() }
@@ -991,6 +995,7 @@ struct LibraryView: View {
         // and the server half is this filter's own cached rows, not whatever was last on screen.
         guard !isOffline, let client = makeClient() else {
             allWaiting = allPending
+            contentsReadTo = loads.readTo
             show(LibraryContents(waiting: pending, captures: cachedRows(for: requested)))
             return
         }
@@ -1036,6 +1041,7 @@ struct LibraryView: View {
             loads.publish(loadedCaptures, for: ticket, filter: filter)
             observeNewNotes(loadedCaptures)
             allWaiting = allPending
+            contentsReadTo = loads.readTo
             show(LibraryContents(waiting: pending, captures: loadedCaptures))
         } catch {
             guard mayPublish(ticket) else { return }
@@ -1043,6 +1049,7 @@ struct LibraryView: View {
             // should leave what the user was reading rather than blanking a library. The outbox
             // was read locally and did not fail, so that half is still worth showing.
             allWaiting = allPending
+            contentsReadTo = loads.readTo
             show(LibraryContents(waiting: pending, captures: cachedRows(for: requested)))
             if !Self.isCancellation(error) && !isOffline && !Self.isOfflineError(error) {
                 self.error = Self.plainError(for: error, title: "Couldn’t update lectures")
@@ -1103,11 +1110,19 @@ struct LibraryView: View {
     /// already in flight, so one that asked the server before the change cannot put its answer
     /// back on screen or into the cache. Call this straight after the server confirms. `change`
     /// is what the caller knows about the rows; the folder screens know only the action.
-    private func settle(
-        after action: LibraryAction,
-        change: LibraryLoads<FolderFilter, CaptureSummary>.Change? = nil
-    ) async {
-        loads.commit(change ?? Self.change(for: action))
+    ///
+    /// A move, delete or rename of one lecture is given as `mutation` and goes through
+    /// `CaptureMutations`, the log the lecture screen posts to, rather than straight into the
+    /// cache: the log is drained in order, so a change this screen confirms now is applied after
+    /// one a lecture screen confirmed earlier and this screen had not read yet.
+    private func settle(after action: LibraryAction, mutation: CaptureMutation? = nil) async {
+        absorbMutations()
+        if let mutation {
+            CaptureMutations.shared.post(mutation)
+            absorbMutations()
+        } else {
+            loads.commit(Self.change(for: action))
+        }
         if action.refresh.rows {
             // Through the broadcaster rather than by calling `reload()` here, so that anything
             // else listening learns at the same moment. The subscriber below turns it into
@@ -1127,7 +1142,8 @@ struct LibraryView: View {
         switch action {
         // Rows changed folder, and which rows is not known here.
         case .deleteFolder, .fileCapture: return .refiledUnknownRows
-        // No row changed filter. `deleteCapture` always arrives with its own `.removed`.
+        // No row changed filter. The lecture actions arrive with a `mutation` and are not
+        // looked up here.
         case .renameCapture, .createFolder, .editFolder, .deleteCapture: return .edited
         }
     }
@@ -1166,11 +1182,11 @@ struct LibraryView: View {
             // `.rename(to:)`, never a hand-built `CaptureUpdate`: it is what guarantees this
             // request carries no `folderId` key, and a rename that sent `folderId: null` would
             // unfile the recording it renamed with nothing on screen to say so.
-            try await client.updateCapture(id: capture.id, CaptureUpdate.rename(to: wanted))
-            let renamed = CaptureMutation.renamed(captureId: capture.id, title: wanted)
+            let update = try CaptureUpdate.rename(to: wanted)
+            try await client.updateCapture(id: capture.id, update)
             await settle(
                 after: .renameCapture,
-                change: .rewritten(where: { $0.id == capture.id }, as: { $0.applying(renamed) })
+                mutation: .renamed(captureId: capture.id, title: update.title ?? wanted)
             )
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t rename lecture")
@@ -1195,13 +1211,13 @@ struct LibraryView: View {
             try await client.updateCapture(id: capture.id, CaptureUpdate.file(filing))
             // Every cached filter that held the lecture before the move is now wrong about it.
             // `.unchanged` never reaches here — `CaptureUpdate.file(_:)` refuses it.
-            let destination: FolderFilter = {
-                if case .folder(let id) = filing { return .folder(id) }
-                return .unfiled
+            let destination: String? = {
+                if case .folder(let id) = filing { return id }
+                return nil
             }()
             await settle(
                 after: .fileCapture,
-                change: .moved(where: { $0.id == capture.id }, to: destination, wider: .all)
+                mutation: .moved(captureId: capture.id, toFolderId: destination)
             )
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
@@ -1236,7 +1252,7 @@ struct LibraryView: View {
             show(contents.removingCapture(id: capture.id))
             // Drops the row from every cached filter, and makes a reload that still lists it ask
             // again instead of bringing it back.
-            await settle(after: .deleteCapture, change: .removed(where: { $0.id == capture.id }))
+            await settle(after: .deleteCapture, mutation: .removed(captureId: capture.id))
         } catch {
             self.error = Self.plainError(for: error, title: "Couldn’t delete lecture")
             // A delete that failed may have failed because the row was already gone. Looking

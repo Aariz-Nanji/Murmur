@@ -173,8 +173,13 @@ struct LibraryLoads<Filter: Hashable, Row> {
 
     private var gate = ReloadGeneration()
     private var cache = FilteredRowCache<Filter, Row>()
-    /// How far into `CaptureMutations` this cache has read. See `catchUp(with:)`.
-    private var cursor = 0
+    /// The next sequence number of `CaptureMutations` this cache will read; nil until its first
+    /// `catchUp(with:)`, which starts it at the log's end (the cache is empty then).
+    private var cursor: Int?
+
+    /// Every mutation numbered below this has been committed here. Rows this cache serves, or
+    /// rows fetched under a ticket that may publish, reflect all of them.
+    var readTo: Int { cursor ?? 0 }
 
     mutating func begin(for filter: Filter) -> Ticket {
         gate.begin(for: filter)
@@ -252,38 +257,88 @@ enum CaptureMutation: Equatable, Sendable {
     }
 }
 
-/// The log of those changes, in the order they were confirmed, for this run of the app.
+/// The log of every move, delete and rename of a lecture this phone had confirmed, from any
+/// screen, in the order they were confirmed. The one ordered owner: the lecture screen posts
+/// here, and so does the Library (`LibraryView.settle`) instead of committing to its own cache
+/// directly, so a cache never applies an older change after a newer one.
 ///
-/// **Read with a cursor, never emptied.** Each cache (the Library's `LibraryLoads`, Search's
-/// `SearchSnapshot`) keeps its own position and reads everything after it, immediately before it
-/// serves cached rows or takes a fetched answer. So nothing depends on a `SyncActivity` event
-/// arriving: a change confirmed while a screen's event task was not running, or between two of
-/// its events, is applied the next time that screen reads. And one reader cannot take a change
-/// away from another, which a mailbox emptied by its first reader did.
+/// What it guarantees (`LibraryLoadLogicTests`, "The log"):
 ///
-/// Grows by one small value per move, delete or rename made by hand, so it is not trimmed.
+///  * **Order.** Each mutation gets the next sequence number. A read returns them ascending.
+///  * **Read with a cursor, never taken.** A reader holds the number it will read next and gets
+///    everything from there; another reader's reads change nothing for it. A reader that keeps
+///    its cursor sees each mutation exactly once. Nothing depends on a `SyncActivity` event.
+///  * **Bounded.** At most `capacity` mutations are kept, the newest. A cursor older than the
+///    oldest kept gets `.expired`, never a partial list: that reader cannot know what it missed
+///    and must drop what it holds (`LibraryLoads` and `SearchSnapshot` do, in `catchUp`).
+///  * **One account.** `reset()` forgets everything and expires every cursor behind the end.
 @MainActor
 final class CaptureMutations {
     static let shared = CaptureMutations()
 
-    private var log: [CaptureMutation] = []
+    /// More than a person moves, renames and deletes between two reads of a live screen.
+    static let capacity = 128
+
+    enum Unread: Equatable {
+        /// Everything from the cursor on, oldest first, and the cursor to read from next time.
+        case mutations([CaptureMutation], next: Int)
+        /// Mutations the cursor had not read are gone. Start again from `next`, holding nothing.
+        case expired(next: Int)
+    }
+
+    private var kept: [CaptureMutation] = []
+    /// The sequence number of `kept[0]`; of the next post when `kept` is empty.
+    private var first = 0
 
     init() {}
 
+    /// The sequence number the next post will get. Where a reader holding nothing starts.
+    var end: Int { first + kept.count }
+
     func post(_ mutation: CaptureMutation) {
-        log.append(mutation)
+        kept.append(mutation)
+        let excess = kept.count - Self.capacity
+        if excess > 0 {
+            kept.removeFirst(excess)
+            first += excess
+        }
     }
 
-    /// Every mutation posted at or after `cursor`, oldest first, and the cursor to read from
-    /// next time. A new reader starts at 0.
-    func read(from cursor: Int) -> (mutations: [CaptureMutation], next: Int) {
-        (Array(log.dropFirst(max(0, cursor))), log.count)
+    func read(from cursor: Int) -> Unread {
+        guard cursor >= first else { return .expired(next: end) }
+        return .mutations(Array(kept.dropFirst(cursor - first)), next: end)
+    }
+
+    /// The account changed: none of this is the new one's.
+    func reset() {
+        first = end
+        kept = []
+    }
+}
+
+extension CaptureMutation {
+    /// `rows` as `mutations` leave them, in order. `edit` gives a row as a move or rename
+    /// leaves it; a removal drops it.
+    static func apply<Row>(
+        _ mutations: [CaptureMutation], to rows: [Row],
+        id: (Row) -> String, edit: (Row, CaptureMutation) -> Row
+    ) -> [Row] {
+        var rows = rows
+        for mutation in mutations {
+            switch mutation {
+            case .removed(let captureId):
+                rows.removeAll { id($0) == captureId }
+            case .moved(let captureId, _), .renamed(let captureId, _):
+                rows = rows.map { id($0) == captureId ? edit($0, mutation) : $0 }
+            }
+        }
+        return rows
     }
 }
 
 extension LibraryLoads {
-    /// A mutation from another screen, through the same `.moved` / `.removed` policy the
-    /// Library's own moves and deletes use. `edit` gives the row as the mutation leaves it.
+    /// One mutation from the log, through the `.moved` / `.removed` / `.rewritten` policy.
+    /// `edit` gives the row as the mutation leaves it.
     mutating func commit(
         _ mutation: CaptureMutation, id: @escaping (Row) -> String,
         filter: (String?) -> Filter, wider: Filter,
@@ -299,12 +354,16 @@ extension LibraryLoads {
         }
     }
 
-    /// Commit everything in `log` this cache has not read yet. Returns whether there was any.
+    /// Commit everything in `log` this cache has not read yet, in order, each once. Returns
+    /// whether anything changed.
     ///
-    /// **Call before every read of the cache and before every `publish`** — `LibraryView` does it
-    /// in the one function its reloads ask "may I publish?" through. Each mutation outdates the
-    /// reloads in flight like any other `commit`, so a reload that finds one asks again and then
-    /// reads rows that are already corrected.
+    /// **Call before every read of the cache, before every `publish`, and before every other
+    /// `commit`** — `LibraryView` does it in `mayPublish(_:)`, the one question its reloads ask,
+    /// and at the top of `settle`. Each mutation outdates the reloads in flight like any other
+    /// `commit`, so a reload that finds one asks again and then reads corrected rows.
+    ///
+    /// An expired cursor (see `CaptureMutations`) drops every cached row and outdates every
+    /// reload: what was missed is unknown, so nothing held may be served.
     @MainActor
     @discardableResult
     mutating func catchUp(
@@ -312,12 +371,22 @@ extension LibraryLoads {
         filter: (String?) -> Filter, wider: Filter,
         edit: @escaping (Row, CaptureMutation) -> Row = { row, _ in row }
     ) -> Bool {
-        let unread = log.read(from: cursor)
-        cursor = unread.next
-        for mutation in unread.mutations {
-            commit(mutation, id: id, filter: filter, wider: wider, edit: edit)
+        guard let from = cursor else {
+            cursor = log.end
+            return false
         }
-        return !unread.mutations.isEmpty
+        switch log.read(from: from) {
+        case .mutations(let unread, let next):
+            cursor = next
+            for mutation in unread {
+                commit(mutation, id: id, filter: filter, wider: wider, edit: edit)
+            }
+            return !unread.isEmpty
+        case .expired(let next):
+            cursor = next
+            commit(.refiledUnknownRows)
+            return true
+        }
     }
 }
 

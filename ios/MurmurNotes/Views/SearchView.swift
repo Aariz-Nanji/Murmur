@@ -18,6 +18,9 @@ struct SearchView: View {
     let folders: [Folder]
     /// What the library already has on screen, searched immediately.
     let localCaptures: [CaptureSummary]
+    /// How much of `CaptureMutations` `localCaptures` reflects (`LibraryView.contentsReadTo`), so
+    /// Search can apply the rest. Nil when the rows are not the Library's (the debug gallery).
+    var localReadTo: Int? = nil
     /// Recordings still on this phone: matched by title only, and labelled so.
     let waiting: [QueuedCapture]
     let isOffline: Bool
@@ -293,7 +296,9 @@ struct SearchView: View {
     // MARK: - Results
 
     private var pool: [CaptureSummary] {
-        let all = everything.pool(fallback: localCaptures)
+        let all = everything.pool(
+            fallback: localCaptures, reflecting: localReadTo, log: .shared, edit: { $0.applying($1) }
+        )
         guard let scope else { return all }
         return all.filter { $0.folderId == scope.id }
     }
@@ -471,7 +476,9 @@ struct SearchView: View {
             settled = ""
         }
         if let id = outcome.openLectureId,
-           let capture = everything.pool(fallback: localCaptures).first(where: { $0.id == id }) {
+           let capture = everything.pool(
+            fallback: localCaptures, reflecting: localReadTo, log: .shared, edit: { $0.applying($1) }
+        ).first(where: { $0.id == id }) {
             opened = OpenedLecture(capture: capture, query: outcome.openQuery ?? "")
         }
     }

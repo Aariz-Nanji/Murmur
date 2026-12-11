@@ -57,17 +57,26 @@ enum SearchFlow {
 
 /// The whole-library snapshot Search looks through, kept current while Search is open.
 ///
-/// Three rules, each one a way a wrong pool reached the screen:
+/// What it guarantees (`SearchFlowTests`, "The library snapshot"):
 ///
-///  * **Only a successful fetch of the whole library replaces the rows.** A fetch that failed
-///    says so (`nil`) and the last good rows stay; the Library's rows for the folder on screen
-///    are a fallback only until there is a first good answer, never a result.
-///  * **An answer asked before a change is not taken.** `invalidate()` and `apply(_:edit:)` are
-///    recorded while a fetch is running; that fetch's answer is `.outdated` and its caller asks
-///    again. A burst of changes during one fetch is one more fetch.
-///  * **What the server confirmed on this phone is applied at once**, from `CaptureMutations`:
-///    a delete is never offered again (not from a late answer, not from the fallback), and a
-///    move or rename rewrites the row, so they hold even if every later fetch fails.
+///  * **Only a successful fetch of the whole library, begun after the last known change, sets
+///    the rows.** `publish` takes nothing else.
+///  * **A failed fetch changes no row.** It ends that fetch and nothing more: the last good rows
+///    stay, and before there are any, the pool is the Library's rows (below).
+///  * **A change during a fetch is never dropped.** `invalidate()` and `catchUp` advance the
+///    revision at once. The fetch in flight then answers `.outdated` *whether it succeeded or
+///    failed*, and its caller fetches again; that attempt was begun after the change, so if it
+///    fails it is `.failed` and the loop ends. One extra fetch per burst of changes.
+///  * **One fetch loop at a time.** `invalidate()` hands out a ticket only when none is in
+///    flight; a ticket overtaken by a newer `beginFetch()` is `.superseded` and does nothing.
+///  * **What this phone confirmed is in the pool at once, each change once, in order.** The
+///    rows are rewritten from `CaptureMutations` by `catchUp`. The fallback is the Library's
+///    on-screen rows with every logged mutation they do not yet reflect applied on the way out
+///    (`pool`), so a move, rename or delete holds even if no fetch here ever succeeds.
+///  * **Nothing of unknown age is served.** If the log has dropped mutations the rows or the
+///    fallback had not had applied, the rows are forgotten (and fetched again) and the fallback
+///    is not used.
+///  * **Bounded.** It holds the rows and five integers; no history of its own.
 struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
     private(set) var rows: [Row]?
     private var generation = 0
@@ -75,9 +84,9 @@ struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
     private var revision = 0
     /// The generation of the fetch in flight, if there is one.
     private var fetching: Int?
-    private var removed: Set<String> = []
-    /// How far into `CaptureMutations` this snapshot has read.
-    private var cursor = 0
+    /// The next sequence number of `CaptureMutations` to apply to `rows`; nil until the first
+    /// `catchUp`, which starts it at the log's end (there are no rows then).
+    private var cursor: Int?
 
     struct Ticket: Equatable, Sendable {
         let generation: Int
@@ -87,9 +96,10 @@ struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
     enum Outcome: Equatable, Sendable {
         /// The rows are now the fetched ones.
         case taken
-        /// The fetch failed. The rows are what they were.
+        /// The fetch failed, and nothing changed while it ran. The rows are what they were.
         case failed
-        /// Something changed after the fetch began. Nothing taken: begin again.
+        /// Something changed after the fetch began. Nothing taken, whatever it answered: begin
+        /// again.
         case outdated
         /// A newer fetch has begun. Nothing taken, and nothing to do.
         case superseded
@@ -104,7 +114,7 @@ struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
 
     /// Something changed and nothing says what (a `SyncActivity` event, a lecture screen
     /// closing). Returns the ticket for the fetch the caller must now make, or nil when one is
-    /// already running: that one will find its answer outdated and ask again.
+    /// already running: that one will answer `.outdated` and its caller asks again.
     mutating func invalidate() -> Ticket? {
         revision += 1
         return fetching == nil ? beginFetch() : nil
@@ -115,35 +125,52 @@ struct SearchSnapshot<Row: Identifiable> where Row.ID == String {
     mutating func publish(_ fetched: [Row]?, for ticket: Ticket) -> Outcome {
         guard ticket.generation == generation else { return .superseded }
         fetching = nil
-        guard let fetched else { return .failed }
+        // Before looking at the answer: a change that arrived while this fetch ran was told
+        // "the one in flight will ask again", and that holds when the fetch failed too.
         guard ticket.revision == revision else { return .outdated }
-        rows = fetched.filter { !removed.contains($0.id) }
+        guard let fetched else { return .failed }
+        rows = fetched
         return .taken
     }
 
-    /// A change the server confirmed. `edit` gives the row as a move or rename leaves it.
-    mutating func apply(_ mutation: CaptureMutation, edit: (Row, CaptureMutation) -> Row) {
-        revision += 1
-        switch mutation {
-        case .removed(let id):
-            removed.insert(id)
-            rows?.removeAll { $0.id == id }
-        case .moved(let id, _), .renamed(let id, _):
-            rows = rows?.map { $0.id == id ? edit($0, mutation) : $0 }
+    /// Apply everything in `log` not yet applied to the rows, in order, each once. Call before
+    /// a fetch begins and before its answer is published. `edit` gives a row as a move or
+    /// rename leaves it.
+    @MainActor
+    mutating func catchUp(with log: CaptureMutations, edit: (Row, CaptureMutation) -> Row) {
+        guard let from = cursor else {
+            cursor = log.end
+            return
+        }
+        switch log.read(from: from) {
+        case .mutations(let unread, let next):
+            cursor = next
+            guard !unread.isEmpty else { return }
+            revision += 1
+            rows = rows.map { CaptureMutation.apply(unread, to: $0, id: \.id, edit: edit) }
+        case .expired(let next):
+            cursor = next
+            revision += 1
+            rows = nil
         }
     }
 
-    /// Apply everything in `log` this snapshot has not read yet. Call before a fetch begins and
-    /// before its answer is published.
+    /// What to search: the snapshot when there is one. Until then `fallback`, the Library's
+    /// rows, which reflect every logged mutation numbered below `reflecting` (nil: they are not
+    /// the Library's, use them as they are); the rest of the log is applied here. Nothing, if
+    /// the log no longer has all of the rest.
     @MainActor
-    mutating func catchUp(with log: CaptureMutations, edit: (Row, CaptureMutation) -> Row) {
-        let unread = log.read(from: cursor)
-        cursor = unread.next
-        for mutation in unread.mutations { apply(mutation, edit: edit) }
-    }
-
-    /// What to search: the snapshot when there is one, else `fallback`, minus confirmed deletions.
-    func pool(fallback: [Row]) -> [Row] {
-        (rows ?? fallback).filter { !removed.contains($0.id) }
+    func pool(
+        fallback: [Row], reflecting: Int?, log: CaptureMutations,
+        edit: (Row, CaptureMutation) -> Row
+    ) -> [Row] {
+        if let rows { return rows }
+        guard let reflecting else { return fallback }
+        switch log.read(from: reflecting) {
+        case .mutations(let unread, _):
+            return CaptureMutation.apply(unread, to: fallback, id: \.id, edit: edit)
+        case .expired:
+            return []
+        }
     }
 }
