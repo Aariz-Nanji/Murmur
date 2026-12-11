@@ -425,55 +425,102 @@ export async function drainExports(
  * (`STRANDED_AFTER_MS`) has expired, exactly as the next drain would have, and settles the
  * leftovers of cancelled and failed runs nobody is reading.
  *
- * Users are taken longest-untouched first and share the budget, so one large export cannot
- * starve the rest; whatever is left is picked up by the next sweep. One user's failure is logged
- * and does not stop the others.
+ * Fairness. A pass is a round-robin of single steps: each user in turn gets one step (one run
+ * prepared, or one item exported), then goes to the back of the queue, until the time is used up
+ * or nobody has anything due. So no user can take more than one step more than another in a
+ * pass, however large their export. The queue starts with the user whose export was worked
+ * least recently (the latest `updated_at` among their workable runs and those runs' items, which
+ * every prepare and every claim moves forward), so when a pass is too short to reach everyone,
+ * the next pass starts with those it missed. One user's failure is logged, ends that user's
+ * turns for this pass, and does not stop the others.
+ *
+ * Budget. No step starts with less than `itemReserveMs` left, so a pass overruns `budgetMs` by
+ * at most the part of one step that the reserve does not cover, as a drain does.
+ *
+ * Returns how many users got a turn, the steps done, the workable runs left, the users whose
+ * step threw, and the users with work that this pass did not reach at all.
  *
  * Nothing schedules this yet: see `handleSweepExports`.
  */
 export async function sweepExports(
   deps: ExportDeps, opts: { budgetMs?: number; itemReserveMs?: number } = {},
-): Promise<{ users: number; steps: number; active: number; errors: number }> {
+): Promise<{ users: number; steps: number; active: number; errors: number; unreached: number }> {
   const db = deps.db
   const deadline = Date.now() + (opts.budgetMs ?? EXPORT_DRAIN_BUDGET_MS)
   const reserve = opts.itemReserveMs ?? ITEM_RESERVE_MS
 
+  const lastWorked = sql`greatest(max(${exportRuns.updatedAt}), max(${exportItems.updatedAt}))`
   const workable = await db.select({ userId: exportRuns.userId }).from(exportRuns)
+    .leftJoin(exportItems, eq(exportItems.runId, exportRuns.id))
     .where(inArray(exportRuns.status, [...WORKABLE_RUN_STATUSES]))
-    .groupBy(exportRuns.userId).orderBy(sql`min(${exportRuns.updatedAt})`)
+    .groupBy(exportRuns.userId).orderBy(lastWorked, asc(exportRuns.userId))
   const unsettled = await db.selectDistinct({ userId: exportItems.userId }).from(exportItems)
     .innerJoin(exportRuns, eq(exportItems.runId, exportRuns.id))
     .where(and(inArray(exportRuns.status, ['cancelled', 'failed']), inArray(exportItems.status, ['pending', 'running'])))
 
-  const result = { users: 0, steps: 0, active: 0, errors: 0 }
-  const guarded = async (userId: string, work: () => Promise<void>) => {
+  const result = { users: 0, steps: 0, active: 0, errors: 0, unreached: 0 }
+  const guarded = async <T>(userId: string, work: () => Promise<T>): Promise<T | 'threw'> => {
     try {
-      await work()
+      return await work()
     } catch (error) {
       result.errors += 1
       console.error(`export sweep: user ${userId}: ${describeError(error)}`)
+      return 'threw'
     }
   }
   // Settling touches the database only, so it is done for everyone before any Drive work.
-  const draining = new Set(workable.map((r) => r.userId))
+  const queue = workable.map((r) => r.userId)
+  const queued = new Set(queue)
   for (const { userId } of unsettled) {
-    if (!draining.has(userId)) await guarded(userId, () => settleStrandedItems(db, userId))
+    if (!queued.has(userId)) await guarded(userId, () => settleStrandedItems(db, userId))
   }
-  for (const [i, { userId }] of workable.entries()) {
-    const left = deadline - Date.now()
-    if (left < reserve) {
-      result.active += workable.length - i
-      break
+
+  const reached = new Set<string>()
+  // A run whose prepare fails transiently goes back to `pending`; it is tried once per pass.
+  const prepared = new Set<string>()
+  while (queue.length > 0 && deadline - Date.now() >= reserve) {
+    const userId = queue.shift()!
+    reached.add(userId)
+    const stepped = await guarded(userId, () => sweepStep(deps, userId, prepared))
+    if (stepped === true) {
+      result.steps += 1
+      queue.push(userId)
     }
-    const share = Math.max(Math.floor(left / (workable.length - i)), reserve)
-    result.users += 1
+  }
+  for (const userId of reached) {
     await guarded(userId, async () => {
-      const drained = await drainExports(deps, userId, { budgetMs: share, itemReserveMs: reserve })
-      result.steps += drained.steps
-      result.active += drained.active
+      await settleStrandedItems(db, userId)
+      await finishIdleRuns(db, userId)
     })
   }
+  result.users = reached.size
+  result.unreached = queued.size - reached.size
+  const [left] = await db.select({ n: sql<number>`count(*)::int` }).from(exportRuns)
+    .where(inArray(exportRuns.status, [...WORKABLE_RUN_STATUSES]))
+  result.active = left?.n ?? 0
   return result
+}
+
+/** One step of one user's exports: a run prepared, else an item exported. False when nothing is due. */
+async function sweepStep(deps: ExportDeps, userId: string, prepared: Set<string>): Promise<boolean> {
+  const now = new Date()
+  const toPrepare = await deps.db.select().from(exportRuns).where(and(
+    eq(exportRuns.userId, userId),
+    or(
+      eq(exportRuns.status, 'pending'),
+      and(eq(exportRuns.status, 'preparing'), lt(exportRuns.updatedAt, new Date(now.getTime() - STRANDED_AFTER_MS))),
+    ),
+  )).orderBy(asc(exportRuns.createdAt))
+  const run = toPrepare.find((r) => !prepared.has(r.id))
+  if (run) {
+    prepared.add(run.id)
+    await prepareRun(deps, run)
+    return true
+  }
+  const item = await claimNextItem(deps.db, userId)
+  if (!item) return false
+  await advanceItem(deps, item)
+  return true
 }
 
 // --- JSON -------------------------------------------------------------------------------------

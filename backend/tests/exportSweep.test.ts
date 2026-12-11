@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { exportItems, exportRuns } from '@/db/schema'
 import type { Database } from '@/db/client'
+import { DriveError } from '@/google/drive'
 import type { FakeDriveClient } from '@/google/fakeDrive'
 import type { ExportDeps } from '@/export/deps'
 import { createRun } from '@/export/runs'
@@ -74,7 +75,7 @@ describe('the scheduled export sweep', () => {
 
   it('reclaims an item whose lease has expired and finishes the run, with no app asking', async () => {
     const run = await runWithDeadWorker(user, longAgo())
-    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 1, steps: 1, active: 0, errors: 0 })
+    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 1, steps: 1, active: 0, errors: 0, unreached: 0 })
     expect((await runRow(run.id)).status).toBe('finished')
     expect((await itemsOf(run.id))[0]).toMatchObject({ status: 'done', outcome: 'created' })
     expect(docs()).toHaveLength(1)
@@ -82,7 +83,7 @@ describe('the scheduled export sweep', () => {
 
   it('leaves an item alone while its lease is current: its worker may still be writing', async () => {
     const run = await runWithDeadWorker(user, new Date())
-    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 1, steps: 0, active: 1, errors: 0 })
+    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 1, steps: 0, active: 1, errors: 0, unreached: 0 })
     expect((await runRow(run.id)).status).toBe('running')
     expect((await itemsOf(run.id))[0].status).toBe('running')
     expect(docs()).toHaveLength(0)
@@ -94,7 +95,7 @@ describe('the scheduled export sweep', () => {
     const mine = await runWithDeadWorker(user, longAgo())
     const theirs = await runWithDeadWorker(other, longAgo())
 
-    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 2, steps: 2, active: 0, errors: 0 })
+    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 2, steps: 2, active: 0, errors: 0, unreached: 0 })
     expect((await runRow(mine.id)).status).toBe('finished')
     expect((await runRow(theirs.id)).status).toBe('finished')
     const creates = drive.calls.filter((c) => c.method === 'createDoc')
@@ -102,10 +103,104 @@ describe('the scheduled export sweep', () => {
     expect(creates.some((c) => c.accessToken.includes(other.userId))).toBe(true)
   })
 
+  describe('fairness and budget', () => {
+    const tokenUser = (token: string) => (token.includes(user.userId) ? 'mine' : 'theirs')
+    const createdFor = () => drive.calls.filter((c) => c.method === 'createDoc').map((c) => tokenUser(c.accessToken))
+
+    /** Two users, each with a prepared bulk run of `n` lectures; mine was created first. */
+    async function twoUsers(n: number) {
+      const other = await seedUser(db, 'Other')
+      await seedConnection(db, other.userId, { defaultFolder: { driveFolderId: 'drv-other', name: 'Other Notes' }, drive })
+      const runs: string[] = []
+      for (const who of [user, other]) {
+        for (let i = 0; i < n; i++) await seedLecture(db, { deviceId: who.deviceId })
+        const r = await createRun(deps, who.userId, who.deviceId, { kind: 'bulk', mode: 'mirror' })
+        if (!r.ok) throw new Error(r.error)
+        await prepareRun(deps, r.run)
+        runs.push(r.run.id)
+      }
+      return { other, mine: runs[0], theirs: runs[1] }
+    }
+
+    /** Every Doc upload takes `ms`, so a small budget fits exactly one step. */
+    function slowUploads(ms: number) {
+      const real = drive.createDoc.bind(drive)
+      drive.createDoc = async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, ms))
+        return real(...args)
+      }
+    }
+
+    it('a pass takes the users in turn, one step each, rather than one user to the end', async () => {
+      const { mine, theirs } = await twoUsers(3)
+      expect(await sweepExports(deps, SWEEP)).toEqual({ users: 2, steps: 6, active: 0, errors: 0, unreached: 0 })
+      const order = createdFor()
+      expect(order).toHaveLength(6)
+      for (let i = 0; i < 6; i += 2) expect([order[i], order[i + 1]].sort()).toEqual(['mine', 'theirs'])
+      expect((await runRow(mine)).status).toBe('finished')
+      expect((await runRow(theirs)).status).toBe('finished')
+    })
+
+    it('when a pass only has time for one user, the next pass starts with the other', async () => {
+      await twoUsers(3)
+      slowUploads(80)
+      const tight = { budgetMs: 40, itemReserveMs: 0 }
+      expect(await sweepExports(deps, tight)).toMatchObject({ users: 1, steps: 1, unreached: 1 })
+      expect(await sweepExports(deps, tight)).toMatchObject({ users: 1, steps: 1, unreached: 1 })
+      expect(createdFor().sort()).toEqual(['mine', 'theirs'])
+      // And so on: four more single-step passes finish both, three each.
+      for (let i = 0; i < 4; i++) await sweepExports(deps, tight)
+      expect(createdFor().filter((u) => u === 'mine')).toHaveLength(3)
+      expect(createdFor().filter((u) => u === 'theirs')).toHaveLength(3)
+    })
+
+    it('a user with nothing due does not hold the front of the queue against the others', async () => {
+      const { mine, theirs } = await twoUsers(1)
+      // My one item is held by a worker whose lease is current: nothing of mine is due.
+      await db.update(exportItems).set({ status: 'running', version: 1, updatedAt: new Date() }).where(eq(exportItems.runId, mine))
+      expect(await sweepExports(deps, SWEEP)).toEqual({ users: 2, steps: 1, active: 1, errors: 0, unreached: 0 })
+      expect((await runRow(theirs)).status).toBe('finished')
+      expect((await runRow(mine)).status).toBe('running')
+    })
+
+    it('starts no step with less than the reserve left, and overruns the budget by at most one step', async () => {
+      await twoUsers(3)
+      slowUploads(80)
+      // Nothing fits: the reserve is the whole budget and some of it is already gone.
+      expect(await sweepExports(deps, { budgetMs: 0, itemReserveMs: 1 })).toMatchObject({ users: 0, steps: 0, unreached: 2, active: 2 })
+      expect(createdFor()).toHaveLength(0)
+      const startedAt = Date.now()
+      expect(await sweepExports(deps, { budgetMs: 200, itemReserveMs: 0 })).toMatchObject({ errors: 0 })
+      const took = Date.now() - startedAt
+      const made = createdFor().length
+      expect(made).toBeGreaterThanOrEqual(2)
+      expect(made).toBeLessThanOrEqual(4)
+      expect(took).toBeLessThan(200 + 80 + 400)
+    })
+
+    it('a run whose prepare keeps failing is tried once per pass and does not block the user\'s items', async () => {
+      const { mine } = await twoUsers(1)
+      const lecture = await seedLecture(db, { deviceId: user.deviceId })
+      const single = await createRun(deps, user.userId, user.deviceId, { kind: 'single', captureId: lecture.id, destination: 'root' })
+      if (!single.ok) throw new Error(single.error)
+      const realGet = drive.getFile.bind(drive)
+      let rootLooks = 0
+      drive.getFile = async (token, id) => {
+        if (id === 'root') { rootLooks += 1; throw new DriveError('unavailable', 503, 'x') }
+        return realGet(token, id)
+      }
+      const result = await sweepExports(deps, SWEEP)
+      expect(result.errors).toBe(0)
+      expect(rootLooks).toBe(1)
+      expect((await runRow(single.run.id)).status).toBe('pending')
+      expect((await runRow(mine)).status).toBe('finished')
+    })
+  })
+
   it('settles what a dead worker left under a cancelled run nobody reads', async () => {
     const run = await runWithDeadWorker(user, longAgo())
     await db.update(exportRuns).set({ status: 'cancelled', finishedAt: new Date() }).where(eq(exportRuns.id, run.id))
-    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 0, steps: 0, active: 0, errors: 0 })
+    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 0, steps: 0, active: 0, errors: 0, unreached: 0 })
     expect((await itemsOf(run.id))[0]).toMatchObject({ status: 'skipped', errorCode: 'cancelled' })
     expect(docs()).toHaveLength(0)
   })
@@ -116,7 +211,7 @@ describe('the scheduled export sweep', () => {
     if (!r.ok) throw new Error(r.error)
     await prepareRun(deps, r.run)
     await cancelRun(db, user.userId, r.run.id)
-    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 0, steps: 0, active: 0, errors: 0 })
+    expect(await sweepExports(deps, SWEEP)).toEqual({ users: 0, steps: 0, active: 0, errors: 0, unreached: 0 })
     expect(docs()).toHaveLength(0)
   })
 
@@ -173,7 +268,7 @@ describe('the scheduled export sweep', () => {
       const run = await runWithDeadWorker(user, longAgo())
       const res = await handleSweepExports(sweepRequest(`Bearer ${SECRET}`), deps)
       expect(res.status).toBe(200)
-      expect(await res.json()).toMatchObject({ users: 1, active: 0, errors: 0 })
+      expect(await res.json()).toMatchObject({ users: 1, active: 0, errors: 0, unreached: 0 })
       expect((await runRow(run.id)).status).toBe('finished')
     })
 
