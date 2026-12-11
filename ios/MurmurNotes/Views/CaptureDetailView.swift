@@ -553,7 +553,7 @@ struct CaptureDetailView: View {
             .padding(.vertical, 16)
             .padding(.horizontal, 18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(palette.ground))
+            .background(shape.fill(palette.groundRaised))
             .overlay(shape.strokeBorder(palette.fill(for: tint), lineWidth: PastelMetrics.rimWidth))
             .accessibilityElement(children: .combine)
 
@@ -714,14 +714,30 @@ struct CaptureDetailView: View {
                 message: "Your current notes stay until it arrives. The transcript stays as it is."
             )
         } else if let failure = detail.noteFailure, !failure.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                DarkChip(text: "New version failed", showsAlertGlyph: true)
-                Text("\(failure) These notes are the earlier version.")
-                    .murmurText(.captionMuted)
-                    .foregroundStyle(palette.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            let shape = RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    DarkChip(text: "New version failed", showsAlertGlyph: true)
+                    Text("\(failure) These notes are the earlier version.")
+                        .murmurText(.captionMuted)
+                        .foregroundStyle(palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+
+                PastelButton(
+                    title: isRegenerating ? "Requesting…" : "Try again",
+                    systemImage: "arrow.clockwise", kind: .secondary
+                ) {
+                    Task { await regenerate() }
+                }
+                .disabled(isRegenerating || isOffline || isGenerating(detail))
             }
-            .accessibilityElement(children: .combine)
+            .padding(.vertical, 16)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(palette.groundRaised))
+            .overlay(shape.strokeBorder(palette.fill(for: tint), lineWidth: PastelMetrics.rimWidth))
         }
     }
 

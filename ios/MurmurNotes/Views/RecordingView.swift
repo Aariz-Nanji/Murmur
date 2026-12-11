@@ -594,7 +594,6 @@ private struct MarkButton: View {
                         isEnabled ? palette.accent : palette.control,
                         in: RoundedRectangle(cornerRadius: 24, style: .continuous)
                     )
-                    .shadow(color: isEnabled ? palette.shadow.opacity(0.75) : .clear, radius: 12, x: 0, y: 8)
 
                 Text("Mark")
                     .murmurText(.fabLabel)
