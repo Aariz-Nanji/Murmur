@@ -236,6 +236,10 @@ private struct DriveFolderRow: View {
     let folder: Folder
     let destinationName: String
 
+    /// The destination menu's widest, so a long Drive folder name cannot push the Murmur
+    /// folder's name out of the row. The full name stays in the accessibility label and tooltip.
+    static let menuMaxWidth: CGFloat = 240
+
     var body: some View {
         let mapping = model.mapping(for: folder.id)
         HStack(spacing: 12) {
@@ -261,13 +265,16 @@ private struct DriveFolderRow: View {
                 }
             }
             .accessibilityElement(children: .combine)
+            // The Murmur folder's name keeps its room; a long Drive name truncates in the menu.
+            .layoutPriority(1)
             Spacer(minLength: 8)
             PastelMenuButton(accessibilityLabel: "\(folder.name), \(pairingLabel(for: mapping))") {
                 pairingItems
             } label: {
                 PastelPopupLabel(title: menuTitle(for: mapping))
             }
-            .fixedSize()
+            .frame(maxWidth: Self.menuMaxWidth, alignment: .trailing)
+            .help(pairingLabel(for: mapping))
             .disabled(model.isWorking)
         }
     }
