@@ -968,13 +968,15 @@ struct AccountSettingsTab: View {
         }
     }
 
-    private var canConnect: Bool { !isConnecting && !bootstrapSecret.isEmpty && !deviceName.isEmpty }
+    private var canConnect: Bool {
+        !isConnecting && !bootstrapSecret.isEmpty && AccountSettingsPresentation.trimmedDeviceName(deviceName) != nil
+    }
 
     private func connect() {
+        guard let name = AccountSettingsPresentation.trimmedDeviceName(deviceName) else { return }
         isConnecting = true
         failure = nil
         let secret = bootstrapSecret
-        let name = deviceName
         Task {
             defer { isConnecting = false }
             do {
@@ -1004,6 +1006,13 @@ enum AccountSettingsPresentation {
         case 1: return "1 class"
         default: return "\(count) classes"
         }
+    }
+
+    /// Trims a submitted enrolment name, returning `nil` for empty or whitespace-only input so
+    /// Connect stays disabled and the server never records a blank name.
+    static func trimmedDeviceName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// What the connected `Name` row displays: the name stored on enrolment, falling back to the

@@ -251,6 +251,13 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertEqual(AccountSettingsPresentation.waitingSummary(count: 3), "3 classes")
     }
 
+    func testTrimmedDeviceNameRejectsBlankAndTrimsWhitespace() {
+        XCTAssertNil(AccountSettingsPresentation.trimmedDeviceName(""))
+        XCTAssertNil(AccountSettingsPresentation.trimmedDeviceName("   "))
+        XCTAssertNil(AccountSettingsPresentation.trimmedDeviceName(" \t\n "))
+        XCTAssertEqual(AccountSettingsPresentation.trimmedDeviceName("  Study MacBook  "), "Study MacBook")
+    }
+
     func testConnectedDeviceNamePrefersStoredNameAndFallsBackToSystemName() {
         XCTAssertEqual(
             AccountSettingsPresentation.connectedDeviceName(stored: "Study MacBook", systemName: "MacBook Pro"),
