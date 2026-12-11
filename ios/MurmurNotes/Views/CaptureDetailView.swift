@@ -44,10 +44,26 @@ struct CaptureDetailView: View {
     /// rather than looking as though the button did nothing.
     @State private var regenerationNotice: String?
 
-    /// Where this lecture already is in Google Drive, for the "In Drive: Maths · Open" line.
+    /// Where this lecture already is in Google Drive, for "Open in Drive" in the share/more menus.
     /// Empty when it has never been exported, or when Drive export is not available at all.
     @State private var driveLocations: [CaptureExportLocation] = []
     @State private var isExportingToDrive = false
+
+    /// Pastel MoveToFolderSheet and optional follow-up new-folder creation.
+    @State private var isMovingToFolder = false
+    @State private var wantsNewFolder = false
+    @State private var isCreatingFolder = false
+
+    /// When opened from Search, highlights and navigates matches across the note and transcript.
+    @State private var activeSearchQuery: String?
+    @State private var currentMatchIndex = 0
+    @State private var didInitialSearchScroll = false
+
+    /// Set when tapping a `MarkQuoteCard` to jump to that moment in the transcript.
+    @State private var scrollToTranscriptSegment: Int?
+
+    /// While processing, shows a 3-segment transcript preview until the reader taps "Read the whole transcript".
+    @State private var showsFullTranscriptWhileProcessing = false
 
     /// Whether the phone has a network path. "Try again" waits for one.
     private let network = NetworkStatus.shared
@@ -63,9 +79,11 @@ struct CaptureDetailView: View {
     /// nothing on this screen touches the network or the Keychain.
     private let preview: DetailPreview?
 
-    init(summary: CaptureSummary, preview: DetailPreview? = nil) {
+    init(summary: CaptureSummary, searchQuery: String? = nil, preview: DetailPreview? = nil) {
         self.summary = summary
         self.preview = preview
+        let trimmed = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
+        _activeSearchQuery = State(initialValue: (trimmed?.count ?? 0) >= 2 ? trimmed : nil)
         if let preview {
             _detail = State(initialValue: preview.detail)
             _folders = State(initialValue: preview.folders)
@@ -77,8 +95,10 @@ struct CaptureDetailView: View {
     private var isPreview: Bool { preview != nil }
     private var isOffline: Bool { preview?.isOffline ?? network.isOffline }
     #else
-    init(summary: CaptureSummary) {
+    init(summary: CaptureSummary, searchQuery: String? = nil) {
         self.summary = summary
+        let trimmed = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines)
+        _activeSearchQuery = State(initialValue: (trimmed?.count ?? 0) >= 2 ? trimmed : nil)
     }
 
     private var isPreview: Bool { false }
@@ -107,42 +127,82 @@ struct CaptureDetailView: View {
     }
 
     private var screen: some View {
-        ScrollView {
+        ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 0) {
                 controlRow
+                    .padding(.bottom, 6)
 
-                if isOffline {
-                    OfflineBar(message: "You’re offline. Uploads and new notes wait until you’re back.")
+                if let query = activeSearchQuery, let detail {
+                    searchMatchBar(query: query, detail: detail, proxy: proxy)
                         .padding(.horizontal, PastelMetrics.screenMargin)
-                        .padding(.top, 12)
+                        .padding(.bottom, 8)
                 }
 
-                titleBlock
-                driveLine
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if isOffline {
+                            OfflineBar(message: "You’re offline. Uploads and new notes wait until you’re back.")
+                                .padding(.horizontal, PastelMetrics.screenMargin)
+                                .padding(.top, 12)
+                        }
 
-                if let detail {
-                    content(for: detail)
-                } else if isLoading {
-                    ProgressView()
-                        .tint(palette.inkMuted)
-                        .frame(maxWidth: .infinity, minHeight: 120)
-                        .accessibilityLabel("Loading")
-                } else if let error {
-                    loadFailure(error)
+                        titleBlock
+
+                        if let detail {
+                            content(for: detail)
+                        } else if isLoading {
+                            ProgressView()
+                                .tint(palette.inkMuted)
+                                .frame(maxWidth: .infinity, minHeight: 120)
+                                .accessibilityLabel("Loading")
+                        } else if let error {
+                            loadFailure(error)
+                        }
+
+                        Color.clear.frame(height: 48)
+                    }
                 }
-
-                Color.clear.frame(height: 48)
+                .scrollIndicators(.hidden)
+                // Notes arrive minutes after they are asked for, so there has to be a way to look again.
+                .refreshable { await reload() }
+            }
+            .background(palette.ground.ignoresSafeArea())
+            .onChange(of: detail != nil) { _, hasDetail in
+                guard hasDetail, !didInitialSearchScroll, let query = activeSearchQuery, let detail else { return }
+                didInitialSearchScroll = true
+                let matches = searchMatches(for: query, in: detail)
+                if let first = matches.first {
+                    currentMatchIndex = 0
+                    jump(to: first, proxy: proxy)
+                }
+            }
+            .onAppear {
+                if !didInitialSearchScroll, let query = activeSearchQuery, let detail {
+                    didInitialSearchScroll = true
+                    let matches = searchMatches(for: query, in: detail)
+                    if let first = matches.first {
+                        currentMatchIndex = 0
+                        jump(to: first, proxy: proxy)
+                    }
+                }
+            }
+            .onChange(of: scrollToTranscriptSegment) { _, target in
+                guard let target else { return }
+                section = .transcript
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("transcript-segment-\(target)", anchor: .center)
+                    }
+                    scrollToTranscriptSegment = nil
+                }
             }
         }
-        .scrollIndicators(.hidden)
-        // Notes arrive minutes after they are asked for, so there has to be a way to look again.
-        .refreshable { await reload() }
-        .background(palette.ground.ignoresSafeArea())
     }
 
     // MARK: - Header
 
-    /// Back on the left; Export to Google Drive and everything else on the right. 52pt controls.
+    /// Back on the left; Share/Export (only when notes are ready) and More on the right. 52pt controls.
     private var controlRow: some View {
         HStack(spacing: 10) {
             RoundIconControl(systemImage: "chevron.left", accessibilityLabel: "Back") { dismiss() }
@@ -150,16 +210,57 @@ struct CaptureDetailView: View {
             if isLoading && detail != nil {
                 ProgressView().tint(palette.inkMuted)
             }
-            RoundIconControl(
-                systemImage: "square.and.arrow.up",
-                accessibilityLabel: DriveExportText.exportToDriveMenuItem
-            ) {
-                isExportingToDrive = true
+            if let detail, detail.latestNotes != nil {
+                shareMenu(detail)
             }
             editMenu
         }
         .padding(.horizontal, PastelMetrics.screenMargin)
         .padding(.top, 6)
+    }
+
+    private func shareMenu(_ detail: CaptureDetail) -> some View {
+        Menu {
+            ShareLink(item: shareableNotesText(detail)) {
+                Label("Share notes…", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                isExportingToDrive = true
+            } label: {
+                Label(DriveExportText.exportToDriveMenuItem, systemImage: "externaldrive")
+            }
+            if !driveLocations.isEmpty {
+                Divider()
+                openInDriveMenuItems
+            }
+        } label: {
+            Image(systemName: "square.and.arrow.up").pastelControl()
+        }
+        .accessibilityLabel("Share or export")
+    }
+
+    @ViewBuilder
+    private var openInDriveMenuItems: some View {
+        if driveLocations.count == 1, let only = driveLocations.first {
+            Link(destination: only.docUrl) {
+                Label(
+                    only.folderName.map { "Open in Drive (\($0))" } ?? DriveExportText.openInDrive,
+                    systemImage: "arrow.up.right.square"
+                )
+            }
+        } else {
+            Menu {
+                ForEach(driveLocations.indices, id: \.self) { index in
+                    let location = driveLocations[index]
+                    Link(
+                        location.folderName ?? DriveExportText.openInDrive,
+                        destination: location.docUrl
+                    )
+                }
+            } label: {
+                Label(DriveExportText.openInDrive, systemImage: "arrow.up.right.square")
+            }
+        }
     }
 
     /// The fetched title, not the one the library was holding when this screen was pushed —
@@ -168,11 +269,20 @@ struct CaptureDetailView: View {
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .murmurText(.detailTitle)
-                .foregroundStyle(palette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
+            Group {
+                if let query = activeSearchQuery {
+                    Text(SubjectSectionView.attributed(
+                        title, query: query, style: .detailTitle,
+                        typeSize: typeSize, emphasis: palette.fill(for: tint)
+                    ))
+                } else {
+                    Text(title)
+                }
+            }
+            .murmurText(.detailTitle)
+            .foregroundStyle(palette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -187,7 +297,7 @@ struct CaptureDetailView: View {
             }
         }
         .padding(.horizontal, PastelMetrics.titleMargin)
-        .padding(.top, 22)
+        .padding(.top, 18)
         .accessibilityElement(children: .combine)
     }
 
@@ -214,25 +324,80 @@ struct CaptureDetailView: View {
     private func content(for detail: CaptureDetail) -> some View {
         let state = DetailState(detail: detail, queueNote: NoteQueueStatus.shared.alert?.rowNote)
 
-        if case .onItsWay(let strip) = state.phase {
+        switch state.phase {
+        case .onItsWay(let strip):
             stagePanel(strip)
             processingPanel(strip, detail: detail)
-        } else if case .failed(let strip, let chip, let glyph) = state.phase {
+            processingTranscriptSection(detail)
+                .padding(.top, 24)
+
+        case .failed(let strip, let chip, let glyph):
             stagePanel(strip)
             failurePanel(detail: detail, chip: chip, showsAlertGlyph: glyph)
-        }
 
-        segmentRow(marks: detail.bookmarks.count)
-            .padding(.top, 18)
+            segmentRow(marks: detail.bookmarks.count)
+                .padding(.top, 18)
 
-        VStack(alignment: .leading, spacing: 0) {
-            switch section {
-            case .notes: notesTab(detail, state: state)
-            case .transcript: transcriptTab(detail, state: state)
-            case .marks: marksTab(detail)
+            VStack(alignment: .leading, spacing: 0) {
+                switch section {
+                case .notes: notesTab(detail, state: state)
+                case .transcript: transcriptTab(detail, state: state)
+                case .marks: marksTab(detail)
+                }
             }
+            .padding(.top, 22)
+
+        case .ready:
+            segmentRow(marks: detail.bookmarks.count)
+                .padding(.top, 18)
+
+            VStack(alignment: .leading, spacing: 0) {
+                switch section {
+                case .notes: notesTab(detail, state: state)
+                case .transcript: transcriptTab(detail, state: state)
+                case .marks: marksTab(detail)
+                }
+            }
+            .padding(.top, 22)
         }
-        .padding(.top, 22)
+    }
+
+    /// Paper 06 Processing: direct transcript preview with "Read the whole transcript" instead of
+    /// hiding it behind tabs and an empty Notes paragraph.
+    @ViewBuilder
+    private func processingTranscriptSection(_ detail: CaptureDetail) -> some View {
+        if let transcript = detail.transcript, !transcript.segments.isEmpty {
+            let marked = markedSegments(in: detail)
+            let visibleCount = showsFullTranscriptWhileProcessing
+                ? transcript.segments.count
+                : min(3, transcript.segments.count)
+            VStack(alignment: .leading, spacing: 18) {
+                NoteSectionHeader(title: "Transcript")
+
+                ForEach(0..<visibleCount, id: \.self) { index in
+                    let segment = transcript.segments[index]
+                    transcriptRowView(
+                        time: CaptureCardText.timestamp(ms: segment.startMs),
+                        text: segment.text,
+                        isMarked: marked.contains(index)
+                    )
+                    .id("transcript-segment-\(index)")
+                }
+
+                if !showsFullTranscriptWhileProcessing && transcript.segments.count > visibleCount {
+                    PastelButton(title: "Read the whole transcript", kind: .secondary, fullWidth: true) {
+                        showsFullTranscriptWhileProcessing = true
+                    }
+                }
+            }
+            .padding(.horizontal, PastelMetrics.screenMargin)
+        } else {
+            Text("The transcript appears here as soon as it reaches Murmur’s server.")
+                .murmurText(.captionMuted)
+                .foregroundStyle(palette.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PastelMetrics.screenMargin)
+        }
     }
 
     // MARK: - On its way: stage squares and the step panel
@@ -258,14 +423,11 @@ struct CaptureDetailView: View {
 
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 10) {
-                    StageBars(strip: strip, tint: tint)
-                    if let stage {
-                        Text("Step \(stage.rawValue + 1) of \(PipelineStage.allCases.count) · \(stage.label)")
-                            .murmurText(.statusLine)
-                            .foregroundStyle(palette.fill(for: tint))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                if let stage {
+                    Text("Step \(stage.rawValue + 1) of \(PipelineStage.allCases.count) · \(stage.label)")
+                        .murmurText(.statusLine)
+                        .foregroundStyle(palette.fill(for: tint))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(stepHeadline(strip, detail: detail))
                     .murmurText(.stepHeadline)
@@ -295,22 +457,12 @@ struct CaptureDetailView: View {
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.inkSecondary)
                         .accessibilityHidden(true)
-                    Text("You can lock your phone or leave. The transcript is already on your server.")
+                    Text("You can lock your phone or leave. The transcript is already on Murmur’s server.")
                         .murmurText(.captionMuted)
                         .foregroundStyle(palette.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, 4)
-            }
-
-            if isGenerating(detail) {
-                PastelButton(
-                    title: isLoading ? "Checking…" : "Check for notes",
-                    systemImage: "arrow.clockwise", kind: .secondary
-                ) {
-                    Task { await reload() }
-                }
-                .disabled(isLoading)
             }
         }
         .padding(.horizontal, PastelMetrics.screenMargin)
@@ -334,7 +486,7 @@ struct CaptureDetailView: View {
         case .transcribed:
             return "This iPhone is turning the recording into text."
         case .uploaded:
-            return "The transcript goes to your server, which writes the notes."
+            return "The transcript goes to Murmur’s server, which writes the notes."
         default:
             return nil
         }
@@ -385,7 +537,6 @@ struct CaptureDetailView: View {
             Task { await regenerate() }
         }
         .disabled(isRegenerating || isOffline || isGenerating(detail))
-        .opacity(isOffline ? 0.6 : 1)
         .accessibilityHint("Asks the server to write the notes again on a stronger model")
 
         if detail.transcript != nil {
@@ -450,15 +601,15 @@ struct CaptureDetailView: View {
                 newVersionBanner(detail)
 
                 ForEach(sections.indices, id: \.self) { index in
-                    noteSection(sections[index])
+                    noteSection(sections[index], sectionIndex: index)
                     // The marks come back right under the summary (board U5): what you marked is
-                    // the part you said mattered.
-                    if index == 0, !detail.bookmarks.isEmpty {
-                        markCards(detail)
+                    // the part you said mattered. Anchored to `.summary` and capped at 2.
+                    if case .summary = sections[index], !detail.bookmarks.isEmpty {
+                        inlineMarkCards(detail)
                     }
                 }
 
-                versionSection(note: note, detail: detail)
+                versionFooter(note: note, detail: detail)
             }
             .padding(.horizontal, PastelMetrics.screenMargin)
         } else {
@@ -472,7 +623,7 @@ struct CaptureDetailView: View {
         VStack(alignment: .leading, spacing: 14) {
             switch state.phase {
             case .onItsWay:
-                Text("The notes appear here once they are written. The transcript is on the Transcript tab as soon as it reaches your server.")
+                Text("The notes appear here once they are written. The transcript is on the Transcript tab as soon as it reaches Murmur’s server.")
                     .murmurText(.captionMuted)
                     .foregroundStyle(palette.inkMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -494,15 +645,7 @@ struct CaptureDetailView: View {
                 .foregroundStyle(palette.inkBody)
                 .fixedSize(horizontal: false, vertical: true)
 
-                // Two buttons, never both, decided by whether the server already owes this
-                // capture some notes: offering "generate" under "being generated" invites the
-                // user to restart work that is already happening.
-                if isGenerating(detail) {
-                    PastelButton(title: isLoading ? "Checking…" : "Check for notes", systemImage: "arrow.clockwise", kind: .secondary) {
-                        Task { await reload() }
-                    }
-                    .disabled(isLoading)
-                } else {
+                if !isGenerating(detail) {
                     PastelButton(title: isRegenerating ? "Requesting…" : "Generate on a better model", systemImage: "sparkles") {
                         Task { await regenerate() }
                     }
@@ -514,12 +657,13 @@ struct CaptureDetailView: View {
     }
 
     /// "New version coming" over notes that stay, or "New version failed" over notes that stood.
+    /// Uses `#252525` (`palette.ground`) inside the dashed banner like Paper F4.
     @ViewBuilder
     private func newVersionBanner(_ detail: CaptureDetail) -> some View {
         if let blocked = blockedNote(for: detail) {
-            NoteBanner(systemImage: "exclamationmark.circle", title: "New version waiting", message: blocked)
+            dashedBanner(systemImage: "exclamationmark.circle", title: "New version waiting", message: blocked)
         } else if isGenerating(detail) {
-            NoteBanner(
+            dashedBanner(
                 systemImage: "arrow.clockwise",
                 title: "New version coming",
                 message: "Your current notes stay until it arrives. The transcript stays as it is."
@@ -536,20 +680,55 @@ struct CaptureDetailView: View {
         }
     }
 
+    private func dashedBanner(systemImage: String, title: String, message: String) -> some View {
+        let shape = RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.fill(for: tint))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .murmurText(.rowSelected)
+                    .foregroundStyle(palette.ink)
+                Text(message)
+                    .murmurText(.captionMuted)
+                    .foregroundStyle(palette.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .background(shape.fill(palette.ground))
+        .overlay(
+            shape.strokeBorder(
+                palette.fill(for: tint),
+                style: StrokeStyle(lineWidth: PastelMetrics.outlineWidth, dash: PastelMetrics.dash)
+            )
+        )
+        .accessibilityElement(children: .combine)
+    }
+
     /// One section of a note, drawn by whichever view fits its shape.
     ///
     /// Exhaustive over `NoteSections.Section` and with no `default`, so adding a seventh typed
     /// section is a compile error here rather than a section that silently never appears.
     @ViewBuilder
-    private func noteSection(_ section: NoteSections.Section) -> some View {
+    private func noteSection(_ section: NoteSections.Section, sectionIndex: Int) -> some View {
+        let prefix = "note-section-\(sectionIndex)"
         switch section {
         case .summary(let text):
-            NoteSection("Summary") { NoteBodyText(text) }
+            NoteSection("Summary") {
+                bodyTextView(text)
+                    .id(prefix)
+            }
 
         case .keyPoints(let points):
             NoteSection("Key points") {
                 ForEach(points.indices, id: \.self) { index in
-                    NoteBullet(points[index])
+                    bulletView(points[index])
+                        .id("\(prefix)-item-\(index)")
                 }
             }
 
@@ -558,6 +737,7 @@ struct CaptureDetailView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(outline.indices, id: \.self) { index in
                         outlineRow(outline[index])
+                            .id("\(prefix)-item-\(index)")
                     }
                 }
             }
@@ -567,7 +747,7 @@ struct CaptureDetailView: View {
                 ForEach(actions.indices, id: \.self) { index in
                     let item = actions[index]
                     VStack(alignment: .leading, spacing: 2) {
-                        NoteBullet(item.text)
+                        bulletView(item.text)
                         if let owner = item.owner {
                             Text(owner)
                                 .murmurText(.captionMuted)
@@ -575,31 +755,120 @@ struct CaptureDetailView: View {
                                 .padding(.leading, 18)
                         }
                     }
+                    .id("\(prefix)-item-\(index)")
                 }
             }
 
         case .definitions(let definitions):
             NoteSection("Definitions") {
-                ForEach(definitions.indices, id: \.self) { index in
-                    NoteRecordCard(fields: [
-                        .init(value: definitions[index].term, isTitle: true),
-                        .init(value: definitions[index].definition),
-                    ])
+                if !typeSize.isAccessibilitySize && definitions.count >= 2 {
+                    MasonryLayout(columns: 2, spacing: PastelMetrics.cardGap) {
+                        ForEach(definitions.indices, id: \.self) { index in
+                            let def = definitions[index]
+                            recordCardView(fields: [
+                                .init(value: def.term, isTitle: true),
+                                .init(value: def.definition),
+                            ])
+                            .id("\(prefix)-item-\(index)")
+                            .masonrySpansAllColumns(def.term.count + def.definition.count > 140 || def.definition.contains("\n"))
+                        }
+                    }
+                } else {
+                    ForEach(definitions.indices, id: \.self) { index in
+                        let def = definitions[index]
+                        recordCardView(fields: [
+                            .init(value: def.term, isTitle: true),
+                            .init(value: def.definition),
+                        ])
+                        .id("\(prefix)-item-\(index)")
+                    }
                 }
             }
 
         case .examQuestions(let questions):
             NoteSection("Practice questions") {
                 ForEach(questions.indices, id: \.self) { index in
-                    NoteRecordCard(fields: [
+                    recordCardView(fields: [
                         .init(value: questions[index].question, isTitle: true),
                         .init(label: "Answer", value: questions[index].answer),
                     ])
+                    .id("\(prefix)-item-\(index)")
                 }
             }
 
         case .subject(let subject):
-            SubjectSectionView(section: subject)
+            SubjectSectionView(
+                section: subject,
+                highlightQuery: activeSearchQuery,
+                sectionScrollPrefix: prefix
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func bodyTextView(_ text: String) -> some View {
+        if let query = activeSearchQuery {
+            Text(SubjectSectionView.attributed(
+                text, query: query, style: .body, typeSize: typeSize,
+                emphasis: palette.fill(for: tint)
+            ))
+            .murmurText(.body)
+            .foregroundStyle(palette.inkBody)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            NoteBodyText(text)
+        }
+    }
+
+    @ViewBuilder
+    private func bulletView(_ text: String) -> some View {
+        if activeSearchQuery != nil {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(palette.fill(for: tint))
+                    .frame(width: 6, height: 6)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                    .accessibilityHidden(true)
+                bodyTextView(text)
+            }
+        } else {
+            NoteBullet(text)
+        }
+    }
+
+    @ViewBuilder
+    private func recordCardView(fields: [NoteRecordCard.Field]) -> some View {
+        if let query = activeSearchQuery {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(fields.indices, id: \.self) { index in
+                    let field = fields[index]
+                    let style: MurmurTextStyle = field.isTitle ? .noteRecordTitle : .noteRecordBody
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let label = field.label {
+                            Text(label)
+                                .murmurText(.micro)
+                                .foregroundStyle(palette.mutedInk(on: tint))
+                        }
+                        Text(SubjectSectionView.attributed(
+                            field.value, query: query, style: style, typeSize: typeSize,
+                            emphasis: palette.inkOnCard, underline: true
+                        ))
+                        .murmurText(style)
+                        .foregroundStyle(field.isQuiet ? palette.mutedInk(on: tint) : palette.inkOnCard)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                palette.fill(for: tint),
+                in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+            )
+            .accessibilityElement(children: .combine)
+        } else {
+            NoteRecordCard(fields: fields)
         }
     }
 
@@ -609,10 +878,19 @@ struct CaptureDetailView: View {
     private func outlineRow(_ item: NoteSections.OutlineItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(item.heading)
-                    .murmurText(.rowSelected)
-                    .foregroundStyle(palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if let query = activeSearchQuery {
+                        Text(SubjectSectionView.attributed(
+                            item.heading, query: query, style: .rowSelected,
+                            typeSize: typeSize, emphasis: palette.fill(for: tint)
+                        ))
+                    } else {
+                        Text(item.heading)
+                    }
+                }
+                .murmurText(.rowSelected)
+                .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 if let startMs = item.startMs {
                     Text(CaptureCardText.timestamp(ms: startMs))
@@ -621,80 +899,29 @@ struct CaptureDetailView: View {
                 }
             }
             ForEach(item.points.indices, id: \.self) { index in
-                NoteBullet(item.points[index])
+                bulletView(item.points[index])
             }
         }
     }
 
-    /// Which model wrote these notes, and how to ask for a better set.
-    ///
-    /// The model name is not trivia. Automatic generation and an explicit regeneration run on
-    /// different providers, and the backend records whichever model actually answered — so this is
-    /// the only way a reader can tell which of the two produced what they are looking at.
-    private func versionSection(note: NoteVersion, detail: CaptureDetail) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("This version")
-                .murmurText(.filterChip)
+    /// Quiet one-line timestamp footer at the end of the note; Regenerate moved into `⋯`.
+    private func versionFooter(note: NoteVersion, detail: CaptureDetail) -> some View {
+        let timestamp = note.generatedAt.formatted(date: .abbreviated, time: .shortened)
+        let summaryText = detail.notes.count > 1
+            ? "Updated \(timestamp) · \(detail.notes.count) versions"
+            : "Updated \(timestamp)"
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(summaryText)
+                .murmurText(.footnote)
                 .foregroundStyle(palette.inkFaint)
-                .accessibilityAddTraits(.isHeader)
-
-            VStack(alignment: .leading, spacing: 12) {
-                versionRow("Generated by", note.model)
-                versionRow("Generated", note.generatedAt.formatted(date: .abbreviated, time: .shortened))
-                if detail.notes.count > 1 {
-                    Text("\(detail.notes.count) versions kept. This is the newest.")
-                        .murmurText(.footnote)
-                        .foregroundStyle(palette.inkQuiet)
-                }
-
-                PastelButton(
-                    title: isRegenerating ? "Requesting…" : "Regenerate on a better model",
-                    systemImage: "sparkles", kind: .secondary, fullWidth: true
-                ) {
-                    Task { await regenerate() }
-                }
-                // Disabled while a generation is in flight: the server leaves an unfinished job
-                // alone, so the button's only possible effect would be to say "already running".
-                .disabled(isRegenerating || isGenerating(detail) || isOffline)
-
-                // Said plainly because otherwise the button reads as destructive. It is not: the
-                // regeneration is stored as an additional version.
-                Text(regenerationNotice ?? regenerateCaption(for: detail))
+            if let regenerationNotice {
+                Text(regenerationNotice)
                     .murmurText(.footnote)
                     .foregroundStyle(palette.inkQuiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                palette.groundRaised,
-                in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
-            )
         }
-        .padding(.top, 8)
-    }
-
-    /// A label and value on `raised`: `tertiary` and white, both ≥ 4.5:1 there.
-    private func versionRow(_ label: String, _ value: String) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(label).murmurText(.row).foregroundStyle(palette.ink)
-                Spacer(minLength: 8)
-                Text(value).murmurText(.row).foregroundStyle(palette.inkMuted)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).murmurText(.row).foregroundStyle(palette.ink)
-                Text(value).murmurText(.row).foregroundStyle(palette.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func regenerateCaption(for detail: CaptureDetail) -> String {
-        isGenerating(detail)
-            ? "Available again once the version in progress finishes."
-            : "Adds a new version on a different, stronger model. This one is kept either way."
+        .padding(.top, 4)
     }
 
     /// What to say when a capture has no notes.
@@ -711,7 +938,7 @@ struct CaptureDetailView: View {
         case "generating":
             return "Notes are being written now. This takes a few minutes for a long lecture."
         case "transcribing", "syncing":
-            return "This recording is still on its way. Notes are written once its transcript reaches your server."
+            return "This recording is still on its way. Notes are written once its transcript reaches Murmur’s server."
         default:
             return "No notes have been written for this recording yet."
         }
@@ -736,17 +963,55 @@ struct CaptureDetailView: View {
 
     // MARK: - Marks
 
+    /// Inline marks under Summary: capped at 2 with a quiet link to the Marks tab when there are more.
+    @ViewBuilder
+    private func inlineMarkCards(_ detail: CaptureDetail) -> some View {
+        let visible = Array(detail.bookmarks.prefix(2))
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(visible.indices, id: \.self) { index in
+                markCardRow(visible[index], in: detail)
+            }
+            if detail.bookmarks.count > 2 {
+                Button {
+                    section = .marks
+                } label: {
+                    Text("See all \(detail.bookmarks.count) marks →")
+                        .murmurText(.statusLine)
+                        .foregroundStyle(palette.fill(for: tint))
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
     @ViewBuilder
     private func markCards(_ detail: CaptureDetail) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(detail.bookmarks.indices, id: \.self) { index in
-                let mark = detail.bookmarks[index]
-                MarkQuoteCard(
-                    time: CaptureCardText.timestamp(ms: mark.atMs),
-                    word: mark.label,
-                    quote: passage(at: mark.atMs, in: detail)?.text
-                )
+                markCardRow(detail.bookmarks[index], in: detail)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func markCardRow(_ mark: CaptureBookmark, in detail: CaptureDetail) -> some View {
+        let card = MarkQuoteCard(
+            time: CaptureCardText.timestamp(ms: mark.atMs),
+            word: mark.label,
+            quote: passage(at: mark.atMs, in: detail)?.text
+        )
+        if let segIndex = segmentIndex(at: mark.atMs, in: detail) {
+            Button {
+                scrollToTranscriptSegment = segIndex
+            } label: {
+                card
+            }
+            .buttonStyle(PressedFill())
+            .accessibilityHint("Jumps to this moment in the transcript")
+        } else {
+            card
         }
     }
 
@@ -770,6 +1035,10 @@ struct CaptureDetailView: View {
         detail.transcript?.segments.last { $0.startMs <= ms }
     }
 
+    private func segmentIndex(at ms: Int, in detail: CaptureDetail) -> Int? {
+        detail.transcript?.segments.lastIndex { $0.startMs <= ms }
+    }
+
     // MARK: - Transcript
 
     @ViewBuilder
@@ -784,11 +1053,12 @@ struct CaptureDetailView: View {
                 // navigable and the timeline is visible.
                 ForEach(transcript.segments.indices, id: \.self) { index in
                     let segment = transcript.segments[index]
-                    TranscriptRow(
+                    transcriptRowView(
                         time: CaptureCardText.timestamp(ms: segment.startMs),
                         text: segment.text,
                         isMarked: marked.contains(index)
                     )
+                    .id("transcript-segment-\(index)")
                 }
             }
             .padding(.horizontal, PastelMetrics.screenMargin)
@@ -798,6 +1068,50 @@ struct CaptureDetailView: View {
                 .foregroundStyle(palette.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, PastelMetrics.screenMargin)
+        }
+    }
+
+    @ViewBuilder
+    private func transcriptRowView(time: String, text: String, isMarked: Bool) -> some View {
+        if let query = activeSearchQuery {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 14))
+            layout {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(time)
+                        .murmurText(isMarked ? .markTimeMarked : .cardMeta)
+                        .foregroundStyle(isMarked ? palette.fill(for: tint) : palette.inkQuiet)
+                    if isMarked && !typeSize.isAccessibilitySize {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.fill(for: tint))
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(minWidth: typeSize.isAccessibilitySize ? nil : 48, alignment: .leading)
+
+                Text(SubjectSectionView.attributed(
+                    text, query: query, style: .body, typeSize: typeSize,
+                    emphasis: palette.fill(for: tint)
+                ))
+                .murmurText(.body)
+                .foregroundStyle(palette.inkBody)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, isMarked ? 14 : 0)
+                .overlay(alignment: .leading) {
+                    if isMarked {
+                        RoundedRectangle(cornerRadius: 1.5)
+                            .fill(palette.fill(for: tint))
+                            .frame(width: 3)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(isMarked ? "Marked, \(time). \(text)" : "\(time). \(text)")
+        } else {
+            TranscriptRow(time: time, text: text, isMarked: isMarked)
         }
     }
 
@@ -834,62 +1148,226 @@ struct CaptureDetailView: View {
 
     // MARK: - Google Drive
 
-    /// "In Drive: Maths · Open", under the title. One "Open" for one destination; a menu of them
-    /// when the lecture is in several folders, because each is its own Doc.
-    @ViewBuilder
-    private var driveLine: some View {
-        if let line = DriveExportText.inDriveLine(folderNames: driveLocations.map(\.folderName)) {
-            HStack(spacing: 8) {
-                Image(systemName: "externaldrive")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.inkQuiet)
-                    .accessibilityHidden(true)
-                Text(line)
-                    .murmurText(.captionMuted)
-                    .foregroundStyle(palette.inkQuiet)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if driveLocations.count == 1, let only = driveLocations.first {
-                    Link(destination: only.docUrl) { openLabel }
-                } else {
-                    Menu {
-                        ForEach(driveLocations.indices, id: \.self) { index in
-                            let location = driveLocations[index]
-                            Link(
-                                location.folderName ?? DriveExportText.openInDrive,
-                                destination: location.docUrl
-                            )
-                        }
-                    } label: {
-                        openLabel
-                    }
-                }
-            }
-            .padding(.leading, PastelMetrics.titleMargin)
-            .padding(.trailing, PastelMetrics.screenMargin)
-            .padding(.top, 8)
-            .accessibilityElement(children: .contain)
-        }
-    }
-
-    private var openLabel: some View {
-        Text(DriveExportText.open)
-            .murmurText(.filterChipSelected)
-            .foregroundStyle(palette.ink)
-            .padding(.horizontal, 14)
-            .frame(minWidth: 44, minHeight: 36)
-            .background(
-                palette.control,
-                in: RoundedRectangle(cornerRadius: PastelMetrics.smallButtonRadius, style: .continuous)
-            )
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-    }
-
     /// Quiet on failure: a server without Drive export, or a lecture never exported, has no line.
     private func loadDriveLocations() async {
         guard !isPreview, let api = DriveExportCenter.shared.api else { return }
         driveLocations = (try? await api.captureExports(captureId: summary.id)) ?? []
+    }
+
+    // MARK: - Search match bar (Paper S3)
+
+    private struct DetailMatch: Equatable {
+        let tab: Section
+        let scrollID: String
+    }
+
+    private func searchMatchBar(query: String, detail: CaptureDetail, proxy: ScrollViewProxy) -> some View {
+        let matches = searchMatches(for: query, in: detail)
+        let titleMatched = title.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        let safeIndex = matches.isEmpty ? 0 : min(currentMatchIndex, matches.count - 1)
+        let labelText: String = {
+            if !matches.isEmpty {
+                let word = matches.count == 1 ? "match" : "matches"
+                return "\(safeIndex + 1) of \(matches.count) \(word) for “\(query)”"
+            }
+            if titleMatched {
+                return "Title matches “\(query)”"
+            }
+            return "No matches for “\(query)”"
+        }()
+
+        return HStack(spacing: 4) {
+            Text(labelText)
+                .murmurText(.captionMutedTabular)
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 14)
+
+            if matches.count > 1 {
+                Button {
+                    let next = (safeIndex - 1 + matches.count) % matches.count
+                    currentMatchIndex = next
+                    jump(to: matches[next], proxy: proxy)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Previous match")
+
+                Button {
+                    let next = (safeIndex + 1) % matches.count
+                    currentMatchIndex = next
+                    jump(to: matches[next], proxy: proxy)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Next match")
+            }
+
+            Button("Done") {
+                activeSearchQuery = nil
+            }
+            .murmurText(.button)
+            .foregroundStyle(palette.fill(for: tint))
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+        }
+        .background(
+            palette.control,
+            in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        )
+    }
+
+    private func jump(to match: DetailMatch, proxy: ScrollViewProxy) {
+        let needsTabSwitch = section != match.tab
+        if needsTabSwitch {
+            section = match.tab
+        }
+        if match.tab == .transcript {
+            showsFullTranscriptWhileProcessing = true
+        }
+        Task { @MainActor in
+            if needsTabSwitch {
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+            withAnimation(.easeOut(duration: 0.2)) {
+                proxy.scrollTo(match.scrollID, anchor: .center)
+            }
+        }
+    }
+
+    private func searchMatches(for query: String, in detail: CaptureDetail) -> [DetailMatch] {
+        guard query.count >= 2 else { return [] }
+        var found: [DetailMatch] = []
+
+        func appendHits(in text: String, tab: Section, scrollID: String) {
+            var start = text.startIndex
+            while let range = text.range(
+                of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                range: start..<text.endIndex
+            ) {
+                found.append(DetailMatch(tab: tab, scrollID: scrollID))
+                start = range.upperBound
+            }
+        }
+
+        if let note = detail.latestNotes {
+            let sections = note.sections.inReadingOrder
+            for (sectionIndex, noteSec) in sections.enumerated() {
+                let prefix = "note-section-\(sectionIndex)"
+                switch noteSec {
+                case .summary(let text):
+                    appendHits(in: text, tab: .notes, scrollID: prefix)
+                case .keyPoints(let points):
+                    for (idx, pt) in points.enumerated() {
+                        appendHits(in: pt, tab: .notes, scrollID: "\(prefix)-item-\(idx)")
+                    }
+                case .outline(let items):
+                    for (idx, item) in items.enumerated() {
+                        let id = "\(prefix)-item-\(idx)"
+                        appendHits(in: item.heading, tab: .notes, scrollID: id)
+                        for pt in item.points { appendHits(in: pt, tab: .notes, scrollID: id) }
+                    }
+                case .actionItems(let actions):
+                    for (idx, action) in actions.enumerated() {
+                        appendHits(in: action.text, tab: .notes, scrollID: "\(prefix)-item-\(idx)")
+                    }
+                case .definitions(let defs):
+                    for (idx, def) in defs.enumerated() {
+                        let id = "\(prefix)-item-\(idx)"
+                        appendHits(in: def.term, tab: .notes, scrollID: id)
+                        appendHits(in: def.definition, tab: .notes, scrollID: id)
+                    }
+                case .examQuestions(let qs):
+                    for (idx, q) in qs.enumerated() {
+                        let id = "\(prefix)-item-\(idx)"
+                        appendHits(in: q.question, tab: .notes, scrollID: id)
+                        appendHits(in: q.answer, tab: .notes, scrollID: id)
+                    }
+                case .subject(let subj):
+                    for (idx, item) in subj.items.enumerated() {
+                        let id = "\(prefix)-item-\(idx)"
+                        switch item {
+                        case .text(let line):
+                            appendHits(in: line, tab: .notes, scrollID: id)
+                        case .record(let fields):
+                            for field in fields { appendHits(in: field.value, tab: .notes, scrollID: id) }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let transcript = detail.transcript {
+            for (idx, segment) in transcript.segments.enumerated() {
+                appendHits(in: segment.text, tab: .transcript, scrollID: "transcript-segment-\(idx)")
+            }
+        }
+
+        return found
+    }
+
+    // MARK: - Shareable plain-text notes
+
+    private func shareableNotesText(_ detail: CaptureDetail) -> String {
+        var lines: [String] = [title, metaLine]
+        guard let note = detail.latestNotes else { return lines.joined(separator: "\n") }
+        for noteSec in note.sections.inReadingOrder {
+            lines.append("")
+            switch noteSec {
+            case .summary(let text):
+                lines.append("Summary")
+                lines.append(text)
+            case .keyPoints(let points):
+                lines.append("Key points")
+                lines.append(contentsOf: points.map { "• \($0)" })
+            case .outline(let items):
+                lines.append("Outline")
+                for item in items {
+                    lines.append(item.heading)
+                    lines.append(contentsOf: item.points.map { "  • \($0)" })
+                }
+            case .actionItems(let actions):
+                lines.append("Action items")
+                for action in actions {
+                    let suffix = action.owner.map { " (\($0))" } ?? ""
+                    lines.append("• \(action.text)\(suffix)")
+                }
+            case .definitions(let defs):
+                lines.append("Definitions")
+                for def in defs { lines.append("• \(def.term): \(def.definition)") }
+            case .examQuestions(let qs):
+                lines.append("Practice questions")
+                for q in qs {
+                    lines.append("Q: \(q.question)")
+                    lines.append("A: \(q.answer)")
+                }
+            case .subject(let subj):
+                lines.append(SectionCatalogue.heading(for: subj.key))
+                for item in subj.items {
+                    switch item {
+                    case .text(let line):
+                        lines.append("• \(line)")
+                    case .record(let fields):
+                        lines.append(fields.map(\.value).joined(separator: " — "))
+                    }
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Renaming, filing and deleting
@@ -913,37 +1391,24 @@ struct CaptureDetailView: View {
                 Label("Rename", systemImage: "pencil")
             }
 
-            Menu {
-                if folders.isEmpty {
-                    Text("No folders yet")
-                }
-                ForEach(folders) { folder in
-                    Button {
-                        Task { await file(into: folder.id) }
-                    } label: {
-                        if folder.id == folderId {
-                            Label(folder.name, systemImage: "checkmark")
-                        } else {
-                            Text(folder.name)
-                        }
-                    }
-                }
-                if folderId != nil {
-                    Divider()
-                    Button {
-                        Task { await file(into: nil) }
-                    } label: {
-                        Label("Remove from folder", systemImage: "folder.badge.minus")
-                    }
-                }
+            Button {
+                isMovingToFolder = true
             } label: {
-                Label("Move to folder", systemImage: "folder")
+                Label("Move to folder…", systemImage: "folder")
             }
 
-            Button {
-                isExportingToDrive = true
-            } label: {
-                Label(DriveExportText.exportToDriveMenuItem, systemImage: "square.and.arrow.up")
+            if let detail, detail.latestNotes != nil || detail.transcript != nil {
+                Button {
+                    Task { await regenerate() }
+                } label: {
+                    Label(isRegenerating ? "Requesting…" : "Regenerate notes", systemImage: "sparkles")
+                }
+                .disabled(isRegenerating || isGenerating(detail) || isOffline)
+            }
+
+            if !driveLocations.isEmpty {
+                Divider()
+                openInDriveMenuItems
             }
 
             Divider()
@@ -980,14 +1445,20 @@ struct CaptureDetailView: View {
             summary: summary,
             title: title,
             folderId: folderId,
+            folders: folders,
             driveLocations: driveLocations,
             deletionWarning: deletionWarning,
             isExportingToDrive: $isExportingToDrive,
+            isMovingToFolder: $isMovingToFolder,
+            wantsNewFolder: $wantsNewFolder,
+            isCreatingFolder: $isCreatingFolder,
             isRenaming: $isRenaming,
             renamedTitle: $renamedTitle,
             isConfirmingDelete: $isConfirmingDelete,
             error: Binding(get: { detail != nil ? error : nil }, set: { error = $0 }),
             onExportFinished: { Task { await loadDriveLocations() } },
+            onFile: { targetId in Task { await file(into: targetId) } },
+            onCreateFolderAndMove: { intent in Task { await createFolderAndMove(intent) } },
             onRename: { Task { await commitRename() } },
             onDelete: { Task { await delete() } }
         )
@@ -1026,6 +1497,19 @@ struct CaptureDetailView: View {
             try await client.updateCapture(id: summary.id, .file(into: folderId))
             await SyncActivity.shared.publish(.capturesChanged)
             await reload()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func createFolderAndMove(_ intent: FolderEditIntent) async {
+        guard let client = makeClient() else { return }
+        do {
+            let created = try await client.createFolder(
+                name: intent.name, tint: intent.tint.tint, subject: intent.subject
+            )
+            await loadFolders()
+            await file(into: created.id)
         } catch {
             self.error = error.localizedDescription
         }
@@ -1144,14 +1628,20 @@ private struct DetailPresentations: ViewModifier {
     let summary: CaptureSummary
     let title: String
     let folderId: String?
+    let folders: [Folder]
     let driveLocations: [CaptureExportLocation]
     let deletionWarning: String
     @Binding var isExportingToDrive: Bool
+    @Binding var isMovingToFolder: Bool
+    @Binding var wantsNewFolder: Bool
+    @Binding var isCreatingFolder: Bool
     @Binding var isRenaming: Bool
     @Binding var renamedTitle: String
     @Binding var isConfirmingDelete: Bool
     @Binding var error: String?
     let onExportFinished: () -> Void
+    let onFile: (String?) -> Void
+    let onCreateFolderAndMove: (FolderEditIntent) -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
 
@@ -1166,6 +1656,31 @@ private struct DetailPresentations: ViewModifier {
                     existing: driveLocations,
                     onFinished: onExportFinished
                 )
+            }
+            .sheet(isPresented: $isMovingToFolder, onDismiss: {
+                if wantsNewFolder {
+                    wantsNewFolder = false
+                    isCreatingFolder = true
+                }
+            }) {
+                MoveToFolderSheet(
+                    captureTitle: title,
+                    currentFolderId: folderId,
+                    folders: folders,
+                    onPick: { filing in
+                        switch filing {
+                        case .folder(let id): onFile(id)
+                        case .unfiled: onFile(nil)
+                        case .unchanged: break
+                        }
+                    },
+                    onNewFolder: { wantsNewFolder = true }
+                )
+            }
+            .sheet(isPresented: $isCreatingFolder) {
+                FolderEditSheet(folder: nil) { intent in
+                    onCreateFolderAndMove(intent)
+                }
             }
             .alert("Rename recording", isPresented: $isRenaming) {
                 TextField("Name", text: $renamedTitle)
