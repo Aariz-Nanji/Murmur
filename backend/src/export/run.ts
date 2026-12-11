@@ -287,20 +287,36 @@ async function recordItemFailure(deps: ExportDeps, item: ExportItemRow, error: u
 }
 
 /**
- * Items still open under this user's cancelled runs become `skipped/cancelled`: pending ones a
- * cancel outside `cancelRun` missed (a disconnect's `cancelActiveRuns` sweeps in a statement of
- * its own), and running ones whose worker died, which nothing would ever claim again.
+ * Settles items no worker will ever finish, under this user's terminal runs (all of them, or the
+ * one named). A drain only reclaims a stranded item under a `running` run, and once a run is
+ * terminal the apps stop polling, so nothing else would:
+ *
+ * - under a **cancelled** run, a `pending` item (a cancel outside `cancelRun` missed it: a
+ *   disconnect's) and a `running` one whose lease has expired become `skipped/cancelled`;
+ * - under a **failed** run, a `running` item whose lease has expired becomes `failed/unknown`, so
+ *   "Try again" picks it up (idempotency finds a Doc the dead worker did make).
+ *
+ * An item whose lease is current is left alone: its worker may still be writing, and will record
+ * what it did. Called by every drain and by every read of a run (summary, list, items, retry), so
+ * what the apps are shown is settled even when no drain comes again. Durable without a scheduler
+ * as far as anyone can observe; a cron sweep would be needed only to tidy runs nobody reads.
  */
-async function closeCancelledItems(db: DbClient, userId: string): Promise<void> {
+export async function settleStrandedItems(db: DbClient, userId: string, runId?: string): Promise<void> {
   const strandedBefore = new Date(Date.now() - STRANDED_AFTER_MS)
+  const runsIn = (status: 'cancelled' | 'failed') => db.select({ id: exportRuns.id }).from(exportRuns)
+    .where(and(eq(exportRuns.userId, userId), eq(exportRuns.status, status), runId ? eq(exportRuns.id, runId) : undefined))
+  const stranded = and(eq(exportItems.status, 'running'), lt(exportItems.updatedAt, strandedBefore))
   await db.update(exportItems).set({
     status: 'skipped', errorCode: 'cancelled', updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
   }).where(and(
     eq(exportItems.userId, userId),
-    or(eq(exportItems.status, 'pending'), and(eq(exportItems.status, 'running'), lt(exportItems.updatedAt, strandedBefore))),
-    inArray(exportItems.runId, db.select({ id: exportRuns.id }).from(exportRuns)
-      .where(and(eq(exportRuns.userId, userId), eq(exportRuns.status, 'cancelled')))),
+    or(eq(exportItems.status, 'pending'), stranded),
+    inArray(exportItems.runId, runsIn('cancelled')),
   ))
+  await db.update(exportItems).set({
+    status: 'failed', errorCode: 'unknown', lastError: 'the worker stopped before recording this item',
+    updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
+  }).where(and(eq(exportItems.userId, userId), stranded, inArray(exportItems.runId, runsIn('failed'))))
 }
 
 /** Runs of this user's with nothing left to do become `finished`. */
@@ -363,7 +379,7 @@ export async function drainExports(
     steps += 1
   }
 
-  await closeCancelledItems(deps.db, userId)
+  await settleStrandedItems(deps.db, userId)
   await finishIdleRuns(deps.db, userId)
   return { steps, active: await workableCount(deps.db, userId) }
 }
@@ -471,6 +487,7 @@ async function summarise(db: DbClient, run: ExportRunRow): Promise<ExportRunSumm
 
 async function runFor(db: DbClient, userId: string, runId: string): Promise<ExportRunRow | null> {
   if (!isUuid(runId)) return null
+  await settleStrandedItems(db, userId, runId)
   const [run] = await db.select().from(exportRuns)
     .where(and(eq(exportRuns.id, runId), eq(exportRuns.userId, userId))).limit(1)
   return run ?? null
@@ -486,6 +503,7 @@ export async function listRuns(db: DbClient, userId: string, opts: { active?: bo
     ? and(eq(exportRuns.userId, userId),
       inArray(exportRuns.status, ['pending', 'preparing', 'running', 'paused_reconnect']))
     : eq(exportRuns.userId, userId)
+  await settleStrandedItems(db, userId)
   const runs = await db.select().from(exportRuns).where(where)
     .orderBy(desc(exportRuns.createdAt), desc(exportRuns.id)).limit(Math.min(Math.max(opts.limit ?? 20, 1), 100))
   return Promise.all(runs.map((r) => summarise(db, r)))
