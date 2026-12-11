@@ -49,6 +49,11 @@ struct DriveSettingsTab: View {
         // Keyed on the enrolment so the section asks again after "Connect this Mac" or
         // "Disconnect this Mac" above it, instead of keeping the answer from when it appeared.
         .task(id: isEnrolled) { await model.refresh() }
+        // A sheet or a confirmation opened for one account is not carried to the next.
+        .onChange(of: model.accountGeneration) {
+            sheet = nil
+            confirmsDisconnect = false
+        }
         .confirmationDialog(
             DriveExportText.disconnectConfirmationTitle, isPresented: $confirmsDisconnect
         ) {

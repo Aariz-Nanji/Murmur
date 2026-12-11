@@ -741,7 +741,11 @@ private struct SyncAndDriveSettingsTab: View {
     var body: some View {
         AccountSettingsTab(
             state: state, enrolled: enrolledOverride, showsWhereItGoes: false,
-            onEnrolmentChange: { isEnrolled = $0 }
+            onEnrolmentChange: {
+                isEnrolled = $0
+                // Told at once, not at the next refresh: the old account's exports stop now.
+                drive.enrolmentChanged()
+            }
         )
         DriveSettingsTab(
             model: drive, embeddedInSyncTab: true,
