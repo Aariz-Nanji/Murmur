@@ -128,19 +128,19 @@ final class RecordingPlanStoreTests: XCTestCase {
 
     func testTheLatestPlanSurvivesANewStoreInstance() throws {
         let id = UUID()
-        let first = RecordingPlanStore(directory: plansDirectory)
+        let first = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try first.save(CapturePlan(title: "Physics — 17 Sep", filing: .unchanged), for: id)
         try first.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
 
         // A new process: nothing in memory.
-        let relaunched = RecordingPlanStore(directory: plansDirectory)
+        let relaunched = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         XCTAssertEqual(relaunched.plan(for: id), CapturePlan(title: "Optics", filing: .folder("folder-b")))
         XCTAssertNil(relaunched.plan(for: UUID()))
     }
 
     func testRemovingForgetsThePlan() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
         store.remove(for: id)
         XCTAssertNil(store.plan(for: id))
@@ -150,7 +150,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     /// the caller remembers, or the suggested name.
     func testAStoredPlanWinsAndOtherwiseTheFallbackIsUsed() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         let remembered = CapturePlan(title: "Old plan", filing: .folder("folder-a"))
         XCTAssertEqual(store.plan(for: id, otherwise: remembered), remembered)
 
@@ -163,7 +163,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     /// must not override the newer choice, and the failure is reported to the caller.
     func testAFailedUpdateNeverLetsTheOlderPlanWin() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         let older = CapturePlan(title: "Optics", filing: .folder("folder-a"))
         let newer = CapturePlan(title: "Optics", filing: .folder("folder-b"))
         try store.save(older, for: id)
@@ -181,7 +181,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     /// It is emptied in place instead, so a later process finds no plan.
     func testASupersededPlanDoesNotSurviveARestartWhenWriteAndUnlinkFail() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
 
         try makeReadOnly(plansDirectory)
@@ -190,7 +190,7 @@ final class RecordingPlanStoreTests: XCTestCase {
         ) { error in
             XCTAssertEqual((error as? RecordingPlanStore.SaveFailure)?.olderPlanRemains, false)
         }
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id))
         XCTAssertEqual(store.plan(for: id)?.filing, .folder("folder-b"), "this process keeps the newest")
     }
 
@@ -201,7 +201,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     func testAnOlderPlanThatCannotBeChangedIsNeverUsedByALaterProcess() async throws {
         let id = UUID()
         _ = try writeAudio(for: id)
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
         makeImmutable(planURL(for: id))
         defer { makeMutable(planURL(for: id)) }
@@ -212,12 +212,12 @@ final class RecordingPlanStoreTests: XCTestCase {
             XCTAssertEqual((error as? RecordingPlanStore.SaveFailure)?.olderPlanRemains, false)
         }
         XCTAssertEqual(store.plan(for: id)?.filing, .folder("folder-b"), "this process keeps the newest")
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id),
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id),
                      "a later process read the superseded plan")
 
         // Recovery after the process died: filed as the base files it, with no folder.
         let queue = makeQueue()
-        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory))
+        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment))
             .adoptOrphans()
         XCTAssertEqual(adopted, [id])
         let entry = await queue.pending().first
@@ -228,7 +228,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     /// level up instead.
     func testASupersessionIsRecordedEvenWhenThePlansDirectoryRefusesEverything() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
         makeImmutable(planURL(for: id))
         defer { makeMutable(planURL(for: id)) }
@@ -239,15 +239,15 @@ final class RecordingPlanStoreTests: XCTestCase {
         ) { error in
             XCTAssertEqual((error as? RecordingPlanStore.SaveFailure)?.olderPlanRemains, false)
         }
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id))
         XCTAssertTrue(store.remove(for: id), "superseded on disk, so the removal is recorded")
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id))
     }
 
     /// A later save that does reach the disk is read again: the supersession record goes with it.
     func testASaveThatSucceedsAfterASupersessionIsReadAgain() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
         makeImmutable(planURL(for: id))
         XCTAssertThrowsError(try store.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id))
@@ -255,7 +255,7 @@ final class RecordingPlanStoreTests: XCTestCase {
 
         try store.save(CapturePlan(title: "Optics", filing: .folder("folder-c")), for: id)
         XCTAssertEqual(
-            RecordingPlanStore(directory: plansDirectory).plan(for: id)?.filing, .folder("folder-c")
+            RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id)?.filing, .folder("folder-c")
         )
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: plansDirectory.path)
             + FileManager.default.contentsOfDirectory(atPath: root.path)
@@ -265,7 +265,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     /// Nowhere at all to write: the one case left, and the save says so.
     func testASupersessionThatCannotBeRecordedAnywhereIsReported() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
         makeImmutable(planURL(for: id))
         try makeReadOnly(plansDirectory)
@@ -288,28 +288,28 @@ final class RecordingPlanStoreTests: XCTestCase {
         let id = UUID()
         try FileManager.default.createDirectory(at: plansDirectory, withIntermediateDirectories: true)
         try makeReadOnly(plansDirectory)
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         XCTAssertThrowsError(try store.save(CapturePlan(title: "Optics"), for: id))
         XCTAssertEqual(store.plan(for: id), CapturePlan(title: "Optics"))
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id))
     }
 
     /// A removal the directory refuses still leaves nothing a later process can read.
     func testARemovalTheDirectoryRefusesStillInvalidatesThePlan() throws {
         let id = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
         try makeReadOnly(plansDirectory)
         XCTAssertTrue(store.remove(for: id))
         XCTAssertNil(store.plan(for: id))
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id))
     }
 
     /// Cannot read, half a file, an empty file: each reads as no plan, never as an error and never
     /// as some other plan.
     func testAPlanThatCannotBeReadOrDecodedIsNoPlan() throws {
         let unreadable = UUID(), torn = UUID(), empty = UUID()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         for id in [unreadable, torn, empty] {
             try store.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
         }
@@ -318,7 +318,7 @@ final class RecordingPlanStoreTests: XCTestCase {
         try whole.prefix(whole.count / 2).write(to: planURL(for: torn))
         try Data().write(to: planURL(for: empty))
 
-        let relaunched = RecordingPlanStore(directory: plansDirectory)
+        let relaunched = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         XCTAssertNil(relaunched.plan(for: unreadable))
         XCTAssertNil(relaunched.plan(for: torn))
         XCTAssertNil(relaunched.plan(for: empty))
@@ -329,12 +329,12 @@ final class RecordingPlanStoreTests: XCTestCase {
     func testAnOrphanWhosePlanCannotBeReadIsStillAdopted() async throws {
         let id = UUID()
         _ = try writeAudio(for: id)
-        try RecordingPlanStore(directory: plansDirectory)
+        try RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
             .save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
         try Data("{".utf8).write(to: planURL(for: id))
 
         let queue = makeQueue()
-        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory))
+        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment))
             .adoptOrphans()
         XCTAssertEqual(adopted, [id])
         let entry = await queue.pending().first
@@ -350,16 +350,16 @@ final class RecordingPlanStoreTests: XCTestCase {
         let planOnly = UUID()
         let live = UUID()
         _ = try writeAudio(for: live)
-        let earlier = RecordingPlanStore(directory: plansDirectory)
+        let earlier = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try earlier.save(CapturePlan(title: "Never recorded"), for: planOnly)
         try earlier.save(CapturePlan(title: "Live", filing: .folder("f")), for: live)
 
         // A new process.
-        let adopted = await makeFinisher(makeQueue(), plans: RecordingPlanStore(directory: plansDirectory))
+        let adopted = await makeFinisher(makeQueue(), plans: RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment))
             .adoptOrphans(excluding: [live])
 
         XCTAssertTrue(adopted.isEmpty)
-        let reread = RecordingPlanStore(directory: plansDirectory)
+        let reread = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         XCTAssertNil(reread.plan(for: planOnly))
         XCTAssertFalse(FileManager.default.fileExists(atPath: planURL(for: planOnly).path))
         XCTAssertEqual(reread.plan(for: live), CapturePlan(title: "Live", filing: .folder("f")))
@@ -370,13 +370,13 @@ final class RecordingPlanStoreTests: XCTestCase {
     /// A plan this process saved is never pruned, whatever any listing says.
     func testAPlanThisProcessSavedIsNeverPruned() async throws {
         let id = UUID()
-        let plans = RecordingPlanStore(directory: plansDirectory)
+        let plans = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try plans.save(CapturePlan(title: "Just started", filing: .folder("f")), for: id)
 
         _ = await makeFinisher(makeQueue(), plans: plans).adoptOrphans()
 
         XCTAssertEqual(
-            RecordingPlanStore(directory: plansDirectory).plan(for: id),
+            RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id),
             CapturePlan(title: "Just started", filing: .folder("f"))
         )
     }
@@ -386,9 +386,9 @@ final class RecordingPlanStoreTests: XCTestCase {
     func testAnUnreadableRecordingsDirectoryPrunesNothing() async throws {
         let id = UUID()
         _ = try writeAudio(for: id)
-        try RecordingPlanStore(directory: plansDirectory)
+        try RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
             .save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
-        let relaunched = RecordingPlanStore(directory: plansDirectory)
+        let relaunched = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         let finisher = makeFinisher(makeQueue(), plans: relaunched)
 
         for refuse in [makeUnlistable, makeInaccessible] {
@@ -397,7 +397,7 @@ final class RecordingPlanStoreTests: XCTestCase {
             try makeWritable(audioDirectory)
             XCTAssertTrue(adopted.isEmpty)
             XCTAssertEqual(
-                RecordingPlanStore(directory: plansDirectory).plan(for: id),
+                RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id),
                 CapturePlan(title: "Optics", filing: .folder("f"))
             )
         }
@@ -408,7 +408,7 @@ final class RecordingPlanStoreTests: XCTestCase {
                 .allSatisfy(ConfirmedAbsence.isConfirmed(of:))
         })
         try makeWritable(audioDirectory)
-        XCTAssertNotNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertNotNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: id))
 
         // Once it can be read again the recording is adopted under its plan: nothing was lost.
         let queue = makeQueue()
@@ -423,7 +423,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     /// neither lost nor filed into the previous account's folder. Discard markers stay.
     func testTheAccountBoundaryForgetsEveryPlanButNoRecording() async throws {
         let (orphan, discarded) = orderedIds()
-        let store = RecordingPlanStore(directory: plansDirectory)
+        let store = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try store.save(CapturePlan(title: "Old account's name", filing: .folder("folder-old")), for: orphan)
         _ = try writeAudio(for: orphan)
         _ = try writeAudio(for: discarded)
@@ -432,11 +432,11 @@ final class RecordingPlanStoreTests: XCTestCase {
         store.removeAll()
 
         XCTAssertNil(store.plan(for: orphan), "kept in memory across the boundary")
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: orphan), "kept on disk")
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: orphan), "kept on disk")
         XCTAssertTrue(isMarked(discarded), "a discard marker must survive the account boundary")
 
         let queue = makeQueue()
-        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory))
+        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment))
             .adoptOrphans()
         XCTAssertEqual(adopted, [orphan], "the recording was lost, or the discarded one came back")
         let entry = await queue.pending().first
@@ -444,71 +444,72 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertNotEqual(entry?.payload.title, "Old account's name")
     }
 
-    // MARK: - The account boundary, on read
+    // MARK: - Plans belong to the enrolment they were written under
 
-    private func freshDefaults() -> UserDefaults {
-        UserDefaults(suiteName: "murmur-plan-epoch-\(UUID().uuidString)")!
+    /// The enrolment every other test runs under.
+    private static let enrolment: @Sendable () -> String? = {
+        RecordingPlanOwner.identity(forDeviceKey: "test-device-key")
     }
 
-    /// The reviewer's reproduction: an old plan on disk, a fresh process with nothing in memory,
-    /// a plans folder that cannot be listed through both boundaries, then access restored. The
-    /// old account's name and folder must not be readable again, in this process or the next.
-    func testAPlanTheBoundaryCouldNotListIsNotReadAfterBothBoundaries() throws {
-        let defaults = freshDefaults()
-        let id = UUID()
-        try RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
-            .save(CapturePlan(title: "Old account's name", filing: .folder("folder-old")), for: id)
+    private func store(enrolledAs key: String?) -> RecordingPlanStore {
+        RecordingPlanStore(directory: plansDirectory, owner: {
+            key.map(RecordingPlanOwner.identity(forDeviceKey:))
+        })
+    }
 
-        let app = RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
+    /// The reviewer's relaunch reproduction: the old enrolment's plan is on disk, cleanup could
+    /// not remove it (the folder could not be listed), and a new process under a different
+    /// enrolment reads nothing, with nothing written at the boundary.
+    func testAnotherEnrolmentNeverReadsAnOldPlanThatCleanupMissed() throws {
+        let id = UUID()
+        try store(enrolledAs: "old-key").save(
+            CapturePlan(title: "Old account's name", filing: .folder("folder-old")), for: id
+        )
+        let signingOut = store(enrolledAs: "old-key")
         try makeUnlistable(plansDirectory)
-        app.accountChanged()  // sign-out
-        app.accountChanged()  // enrolment
+        signingOut.removeAll()
         try makeWritable(plansDirectory)
 
-        XCTAssertNil(app.plan(for: id))
-        XCTAssertNil(
-            RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults)).plan(for: id),
-            "the previous account's plan was readable after a relaunch"
-        )
+        XCTAssertNil(store(enrolledAs: "new-key").plan(for: id), "read under another enrolment")
+        XCTAssertNil(store(enrolledAs: nil).plan(for: id), "read with no enrolment")
+        // The same account enrolled again gets a new key, so it cannot read it either.
+        XCTAssertNil(store(enrolledAs: "old-key-reissued").plan(for: id))
     }
 
-    /// A plan saved after the boundary is the new enrolment's, and is read, in a later process too.
-    func testAPlanSavedAfterTheBoundaryIsRead() throws {
-        let defaults = freshDefaults()
+    /// Crash recovery: the same enrolment after a relaunch still reads its plan, name and folder.
+    func testTheSameEnrolmentReadsItsPlanAfterARelaunch() throws {
         let id = UUID()
-        let app = RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
-        app.accountChanged()
-        try app.save(CapturePlan(title: "New account's name", filing: .folder("folder-new")), for: id)
-        XCTAssertEqual(
-            RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults)).plan(for: id),
-            CapturePlan(title: "New account's name", filing: .folder("folder-new"))
-        )
+        try store(enrolledAs: "key").save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        XCTAssertEqual(store(enrolledAs: "key").plan(for: id), CapturePlan(title: "Optics", filing: .folder("f")))
     }
 
-    /// A plan written before epochs existed (a recording in progress across the app update) is
-    /// read while no boundary has been crossed since, and not after one.
-    func testAPlanFromBeforeEpochsIsReadUntilTheFirstBoundary() throws {
-        let defaults = freshDefaults()
+    /// No enrolment at read time: nothing is read. A plan saved with no enrolment has no stamp and
+    /// is never read from disk, even once one exists; this process's in-memory plan still is.
+    func testWithNoEnrolmentNoPlanIsReadFromDisk() throws {
         let id = UUID()
-        try RecordingPlanStore(directory: plansDirectory)
-            .save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        let unenrolled = store(enrolledAs: nil)
+        try unenrolled.save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+        XCTAssertEqual(unenrolled.plan(for: id), CapturePlan(title: "Optics", filing: .folder("f")))
+        XCTAssertNil(store(enrolledAs: nil).plan(for: id))
+        XCTAssertNil(store(enrolledAs: "key").plan(for: id))
+    }
 
-        let updated = RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
-        XCTAssertEqual(updated.plan(for: id), CapturePlan(title: "Optics", filing: .folder("f")))
-
-        try makeUnlistable(plansDirectory)
-        updated.accountChanged()
-        try makeWritable(plansDirectory)
-        XCTAssertNil(
-            RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults)).plan(for: id)
-        )
+    /// The device key never appears in a plan file.
+    func testAPlanFileHoldsNoDeviceKey() throws {
+        let id = UUID()
+        try store(enrolledAs: "secret-device-key").save(CapturePlan(title: "Optics"), for: id)
+        let files = try FileManager.default.contentsOfDirectory(atPath: plansDirectory.path)
+        for name in files {
+            let text = try String(contentsOf: plansDirectory.appendingPathComponent(name), encoding: .utf8)
+            XCTAssertFalse(text.contains("secret-device-key"))
+        }
     }
 
     /// Plans that cannot be listed, or cannot be removed, are left alone without harm.
     func testPruningThatCannotListOrRemoveLeavesPlansAlone() throws {
         let id = UUID()
-        try RecordingPlanStore(directory: plansDirectory).save(CapturePlan(title: "Optics"), for: id)
-        let relaunched = RecordingPlanStore(directory: plansDirectory)
+        try RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).save(CapturePlan(title: "Optics"), for: id)
+        let relaunched = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
 
         try makeUnlistable(plansDirectory)
         relaunched.prune(whereAudioIsConfirmedAbsent: { _ in true })
@@ -666,8 +667,8 @@ final class RecordingPlanStoreTests: XCTestCase {
         _ = try writeAudio(for: markedOnly)
         try discards.mark(markedOnly)
         try discards.mark(audioAlreadyGone)
-        let plans = RecordingPlanStore(directory: plansDirectory)
-        try RecordingPlanStore(directory: plansDirectory)
+        let plans = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
+        try RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
             .save(CapturePlan(title: "Discarded", filing: .folder("f")), for: markedOnly)
 
         let queue = makeQueue()
@@ -679,7 +680,7 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertNil(RecordingFile.existingURL(for: markedOnly, in: audioDirectory))
         XCTAssertFalse(isMarked(markedOnly))
         XCTAssertFalse(isMarked(audioAlreadyGone))
-        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: markedOnly))
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment).plan(for: markedOnly))
     }
 
     /// A marker that appears between the first listing and the act: the second orphan is
@@ -729,7 +730,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     func testAnOrphanIsAdoptedUnderItsStoredPlan() async throws {
         let id = UUID()
         _ = try writeAudio(for: id)
-        let plans = RecordingPlanStore(directory: plansDirectory)
+        let plans = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         try plans.save(CapturePlan(title: "Optics, week 3", filing: .folder("folder-b")), for: id)
 
         let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
@@ -753,7 +754,7 @@ final class RecordingPlanStoreTests: XCTestCase {
         let queue = SyncQueue(directory: queueDirectory, client: NoNetworkClient())
         let finisher = CaptureFinisher(
             queue: queue, pipeline: PlanStubPipeline(), recordingsDirectory: audioDirectory,
-            plans: RecordingPlanStore(directory: plansDirectory)
+            plans: RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         )
         let adopted = await finisher.adoptOrphans()
         XCTAssertEqual(adopted, [id])
@@ -768,7 +769,7 @@ final class RecordingPlanStoreTests: XCTestCase {
     func testFinishRemovesTheStoredPlanAfterTheDurableWrite() async throws {
         let id = UUID()
         let audio = try writeAudio(for: id)
-        let plans = RecordingPlanStore(directory: plansDirectory)
+        let plans = RecordingPlanStore(directory: plansDirectory, owner: Self.enrolment)
         let plan = CapturePlan(title: "Optics", filing: .folder("folder-b"))
         try plans.save(plan, for: id)
 
