@@ -415,6 +415,67 @@ export async function drainExports(
   return { steps, active: await workableCount(deps.db, userId) }
 }
 
+/**
+ * The scheduled sweep: what `drainExports` does when an app asks, for every user who has work,
+ * with no app asking. It exists for one case the apps cannot cover. A run is advanced only by
+ * `POST /api/exports/run`, which an open app calls in a loop; if the function working an item is
+ * killed and no app of that user's is open, the item stays `running` and the run `running` (and
+ * holding the user's one bulk slot) until an app next opens. Nothing is lost or duplicated in the
+ * meantime, but nothing finishes either. The sweep reclaims such items once their lease
+ * (`STRANDED_AFTER_MS`) has expired, exactly as the next drain would have, and settles the
+ * leftovers of cancelled and failed runs nobody is reading.
+ *
+ * Users are taken longest-untouched first and share the budget, so one large export cannot
+ * starve the rest; whatever is left is picked up by the next sweep. One user's failure is logged
+ * and does not stop the others.
+ *
+ * Nothing schedules this yet: see `handleSweepExports`.
+ */
+export async function sweepExports(
+  deps: ExportDeps, opts: { budgetMs?: number; itemReserveMs?: number } = {},
+): Promise<{ users: number; steps: number; active: number; errors: number }> {
+  const db = deps.db
+  const deadline = Date.now() + (opts.budgetMs ?? EXPORT_DRAIN_BUDGET_MS)
+  const reserve = opts.itemReserveMs ?? ITEM_RESERVE_MS
+
+  const workable = await db.select({ userId: exportRuns.userId }).from(exportRuns)
+    .where(inArray(exportRuns.status, [...WORKABLE_RUN_STATUSES]))
+    .groupBy(exportRuns.userId).orderBy(sql`min(${exportRuns.updatedAt})`)
+  const unsettled = await db.selectDistinct({ userId: exportItems.userId }).from(exportItems)
+    .innerJoin(exportRuns, eq(exportItems.runId, exportRuns.id))
+    .where(and(inArray(exportRuns.status, ['cancelled', 'failed']), inArray(exportItems.status, ['pending', 'running'])))
+
+  const result = { users: 0, steps: 0, active: 0, errors: 0 }
+  const guarded = async (userId: string, work: () => Promise<void>) => {
+    try {
+      await work()
+    } catch (error) {
+      result.errors += 1
+      console.error(`export sweep: user ${userId}: ${describeError(error)}`)
+    }
+  }
+  // Settling touches the database only, so it is done for everyone before any Drive work.
+  const draining = new Set(workable.map((r) => r.userId))
+  for (const { userId } of unsettled) {
+    if (!draining.has(userId)) await guarded(userId, () => settleStrandedItems(db, userId))
+  }
+  for (const [i, { userId }] of workable.entries()) {
+    const left = deadline - Date.now()
+    if (left < reserve) {
+      result.active += workable.length - i
+      break
+    }
+    const share = Math.max(Math.floor(left / (workable.length - i)), reserve)
+    result.users += 1
+    await guarded(userId, async () => {
+      const drained = await drainExports(deps, userId, { budgetMs: share, itemReserveMs: reserve })
+      result.steps += drained.steps
+      result.active += drained.active
+    })
+  }
+  return result
+}
+
 // --- JSON -------------------------------------------------------------------------------------
 
 export type ExportErrorJson = { code: ExportErrorCode; message: string }

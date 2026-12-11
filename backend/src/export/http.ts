@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { after } from 'next/server'
 import { and, eq } from 'drizzle-orm'
 import { driveFolders } from '@/db/schema'
@@ -7,7 +8,7 @@ import { redactSecrets } from '@/google/crypto'
 import type { ExportDeps } from '@/export/deps'
 import { createRun, parseExportRequest, userCapture } from '@/export/runs'
 import {
-  cancelRun, drainExports, EXPORT_DRAIN_BUDGET_MS, listRuns, retryRun, runItems, runSummary,
+  cancelRun, drainExports, EXPORT_DRAIN_BUDGET_MS, listRuns, retryRun, runItems, runSummary, sweepExports,
 } from '@/export/run'
 import { exportsForCapture } from '@/export/records'
 import { driveFolderRefJson } from '@/export/destinations'
@@ -111,6 +112,36 @@ export async function handleRunExports(request: Request, deps: ExportDeps, start
   })
   const runs = await listRuns(deps.db, auth.userId, { active: true, limit: 20 })
   return Response.json({ steps: result.steps, active: result.active, runs })
+}
+
+/**
+ * `GET /api/exports/sweep`: the scheduled sweep (`sweepExports`), for a Vercel Cron.
+ *
+ * **Not scheduled.** No `crons` entry in `vercel.json` names this path and no deployment has
+ * `CRON_SECRET` set, so today nothing calls it and it answers `503` to anyone who does. Turning
+ * it on is the owner's decision, because it changes spec decision 16 ("an export advances only
+ * while an app is open"): set `CRON_SECRET` in the project environment, and add
+ * `{ "crons": [{ "path": "/api/exports/sweep", "schedule": "*\/10 * * * *" }] }` to `vercel.json`.
+ *
+ * `GET`, because that is what a Vercel Cron sends, with `Authorization: Bearer $CRON_SECRET`.
+ * That secret is the only credential accepted: a device key is not, since this works every
+ * user's exports. It fails closed: with `CRON_SECRET` unset the route refuses everyone, and the
+ * check comes before the configuration is read or anything is claimed. `deps` is a factory so
+ * that an unauthorised caller learns nothing about the deployment's Google configuration.
+ */
+export async function handleSweepExports(
+  request: Request, deps: ExportDeps | (() => ExportDeps | Response), startedAt = Date.now(),
+): Promise<Response> {
+  const expected = process.env.CRON_SECRET
+  if (!expected) return Response.json({ error: 'not_configured', detail: 'CRON_SECRET' }, { status: 503 })
+  const supplied = request.headers.get('authorization') ?? ''
+  // Fixed-length digests, so the comparison leaks neither the secret's length nor a prefix.
+  const digest = (s: string) => createHash('sha256').update(s).digest()
+  if (!timingSafeEqual(digest(supplied), digest(`Bearer ${expected}`))) return unauthorized('invalid_cron_secret')
+
+  const resolved = typeof deps === 'function' ? deps() : deps
+  if (resolved instanceof Response) return resolved
+  return Response.json(await sweepExports(resolved, { budgetMs: EXPORT_DRAIN_BUDGET_MS - (Date.now() - startedAt) }))
 }
 
 /** `POST /api/exports/:id/retry` with `{ itemIds?: string[] }` */
