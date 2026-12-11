@@ -231,10 +231,13 @@ struct RecordingView: View {
                 Button {
                     isChoosingFolder = true
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // Wraps rather than truncating: at the largest text sizes a folder name
+                        // cut to "Organic Che…" is not a name the student can check.
                         Text(folderName ?? "No folder")
                             .murmurText(.cardMeta)
-                            .lineLimit(1)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 12, weight: .semibold))
                             .accessibilityHidden(true)

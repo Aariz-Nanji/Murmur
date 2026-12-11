@@ -95,7 +95,10 @@ struct MoveToFolderSheet: View {
     }
 
     private var emptyState: some View {
-        Text("No folders yet. Make one below, then move this lecture into it.")
+        // Only point at "New folder…" when that row is offered; while recording it is hidden.
+        Text(onNewFolder == nil
+             ? "No folders yet. This lecture is saved without a folder, and you can move it into one later."
+             : "No folders yet. Make one below, then move this lecture into it.")
             .murmurText(.body)
             .foregroundStyle(theme.palette.inkSecondary)
             .fixedSize(horizontal: false, vertical: true)
