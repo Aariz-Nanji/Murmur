@@ -198,6 +198,7 @@ struct DriveFolderPairingsSheet: View {
     @State private var folders: [Folder] = []
     @State private var hasLoaded = false
     @State private var editing: Folder?
+    @State private var pushedFolderId: String?
     @State private var error: String?
 
     var body: some View {
@@ -218,8 +219,10 @@ struct DriveFolderPairingsSheet: View {
                 .scrollIndicators(.hidden)
                 .background(theme.palette.ground.ignoresSafeArea())
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(item: $editing) { folder in
-                    DriveFolderMappingView(folder: folder, presentation: .pushed)
+                .navigationDestination(item: $pushedFolderId) { folderId in
+                    if let folder = folders.first(where: { $0.id == folderId }) {
+                        DriveFolderMappingView(folder: folder, presentation: .pushed)
+                    }
                 }
             case .sheet:
                 DriveSheetBody(title: DriveExportText.foldersInDrive) {
@@ -255,7 +258,12 @@ struct DriveFolderPairingsSheet: View {
             GroupSurface {
                 ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
                     if index > 0 { DriveRowDivider() }
-                    DriveFolderPairingRow(folder: folder) { editing = folder }
+                    DriveFolderPairingRow(folder: folder) {
+                        switch presentation {
+                        case .pushed: pushedFolderId = folder.id
+                        case .sheet: editing = folder
+                        }
+                    }
                 }
             }
         }
