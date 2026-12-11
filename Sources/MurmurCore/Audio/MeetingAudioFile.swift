@@ -54,8 +54,21 @@ public struct MeetingAudioFile {
             .appendingPathComponent("Murmur/Meetings", isDirectory: true)
     }
 
-    /// Whether this process is a test run: XCTest is loaded only into one.
-    static let isRunningUnderXCTest = NSClassFromString("XCTestCase") != nil
+    /// Whether this process is a test run, under either runner.
+    ///
+    /// The bundled harness (`Scripts/run-tests.sh`) says so when it compiles, with
+    /// `-D MURMUR_TEST_HARNESS`: its `XCTestCase` is a Swift class in the test binary's own
+    /// module, which no lookup by the name "XCTestCase" finds, so detection alone left this false
+    /// there and the guard above disarmed. Under SwiftPM the sources are built once for the app
+    /// and the tests alike, so there it is detection: the real XCTest is loaded only into a test
+    /// run.
+    static let isRunningUnderXCTest: Bool = {
+        #if MURMUR_TEST_HARNESS
+        return true
+        #else
+        return NSClassFromString("XCTestCase") != nil
+        #endif
+    }()
 
     /// Through `RecordingFile`, and not `"\(id.uuidString).caf"` as this used to be.
     ///
