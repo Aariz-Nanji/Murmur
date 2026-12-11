@@ -41,6 +41,13 @@ struct DriveDefaultFolderSheet: View {
             }
             .padding(.horizontal, theme.metrics.gutter)
 
+            if center.isBusy {
+                ProgressView()
+                    .tint(theme.palette.inkMuted)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .accessibilityLabel("Updating Google Drive folder")
+            }
+
             if let error {
                 DriveErrorNote(text: error)
             }
@@ -60,6 +67,7 @@ struct DriveDefaultFolderSheet: View {
                             }
                         }
                     }
+                    .disabled(center.isBusy)
                 }
             }
 
@@ -84,6 +92,7 @@ struct DriveDefaultFolderSheet: View {
     }
 
     private func choose(_ folder: DriveFolderRef) async {
+        guard !center.isBusy else { return }
         error = await center.setDefaultFolder(folder)
         if error == nil { dismiss() }
     }

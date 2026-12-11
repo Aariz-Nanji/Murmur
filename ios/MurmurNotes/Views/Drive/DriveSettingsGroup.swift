@@ -54,7 +54,9 @@ struct DriveSettingsGroup: View {
             Text(DriveExportText.disconnectConfirmation)
         }
         .sheet(isPresented: $isChoosingDefault) { DriveDefaultFolderSheet() }
-        .sheet(isPresented: $isShowingPairings) { DriveFolderPairingsSheet() }
+        .navigationDestination(isPresented: $isShowingPairings) {
+            DriveFolderPairingsSheet(presentation: .pushed)
+        }
         .sheet(isPresented: $isShowingExport) { DriveExportSheet() }
     }
 

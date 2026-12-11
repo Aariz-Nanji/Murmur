@@ -14,8 +14,12 @@ import SwiftUI
 /// export sheet. See the W4 hand-over for the requested change.
 struct DriveFolderMappingView: View {
 
-    let folder: Folder
+    enum Presentation { case pushed, sheet }
 
+    let folder: Folder
+    var presentation: Presentation = .sheet
+
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.murmurTheme) private var theme
 
     private let center = DriveExportCenter.shared
@@ -25,24 +29,27 @@ struct DriveFolderMappingView: View {
     @State private var isChoosingDefault = false
 
     var body: some View {
-        DriveSheetBody(title: folder.name, subtitle: DriveExportText.driveFolderMenuItem) {
-            switch center.availability {
-            case .notConfigured:
-                DriveNotConfiguredNote()
-            case .ready where center.connection?.status == .active:
-                DriveFolderChoices(folder: folder, requestId: requestId, error: $error)
-            case .ready where center.connection?.status == .needsReconnect:
-                GroupSurface { DriveInfoRow(text: DriveExportText.message(for: .needsReconnect)) }
-                connectButton(DriveExportText.connectAgain)
-            case .unreachable(let sentence):
-                GroupSurface { DriveInfoRow(text: sentence) }
-            default:
-                GroupSurface { DriveInfoRow(text: DriveExportText.message(for: .notConnected)) }
-                connectButton(DriveExportText.connectButton)
-            }
-
-            if let error {
-                DriveErrorNote(text: error)
+        Group {
+            switch presentation {
+            case .pushed:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        PageHeading(
+                            back: DriveExportText.foldersInDrive,
+                            title: folder.name,
+                            isTopLevel: false
+                        ) { dismiss() }
+                        mappingContent
+                    }
+                    .padding(.bottom, 40)
+                }
+                .scrollIndicators(.hidden)
+                .background(theme.palette.ground.ignoresSafeArea())
+                .toolbar(.hidden, for: .navigationBar)
+            case .sheet:
+                DriveSheetBody(title: folder.name, subtitle: DriveExportText.driveFolderMenuItem) {
+                    mappingContent
+                }
             }
         }
         .task {
@@ -50,6 +57,28 @@ struct DriveFolderMappingView: View {
             _ = await center.loadDriveFolders()
         }
         .sheet(isPresented: $isChoosingDefault) { DriveDefaultFolderSheet() }
+    }
+
+    @ViewBuilder
+    private var mappingContent: some View {
+        switch center.availability {
+        case .notConfigured:
+            DriveNotConfiguredNote()
+        case .ready where center.connection?.status == .active:
+            DriveFolderChoices(folder: folder, requestId: requestId, error: $error)
+        case .ready where center.connection?.status == .needsReconnect:
+            GroupSurface { DriveInfoRow(text: DriveExportText.message(for: .needsReconnect)) }
+            connectButton(DriveExportText.connectAgain)
+        case .unreachable(let sentence):
+            GroupSurface { DriveInfoRow(text: sentence) }
+        default:
+            GroupSurface { DriveInfoRow(text: DriveExportText.message(for: .notConnected)) }
+            connectButton(DriveExportText.connectButton)
+        }
+
+        if let error {
+            DriveErrorNote(text: error)
+        }
     }
 
     private func connectButton(_ title: String) -> some View {
@@ -89,6 +118,7 @@ private struct DriveFolderChoices: View {
 
             GroupSurface {
                 DriveRow(title: DriveExportText.chooseDriveFolder, hint: DriveExportText.opensPickerHint) {
+                    guard !center.isBusy else { return }
                     Task { error = await center.pairWithPicker(folderId: folder.id) }
                 }
                 DriveRowDivider()
@@ -98,6 +128,7 @@ private struct DriveFolderChoices: View {
                     ),
                     showsChevron: false
                 ) {
+                    guard !center.isBusy else { return }
                     Task {
                         error = await center.createAndPair(folder: folder, in: defaultFolder, requestId: requestId)
                     }
@@ -109,12 +140,19 @@ private struct DriveFolderChoices: View {
                         showsChevron: false,
                         isSelected: pairing == nil
                     ) {
-                        guard pairing != nil else { return }
+                        guard !center.isBusy, pairing != nil else { return }
                         Task { error = await center.unpair(folderId: folder.id) }
                     }
                 }
             }
             .disabled(center.isBusy)
+
+            if center.isBusy {
+                ProgressView()
+                    .tint(theme.palette.inkMuted)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .accessibilityLabel("Updating Google Drive folder")
+            }
 
             let others = center.knownFolders.filter { $0.id != defaultFolder?.id }
             if !others.isEmpty {
@@ -126,10 +164,12 @@ private struct DriveFolderChoices: View {
                             title: driveFolder.name, showsChevron: false,
                             isSelected: pairing?.driveFolder.id == driveFolder.id
                         ) {
+                            guard !center.isBusy else { return }
                             Task { error = await center.pair(folderId: folder.id, with: driveFolder) }
                         }
                     }
                 }
+                .disabled(center.isBusy)
             }
         }
     }
@@ -146,35 +186,84 @@ private struct DriveFolderChoices: View {
 /// Settings' "Folders in Drive": every Murmur folder and where it goes.
 struct DriveFolderPairingsSheet: View {
 
+    enum Presentation { case pushed, sheet }
+
+    var presentation: Presentation = .sheet
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.murmurTheme) private var theme
+
     private let center = DriveExportCenter.shared
 
     @State private var folders: [Folder] = []
+    @State private var hasLoaded = false
     @State private var editing: Folder?
     @State private var error: String?
 
     var body: some View {
-        DriveSheetBody(title: DriveExportText.foldersInDrive) {
-            if !folders.isEmpty {
-                GroupSurface {
-                    ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
-                        if index > 0 { DriveRowDivider() }
-                        DriveFolderPairingRow(folder: folder) { editing = folder }
+        Group {
+            switch presentation {
+            case .pushed:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        PageHeading(
+                            back: "Google Drive",
+                            title: DriveExportText.foldersInDrive,
+                            isTopLevel: false
+                        ) { dismiss() }
+                        pairingsContent
                     }
+                    .padding(.bottom, 40)
                 }
-            }
-            if let defaultFolder = center.connection?.defaultFolder {
-                GroupFootnote(DriveExportText.unfiledLine(defaultFolderName: defaultFolder.name))
-            }
-            if let error {
-                DriveErrorNote(text: error)
+                .scrollIndicators(.hidden)
+                .background(theme.palette.ground.ignoresSafeArea())
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(item: $editing) { folder in
+                    DriveFolderMappingView(folder: folder, presentation: .pushed)
+                }
+            case .sheet:
+                DriveSheetBody(title: DriveExportText.foldersInDrive) {
+                    pairingsContent
+                }
+                .sheet(item: $editing) { folder in
+                    DriveFolderMappingView(folder: folder, presentation: .sheet)
+                }
             }
         }
         .task {
             error = await center.loadDriveFolders()
             folders = (try? await center.loadLibrary().folders) ?? []
+            hasLoaded = true
         }
-        .sheet(item: $editing) { folder in
-            DriveFolderMappingView(folder: folder)
+    }
+
+    @ViewBuilder
+    private var pairingsContent: some View {
+        if !hasLoaded {
+            GroupSurface {
+                ProgressView()
+                    .tint(theme.palette.inkMuted)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .padding(.vertical, 8)
+                    .accessibilityLabel("Loading folders")
+            }
+        } else if folders.isEmpty {
+            GroupSurface {
+                DriveInfoRow(text: "No folders yet. Make folders in Settings › Folders to pair them with Google Drive.")
+            }
+        } else {
+            GroupSurface {
+                ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
+                    if index > 0 { DriveRowDivider() }
+                    DriveFolderPairingRow(folder: folder) { editing = folder }
+                }
+            }
+        }
+        if let defaultFolder = center.connection?.defaultFolder {
+            GroupFootnote(DriveExportText.unfiledLine(defaultFolderName: defaultFolder.name))
+        }
+        if let error {
+            DriveErrorNote(text: error)
         }
     }
 }
@@ -192,7 +281,7 @@ struct DriveFolderPairingRow: View {
         Button(action: action) {
             DriveFolderPairingLabel(folder: folder, unpairedLine: unpairedLine)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowPress())
         .accessibilityElement(children: .combine)
     }
 }
@@ -237,7 +326,7 @@ struct DriveFolderPairingLabel: View {
         }
         .padding(.vertical, 12)
         .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .contentShape(Rectangle())
     }
 
