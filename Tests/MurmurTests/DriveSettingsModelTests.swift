@@ -44,7 +44,23 @@ private actor FakeDrive: DriveExporting {
     func googleConnection() async throws -> GoogleConnection? {
         calls.append("connection")
         if let connectionError { throw connectionError }
-        return connection
+        let answer = connection
+        if holdsNextConnection {
+            holdsNextConnection = false
+            // Answer as of the call, but only once the test lets it land.
+            await withCheckedContinuation { connectionGate = $0 }
+        }
+        return answer
+    }
+
+    /// The next `googleConnection()` waits until `releaseConnection()`: a slow reply.
+    private var holdsNextConnection = false
+    private var connectionGate: CheckedContinuation<Void, Never>?
+    func holdNextConnection() { holdsNextConnection = true }
+    var isHoldingConnection: Bool { connectionGate != nil }
+    func releaseConnection() {
+        connectionGate?.resume()
+        connectionGate = nil
     }
 
     func startGoogleConnect() async throws -> GoogleAuthStart {
@@ -289,6 +305,39 @@ final class DriveSettingsModelTests: XCTestCase {
             DriveSettingsModel.sentence(for: APIError.notConfigured("X")),
             "Google Drive export isn't set up on this server yet."
         )
+    }
+
+    /// The model is shared with the Library window. A reply read with the old device key that
+    /// lands after this Mac was disconnected (and refreshed) must not bring the old account back.
+    func testALateReplyFromBeforeAnEnrolmentChangeIsDropped() async throws {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection())
+        await old.holdNextConnection()
+        var current: FakeDrive? = old
+        let model = DriveSettingsModel(
+            api: { current },
+            library: { FakeLibrary() },
+            authenticate: { _, _ in nil },
+            makeDriver: { ExportProgressDriver(api: $0, sleep: { _ in }) }
+        )
+
+        let slow = Task { await model.refresh() }
+        for _ in 0..<200 where await !old.isHoldingConnection { await Task.yield() }
+        let holding = await old.isHoldingConnection
+        XCTAssertTrue(holding)
+
+        // The Mac is disconnected and the Drive section refreshes for the new enrolment.
+        current = nil
+        await model.refresh()
+        XCTAssertEqual(model.connection, .notEnrolled)
+
+        await old.releaseConnection()
+        await slow.value
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertTrue(model.driveFolders.isEmpty)
+        XCTAssertTrue(model.mappings.isEmpty)
+        let calls = await old.calls
+        XCTAssertEqual(calls, ["connection"], "the stale refresh must not go on to read folders")
     }
 
     func testNoConnectionIsNotConnected() async {

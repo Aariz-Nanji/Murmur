@@ -155,6 +155,8 @@ public final class DriveSettingsModel {
     @ObservationIgnored private var runForItem: [String: String] = [:]
     /// The bulk run `progress` describes, when it describes one.
     @ObservationIgnored private var activeBulkRunId: String?
+    /// Counts `refresh()` calls, so a reply from an older one is dropped. See `refresh()`.
+    @ObservationIgnored private var refreshGeneration = 0
 
     public init(
         api: @escaping @MainActor () -> (any DriveExporting)?,
@@ -177,7 +179,15 @@ public final class DriveSettingsModel {
     /// What the Drive tab and the Library window call when they appear. Picking up an active run
     /// here is how an export that was going when Murmur quit carries on: exports advance only
     /// while the app is open.
+    ///
+    /// Only the newest refresh lands. One started before this Mac was connected or disconnected
+    /// read with the device key it had then, and its reply can arrive after a later refresh has
+    /// answered; each step after an `await` checks it is still the newest and drops its answer
+    /// otherwise.
     public func refresh() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let isCurrent = { [weak self] in self?.refreshGeneration == generation }
         guard let api = api() else {
             connection = .notEnrolled
             driver = nil
@@ -185,15 +195,16 @@ public final class DriveSettingsModel {
         }
         if connection.googleConnection == nil { connection = .loading }
         do {
-            try await readConnection(api)
+            try await readConnection(api, isCurrent: isCurrent)
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
             return
         }
-        guard connection.googleConnection != nil else { return }
-        await readFoldersAndMappings(api)
+        guard isCurrent(), connection.googleConnection != nil else { return }
+        await readFoldersAndMappings(api, isCurrent: isCurrent)
+        guard isCurrent() else { return }
         if progress == nil || progress?.isActive == false {
-            await resumeActiveRun(api)
+            await resumeActiveRun(api, isCurrent: isCurrent)
         }
     }
 
@@ -207,8 +218,11 @@ public final class DriveSettingsModel {
         await resumeActiveRun(api)
     }
 
-    private func readConnection(_ api: any DriveExporting) async throws {
+    private func readConnection(
+        _ api: any DriveExporting, isCurrent: () -> Bool = { true }
+    ) async throws {
         let answer = try await api.googleConnection()
+        guard isCurrent() else { return }
         switch answer {
         case nil:
             connection = .notConnected
@@ -221,18 +235,22 @@ public final class DriveSettingsModel {
         }
     }
 
-    private func readFoldersAndMappings(_ api: any DriveExporting) async {
+    private func readFoldersAndMappings(
+        _ api: any DriveExporting, isCurrent: () -> Bool = { true }
+    ) async {
         // Each read lands on its own, as in `LibraryModel.load()`: a pairing list that fails must
         // not blank the folder list beside it.
-        if let folders = try? await api.driveFolders() { driveFolders = folders }
-        if let pairs = try? await api.mappings() { mappings = pairs }
-        if let reader = library(), let folders = try? await reader.listFolders() {
+        if let folders = try? await api.driveFolders(), isCurrent() { driveFolders = folders }
+        if let pairs = try? await api.mappings(), isCurrent() { mappings = pairs }
+        if let reader = library(), let folders = try? await reader.listFolders(), isCurrent() {
             murmurFolders = folders
         }
     }
 
-    private func resumeActiveRun(_ api: any DriveExporting) async {
-        guard let runs = try? await api.activeExports(),
+    private func resumeActiveRun(
+        _ api: any DriveExporting, isCurrent: () -> Bool = { true }
+    ) async {
+        guard let runs = try? await api.activeExports(), isCurrent(),
               let run = runs.first(where: { $0.kind == .bulk && $0.isActive })
         else { return }
         progress = Self.progress(from: run, scope: .all)
