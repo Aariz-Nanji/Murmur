@@ -57,7 +57,7 @@ enum GalleryPage: String, CaseIterable, Identifiable {
         case .detailProcessing: return "Lecture · writing notes"
         case .detailFailed: return "Lecture · notes did not generate, offline"
         case .settings: return "Settings"
-        case .settingsLockScreen: return "Settings · Lock Screen & widgets"
+        case .settingsLockScreen: return "Settings · Lock Screen"
         case .settingsMarks: return "Settings · Marks"
         case .settingsPrivacy: return "Settings · Your recordings"
         case .settingsAppIcon: return "Settings · App icon"
