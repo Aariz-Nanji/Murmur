@@ -19,6 +19,7 @@ struct OnboardingView: View {
     @State private var testFieldText = ""
     @State private var sawKeyDown = false
     @State private var sawKeyUp = false
+    @State private var confirmsPermissionReset = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -181,8 +182,6 @@ struct OnboardingView: View {
             if state.engine.permissions.status(for: permission).isGranted {
                 primary("Continue") { flow.advance(from: flow.step) }
             } else {
-                PastelButton("Skip for Now") { flow.advance(from: flow.step) }
-                    .pastelButton(.secondary)
                 primary("Grant Access", hint: "Asks macOS, then opens \(permission.title) in System Settings") {
                     Task { await state.engine.permissions.request(permission) }
                 }
@@ -367,21 +366,10 @@ struct OnboardingView: View {
             if !status.isGranted {
                 PastelInstructionCard(
                     systemImage: permission == .accessibility ? "keyboard" : "command",
-                    text: "System Settings › Privacy & Security › \(paneName). Turn on Murmur, then come back here. If your hotkey still doesn’t respond, choose Quit & Reopen Murmur: macOS applies this permission when Murmur starts."
+                    text: "System Settings › Privacy & Security › \(paneName). Turn on Murmur, then come back here. Murmur checks automatically."
                 )
 
-                HStack(spacing: 10) {
-                    PastelButton(PermissionAction.takeMeThere.title) {
-                        state.engine.permissions.openSettings(for: permission)
-                    }
-                    .pastelButton(.secondary)
-                    .accessibilityHint("Opens Privacy & Security, \(paneName), in System Settings")
-                    PastelButton("Check Again") {
-                        state.engine.permissions.refresh()
-                        // Rebuilding the tap in place sometimes works without a relaunch.
-                        _ = state.engine.startHotkeys()
-                    }
-                    .pastelButton(.secondary)
+                if state.engine.permissions.needsRelaunch {
                     PastelButton(PermissionAction.quitAndReopen.title) { state.engine.permissions.relaunch() }
                         .pastelButton(.secondary)
                 }
@@ -415,8 +403,10 @@ struct OnboardingView: View {
                         HStack(spacing: 10) {
                             PastelButton("Show Murmur in Finder") { state.engine.permissions.revealAppInFinder() }
                                 .pastelButton(.secondary)
-                            PastelButton("Reset Murmur's Permissions and Relaunch") {
-                                state.engine.permissions.resetAllAndRelaunch()
+                            PastelButton(PermissionAction.quitAndReopen.title) { state.engine.permissions.relaunch() }
+                                .pastelButton(.secondary)
+                            PastelButton("Reset Permissions and Relaunch…") {
+                                confirmsPermissionReset = true
                             }
                             .pastelButton(.tertiary)
                             .help("Clears Murmur's entries in Privacy & Security so you can turn them on again. Only affects Murmur.")
@@ -427,6 +417,16 @@ struct OnboardingView: View {
                     Text("If Murmur isn't in the list").font(PastelCards.font(14, .semibold))
                 }
                 .tint(PastelCards.textSecondary)
+                .confirmationDialog(
+                    "Reset Murmur’s permissions and relaunch?",
+                    isPresented: $confirmsPermissionReset
+                ) {
+                    Button("Reset and Relaunch", role: .destructive) {
+                        state.engine.permissions.resetAllAndRelaunch()
+                    }
+                } message: {
+                    Text(verbatim: "Clears Murmur’s entries in Privacy & Security so you can turn them on again. Only affects Murmur.")
+                }
             }
         }
     }
@@ -490,7 +490,7 @@ struct OnboardingView: View {
                 if state.settings.toggleEnabled {
                     bodyText("Press \(key) twice to keep going hands-free, and once more to stop.")
                 }
-                bodyText("Or click the microphone in the menu bar and choose Start Dictation.")
+                bodyText("Or click Murmur in the menu bar, open the gear menu, and choose Start Dictation.")
             }
 
             PastelPanel {
@@ -517,7 +517,10 @@ struct OnboardingView: View {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) {
                         detailText("Another app may have claimed the key. Raycast, Alfred and Karabiner-Elements can all bind bare modifier keys. Check their settings, or choose a different key in Murmur's Dictation settings.")
-                        PastelButton("Open Dictation Settings") { WindowPresenter.settings.show() }
+                        PastelButton("Open Dictation Settings") {
+                            SettingsNavigation.shared.tab = .dictation
+                            WindowPresenter.settings.show()
+                        }
                             .pastelButton(.secondary)
                     }
                     .padding(.top, 8)
@@ -525,11 +528,6 @@ struct OnboardingView: View {
                     Text("If nothing happens").font(PastelCards.font(14, .semibold))
                 }
                 .tint(PastelCards.textSecondary)
-            }
-
-            PastelPanel {
-                sectionHeading("Record a class", systemImage: "video")
-                bodyText("When a call starts in Zoom, Teams or a browser, Murmur offers to record it. Recording starts only when you click Record in that offer. To stop, choose Stop Recording Meeting from the menu bar.")
             }
         }
     }
