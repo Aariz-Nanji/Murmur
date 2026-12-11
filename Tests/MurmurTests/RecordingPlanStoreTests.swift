@@ -194,15 +194,86 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertEqual(store.plan(for: id)?.filing, .folder("folder-b"), "this process keeps the newest")
     }
 
-    /// The one case no store can close: the file can be neither replaced, removed nor emptied.
-    /// The save says so, and this process still files under the newest choice.
-    func testAnOlderPlanThatCannotBeChangedAtAllIsReported() throws {
+    /// Fourth review: the older plan file could be neither replaced, removed nor emptied, and a
+    /// later process recovered the recording into the superseded folder, where the base would
+    /// have left it unfiled. The supersession is written down beside the plan, and recovery reads
+    /// a superseded plan as no plan.
+    func testAnOlderPlanThatCannotBeChangedIsNeverUsedByALaterProcess() async throws {
         let id = UUID()
+        _ = try writeAudio(for: id)
         let store = RecordingPlanStore(directory: plansDirectory)
         try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
         makeImmutable(planURL(for: id))
         defer { makeMutable(planURL(for: id)) }
 
+        XCTAssertThrowsError(
+            try store.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
+        ) { error in
+            XCTAssertEqual((error as? RecordingPlanStore.SaveFailure)?.olderPlanRemains, false)
+        }
+        XCTAssertEqual(store.plan(for: id)?.filing, .folder("folder-b"), "this process keeps the newest")
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id),
+                     "a later process read the superseded plan")
+
+        // Recovery after the process died: filed as the base files it, with no folder.
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory))
+            .adoptOrphans()
+        XCTAssertEqual(adopted, [id])
+        let entry = await queue.pending().first
+        XCTAssertEqual(entry?.filing, .unchanged)
+    }
+
+    /// The same when the plans directory refuses everything too: the supersession is written one
+    /// level up instead.
+    func testASupersessionIsRecordedEvenWhenThePlansDirectoryRefusesEverything() throws {
+        let id = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
+        makeImmutable(planURL(for: id))
+        defer { makeMutable(planURL(for: id)) }
+        try makeReadOnly(plansDirectory)
+
+        XCTAssertThrowsError(
+            try store.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
+        ) { error in
+            XCTAssertEqual((error as? RecordingPlanStore.SaveFailure)?.olderPlanRemains, false)
+        }
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+        XCTAssertTrue(store.remove(for: id), "superseded on disk, so the removal is recorded")
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: id))
+    }
+
+    /// A later save that does reach the disk is read again: the supersession record goes with it.
+    func testASaveThatSucceedsAfterASupersessionIsReadAgain() throws {
+        let id = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
+        makeImmutable(planURL(for: id))
+        XCTAssertThrowsError(try store.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id))
+        makeMutable(planURL(for: id))
+
+        try store.save(CapturePlan(title: "Optics", filing: .folder("folder-c")), for: id)
+        XCTAssertEqual(
+            RecordingPlanStore(directory: plansDirectory).plan(for: id)?.filing, .folder("folder-c")
+        )
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: plansDirectory.path)
+            + FileManager.default.contentsOfDirectory(atPath: root.path)
+        XCTAssertFalse(leftovers.contains { $0.hasSuffix(".superseded") })
+    }
+
+    /// Nowhere at all to write: the one case left, and the save says so.
+    func testASupersessionThatCannotBeRecordedAnywhereIsReported() throws {
+        let id = UUID()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        try store.save(CapturePlan(title: "Optics", filing: .folder("folder-a")), for: id)
+        makeImmutable(planURL(for: id))
+        try makeReadOnly(plansDirectory)
+        try makeReadOnly(root)
+        defer {
+            try? makeWritable(root)
+            makeMutable(planURL(for: id))
+        }
         XCTAssertThrowsError(
             try store.save(CapturePlan(title: "Optics", filing: .folder("folder-b")), for: id)
         ) { error in

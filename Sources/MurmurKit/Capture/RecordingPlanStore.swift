@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// The latest plan (name and folder) for each recording still being made, by client id: in memory
@@ -18,9 +19,14 @@ import Foundation
 /// the last plan that was saved or nothing; it never reads half a plan (a file that does not
 /// decode is read as nothing). When a replace fails, the older file is invalidated (removed, or
 /// emptied in place when the directory refuses a removal), so a later process falls back to the
-/// suggested name rather than filing under a superseded folder. `SaveFailure.olderPlanRemains`
-/// is the one case no store can close: the volume refused the replace, the removal and the
-/// emptying, so nothing on disk could be changed at all.
+/// suggested name rather than filing under a superseded folder.
+///
+/// **An older plan that cannot be touched is marked superseded.** When the file can be neither
+/// replaced, removed nor emptied, an empty `<id>.plan.superseded` file is written beside it (or,
+/// if the plans directory refuses that too, one level up), and a plan with such a record is read
+/// as no plan. Recovery then files the recording with no folder, which is what happened before
+/// plans were stored at all. `SaveFailure.olderPlanRemains` is what is left: nothing could be
+/// written in either place.
 ///
 /// Lives beside the outbox, not inside the recordings directory. A plan is removed once
 /// `CaptureFinisher` has written the outbox entry, which carries the name and filing from then on,
@@ -49,11 +55,44 @@ public final class RecordingPlanStore: @unchecked Sendable {
         directory.appendingPathComponent("\(clientId.uuidString.lowercased())\(Self.suffix)")
     }
 
+    private static let supersededSuffix = ".plan.superseded"
+
+    /// Where a supersession record may be: beside the plan, else beside the plans directory.
+    private func supersededURLs(for clientId: UUID) -> [URL] {
+        let name = "\(clientId.uuidString.lowercased())\(Self.supersededSuffix)"
+        return [directory, directory.deletingLastPathComponent()].map {
+            $0.appendingPathComponent(name)
+        }
+    }
+
+    /// Write down that the plan file for this recording must not be used. True when the record
+    /// exists in at least one place.
+    private func recordSuperseded(_ clientId: UUID) -> Bool {
+        for url in supersededURLs(for: clientId) {
+            if ConfirmedAbsence.isPresent(url) { return true }
+            let descriptor = open(url.path, O_WRONLY | O_CREAT, 0o644)
+            if descriptor >= 0 { close(descriptor) }
+            if ConfirmedAbsence.isPresent(url) { return true }
+        }
+        return false
+    }
+
+    /// A plan is usable only when both places are confirmed to hold no such record. "Could not
+    /// look" counts as superseded: the recording is then filed with no folder, as it was before
+    /// plans were stored, which is never the wrong folder.
+    private func isSuperseded(_ clientId: UUID) -> Bool {
+        !supersededURLs(for: clientId).allSatisfy(ConfirmedAbsence.isConfirmed(of:))
+    }
+
+    private func clearSuperseded(_ clientId: UUID) {
+        for url in supersededURLs(for: clientId) { _ = ConfirmedAbsence.unlink(url) }
+    }
+
     /// A save that did not reach the disk. The plan still wins in this process.
     public struct SaveFailure: LocalizedError {
         public let underlying: any Error
-        /// True when the older plan could be neither removed nor emptied, so a later process
-        /// would still read it. False when a later process will find no plan.
+        /// True when the older plan could be neither removed, emptied nor marked superseded, so
+        /// a later process would still read it. False when a later process will find no plan.
         public let olderPlanRemains: Bool
 
         public var errorDescription: String? {
@@ -74,8 +113,22 @@ public final class RecordingPlanStore: @unchecked Sendable {
             let data = try JSONEncoder().encode(Stored(title: plan.title, filing: plan.filing))
             try data.write(to: url(for: clientId), options: .atomic)
         } catch {
-            throw SaveFailure(underlying: error, olderPlanRemains: !invalidate(url(for: clientId)))
+            throw SaveFailure(underlying: error, olderPlanRemains: !retire(clientId))
         }
+        // The plan on disk is the newest again. Done after the write: killed in between, the new
+        // plan reads as superseded and the recording is filed with no folder, never a wrong one.
+        clearSuperseded(clientId)
+    }
+
+    /// Make sure no later process uses the plan file for this recording: invalidate it, or, when
+    /// it cannot be touched at all, write down that it is superseded. True unless every one of
+    /// those was refused.
+    private func retire(_ clientId: UUID) -> Bool {
+        if invalidate(url(for: clientId)) {
+            clearSuperseded(clientId)
+            return true
+        }
+        return recordSuperseded(clientId)
     }
 
     /// Make sure no later process reads a plan from this file: remove it, or, when the directory
@@ -90,7 +143,8 @@ public final class RecordingPlanStore: @unchecked Sendable {
     /// gone into the outbox, or a file that cannot be read or does not decode).
     public func plan(for clientId: UUID) -> CapturePlan? {
         if let inMemory = lock.withLock({ latest[clientId] }) { return inMemory }
-        guard let data = try? Data(contentsOf: url(for: clientId)),
+        guard !isSuperseded(clientId),
+              let data = try? Data(contentsOf: url(for: clientId)),
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               !stored.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
@@ -102,11 +156,12 @@ public final class RecordingPlanStore: @unchecked Sendable {
         plan(for: clientId) ?? fallback()
     }
 
-    /// Forget the plan. False when the file could be neither removed nor emptied.
+    /// Forget the plan. False when the file could be neither removed, emptied nor marked
+    /// superseded.
     @discardableResult
     public func remove(for clientId: UUID) -> Bool {
         lock.withLock { _ = latest.removeValue(forKey: clientId) }
-        return invalidate(url(for: clientId))
+        return retire(clientId)
     }
 
     /// Remove plans an earlier process left for recordings that have no audio.
@@ -127,7 +182,11 @@ public final class RecordingPlanStore: @unchecked Sendable {
             for name in names where name.hasSuffix(Self.suffix) {
                 guard let id = UUID(uuidString: String(name.dropLast(Self.suffix.count))),
                       latest[id] == nil, audioIsConfirmedAbsent(id) else { continue }
-                _ = ConfirmedAbsence.unlink(directory.appendingPathComponent(name))
+                // The supersession record goes only with its plan; while the plan file is still
+                // there the record stays, so the plan stays unusable.
+                if ConfirmedAbsence.unlink(directory.appendingPathComponent(name)) {
+                    clearSuperseded(id)
+                }
             }
         }
     }
