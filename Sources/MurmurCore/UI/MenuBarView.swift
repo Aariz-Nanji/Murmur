@@ -16,7 +16,7 @@ struct MenuBarView: View {
     /// What the floating offer panel is showing, if anything. Read rather than observed:
     /// `MeetingPromptController` is deliberately not `@Observable`, so it is polled while the
     /// popover is open.
-    @State private var pendingPrompt: MeetingPromptController.Presentation?
+    @State private var pendingPrompt: PendingPrompt?
 
     var body: some View {
         PopoverBody(model: model, meter: meter, actions: actions)
@@ -56,7 +56,10 @@ struct MenuBarView: View {
         let permissions = state.engine.permissions
         return PopoverModel(
             content: PopoverContent.of(inputs),
-            startRefusal: PopoverContent.startRecordingRefusal(inputs),
+            startRefusal: PopoverStart.refusal(
+                base: PopoverContent.startRecordingRefusal(inputs),
+                promptBlocksStart: state.meetingPromptController.blocksManualStart
+            ),
             hotkeyName: state.settings.hotkey.displayName,
             screenRecording: permissions.screenRecordingNeedsRelaunch
                 ? .needsRestart : (permissions.screenRecordingGranted ? .granted : .notGranted),
@@ -84,10 +87,7 @@ struct MenuBarView: View {
             startRecording: { state.startManualRecording() },
             stopRecording: { Task { await state.stopMeetingRecording() } },
             openLibrary: { PopoverWindow.close(); WindowPresenter.library.show() },
-            // TODO(WindowPresenter owner): open this lecture, not just the window. Needs
-            // `WindowPresenter.libraryModel` to be reachable from here (it is `private`), then:
-            // `Task { await WindowPresenter.libraryModel.select(captureId: id) }` after `show()`.
-            openCapture: { _ in PopoverWindow.close(); WindowPresenter.library.show() },
+            openCapture: { id in PopoverWindow.close(); WindowPresenter.showLibrary(selecting: id) },
             openSettings: { tab in
                 PopoverWindow.close()
                 if let tab { SettingsNavigation.shared.tab = tab }
@@ -121,19 +121,30 @@ struct MenuBarView: View {
             saveLastRecording: { saveLastRecording() },
             quit: { NSApplication.shared.terminate(nil) },
             answerPrompt: { shown, action in
-                // Only the offer that was on screen when the popover drew it: a click must not
-                // answer a different one that has replaced it since.
+                // Only the offer that was on screen when the popover drew it, by generation: an
+                // identical offer that has replaced it since must not take this click.
+                state.meetingPromptController.perform(action, ifCurrent: shown.generation)
+                pendingPrompt = currentPrompt()
+            },
+            extendPrompt: { shown in
                 let controller = state.meetingPromptController
-                guard controller.presentation == shown else { pendingPrompt = controller.presentation; return }
-                controller.perform(action)
-                pendingPrompt = controller.presentation
+                guard controller.generation == shown.generation else { return }
+                controller.extendDeadline()
+                pendingPrompt = currentPrompt()
             }
         )
     }
 
+    private func currentPrompt() -> PendingPrompt? {
+        let controller = state.meetingPromptController
+        return controller.presentation.map {
+            PendingPrompt(presentation: $0, generation: controller.generation, deadline: controller.deadline)
+        }
+    }
+
     private func followPrompt() async {
         while !Task.isCancelled {
-            let current = state.meetingPromptController.presentation
+            let current = currentPrompt()
             if current != pendingPrompt { pendingPrompt = current }
             try? await Task.sleep(for: .seconds(1))
         }
@@ -196,7 +207,27 @@ struct PopoverModel {
     var hasLastRecording: Bool
     var canCheckForUpdates: Bool = true
     /// The floating offer or message, carried here too so it can be answered from the keyboard.
-    var pendingPrompt: MeetingPromptController.Presentation? = nil
+    var pendingPrompt: PendingPrompt? = nil
+}
+
+/// The floating offer as the popover carries it: what it says, which presentation it is (its
+/// generation, so a click answers only that one) and when it closes by itself.
+struct PendingPrompt: Equatable {
+    var presentation: MeetingPromptController.Presentation
+    var generation: Int
+    var deadline: Date?
+}
+
+/// Whether the popover's Start recording can be pressed.
+enum PopoverStart {
+    static let answerMessageFirst = "Answer the message above first."
+    static let moreTime = "More time"
+
+    /// The base reason (already recording, dictating) wins; otherwise a message that has to be
+    /// read blocks a manual start, which the controller would refuse without a word.
+    static func refusal(base: String?, promptBlocksStart: Bool) -> String? {
+        base ?? (promptBlocksStart ? answerMessageFirst : nil)
+    }
 }
 
 struct PopoverActions {
@@ -217,7 +248,9 @@ struct PopoverActions {
     var saveLastRecording: () -> Void = {}
     var quit: () -> Void = {}
     /// A button on the pending offer, with the presentation it was drawn from.
-    var answerPrompt: (MeetingPromptController.Presentation, MeetingPromptController.Action) -> Void = { _, _ in }
+    var answerPrompt: (PendingPrompt, MeetingPromptController.Action) -> Void = { _, _ in }
+    /// "More time" on the popover's copy of an offer.
+    var extendPrompt: (PendingPrompt) -> Void = { _ in }
 
     /// A recent card: that lecture, not whatever the Library last showed.
     func open(_ card: PopoverRecent) { openCapture(card.id) }
@@ -241,8 +274,9 @@ struct PopoverLayout: Equatable {
         var showsGear: Bool
         /// The power button. Never beside Open library while a class is recording.
         var showsQuit: Bool
-        /// Whether ⌘Q still quits from the popover. Not while a class is recording.
-        var quitShortcut: Bool
+        /// A quiet "Quit Murmur…" under the footer instead, so Quit stays findable without sitting
+        /// one misclick from Open library. Like every Quit, it asks before ending a recording.
+        var showsQuitLink: Bool
     }
 
     var blocks: [Block]
@@ -250,14 +284,14 @@ struct PopoverLayout: Equatable {
 
     static func of(_ content: PopoverContent, hasRecents: Bool, pendingPrompt: Bool = false) -> PopoverLayout {
         var blocks: [Block]
-        var footer = Footer(showsGear: true, showsQuit: true, quitShortcut: true)
+        var footer = Footer(showsGear: true, showsQuit: true, showsQuitLink: false)
         switch content {
         case .recording:
             blocks = [.recording]
-            footer = Footer(showsGear: false, showsQuit: false, quitShortcut: false)
+            footer = Footer(showsGear: false, showsQuit: false, showsQuitLink: true)
         case .writingUp:
             blocks = [.writingUp, .startRecording]
-            footer = Footer(showsGear: false, showsQuit: false, quitShortcut: true)
+            footer = Footer(showsGear: false, showsQuit: false, showsQuitLink: true)
         // The state card and its action, then only the compact Start (a recording still works
         // here; it waits on this Mac). Never the dictation card or the offer explanation, which
         // would contradict the card above them.
@@ -459,21 +493,25 @@ struct PopoverBody: View {
     }
 
     /// The floating offer (or message), again here: the panel never takes the keyboard, and this
-    /// popover can be reached from it and by VoiceOver. Same words, same buttons, same rules.
-    private func pendingPrompt(_ prompt: MeetingPromptController.Presentation) -> some View {
-        let indexed = Array(prompt.actions.enumerated())
+    /// popover can be reached from it and by VoiceOver. Same words, same buttons, same deadline,
+    /// and "More time" for someone still reading it.
+    private func pendingPrompt(_ prompt: PendingPrompt) -> some View {
+        let indexed = Array(prompt.presentation.actions.enumerated())
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: prompt.title)
+                Text(verbatim: prompt.presentation.title)
                     .font(PastelType.offerTitle.font)
                     .foregroundStyle(PastelCards.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                bodyText(prompt.body)
+                bodyText(prompt.presentation.body)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { promptButtons(indexed, in: prompt) }
                 VStack(alignment: .leading, spacing: 8) { promptButtons(indexed, in: prompt) }
+            }
+            if let deadline = prompt.deadline {
+                promptCountdown(deadline, prompt: prompt)
             }
         }
         .padding(14)
@@ -481,14 +519,32 @@ struct PopoverBody: View {
         .background(RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(PastelCards.raised))
         .overlay(
             RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
-                .strokeBorder(PastelCards.neutralRim, lineWidth: prompt.kind == .problem ? 2 : 0)
+                .strokeBorder(PastelCards.neutralRim, lineWidth: prompt.presentation.kind == .problem ? 2 : 0)
         )
         .accessibilityElement(children: .contain)
     }
 
+    /// The panel's deadline in words, ticking once a second, with a way to push it back.
+    private func promptCountdown(_ deadline: Date, prompt: PendingPrompt) -> some View {
+        HStack(spacing: 8) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let left = max(0, Int(deadline.timeIntervalSince(context.date).rounded(.up)))
+                Text(verbatim: MeetingPromptView.countdownText(left))
+                    .font(PastelType.cardMetaNarrow.font.monospacedDigit())
+                    .foregroundStyle(PastelCards.textTertiary)
+                    .accessibilityLabel(MeetingPromptView.countdownLabel(left))
+            }
+            Spacer(minLength: 8)
+            PastelButton(PopoverStart.moreTime) { actions.extendPrompt(prompt) }
+                .pastelButton(.tertiary)
+                .fixedSize()
+                .accessibilityHint("Keeps this offer open for another 30 seconds")
+        }
+    }
+
     private func promptButtons(
         _ indexed: [(offset: Int, element: MeetingPromptController.Action)],
-        in prompt: MeetingPromptController.Presentation
+        in prompt: PendingPrompt
     ) -> some View {
         ForEach(indexed, id: \.offset) { index, action in
             PastelButton(action.label) { actions.answerPrompt(prompt, action) }
@@ -794,7 +850,32 @@ struct PopoverBody: View {
 
     private var footer: some View {
         let footer = layout.footer
-        return HStack(spacing: 8) {
+        return VStack(spacing: 10) {
+            footerRow(footer)
+            if footer.showsQuitLink { quitLink }
+        }
+    }
+
+    /// Quit, kept findable while the footer is only Open library: quiet, under the row, and
+    /// routed like every Quit through the app's confirmation while a class is recording.
+    private var quitLink: some View {
+        Button(action: actions.quit) {
+            HStack(spacing: 6) {
+                Text(verbatim: "Quit Murmur…")
+                Text(verbatim: "⌘Q").foregroundStyle(PastelCards.textQuiet)
+            }
+            .font(PastelType.statusLine.font)
+            .foregroundStyle(PastelCards.textTertiary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("q", modifiers: .command)
+        .accessibilityLabel("Quit Murmur")
+    }
+
+    private func footerRow(_ footer: PopoverLayout.Footer) -> some View {
+        HStack(spacing: 8) {
             Button(action: actions.openLibrary) {
                 HStack(spacing: 8) {
                     Text(verbatim: PopoverText.openLibrary)
@@ -820,18 +901,12 @@ struct PopoverBody: View {
             }
         }
         // ⌘, has no control of its own: Settings… is the first item of the gear's menu. It stays
-        // bound while the gear is hidden. ⌘Q too, except while a class is recording.
+        // bound while the gear is hidden.
         .background(
-            ZStack {
-                Button("Settings…") { actions.openSettings(nil) }
-                    .keyboardShortcut(",", modifiers: .command)
-                if !footer.showsQuit && footer.quitShortcut {
-                    Button("Quit Murmur") { actions.quit() }
-                        .keyboardShortcut("q", modifiers: .command)
-                }
-            }
-            .opacity(0)
-            .accessibilityHidden(true)
+            Button("Settings…") { actions.openSettings(nil) }
+                .keyboardShortcut(",", modifiers: .command)
+                .opacity(0)
+                .accessibilityHidden(true)
         )
     }
 

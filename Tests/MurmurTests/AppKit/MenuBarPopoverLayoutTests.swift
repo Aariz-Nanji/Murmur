@@ -52,10 +52,28 @@ final class MenuBarPopoverLayoutTests: XCTestCase {
         }
     }
 
-    /// ⌘Q from the popover must not end a class being recorded either.
-    func testQuitHasNoShortcutWhileRecording() {
-        XCTAssertFalse(PopoverLayout.of(.recording(writeFailure: nil), hasRecents: false).footer.quitShortcut)
-        XCTAssertTrue(PopoverLayout.of(.writingUp([]), hasRecents: false).footer.quitShortcut)
+    /// The power button leaves Open library's side, but Quit stays findable: a quiet "Quit
+    /// Murmur…" under the footer, which (like every Quit) asks before ending a recording.
+    func testRecordingAndWritingUpKeepADiscoverableQuitAwayFromOpenLibrary() {
+        for content: PopoverContent in [.recording(writeFailure: nil), .writingUp([])] {
+            XCTAssertTrue(PopoverLayout.of(content, hasRecents: false).footer.showsQuitLink, "\(content)")
+        }
+        XCTAssertFalse(PopoverLayout.of(.idle, hasRecents: false).footer.showsQuitLink)
+    }
+
+    // MARK: - Manual Start while a message must be read
+
+    /// The bug: the controller silently refuses a manual start while a message that must be read
+    /// is up, and the popover drew Start enabled beside it.
+    func testStartIsRefusedWithAReasonWhileAMessageMustBeRead() {
+        XCTAssertNil(PopoverStart.refusal(base: nil, promptBlocksStart: false))
+        XCTAssertEqual(
+            PopoverStart.refusal(base: nil, promptBlocksStart: true), PopoverStart.answerMessageFirst
+        )
+        XCTAssertEqual(
+            PopoverStart.refusal(base: "Murmur is already recording.", promptBlocksStart: true),
+            "Murmur is already recording."
+        )
     }
 
     func testOtherStatesKeepGearAndQuit() {
@@ -66,7 +84,6 @@ final class MenuBarPopoverLayoutTests: XCTestCase {
             let footer = PopoverLayout.of(content, hasRecents: false).footer
             XCTAssertTrue(footer.showsGear, "\(content)")
             XCTAssertTrue(footer.showsQuit, "\(content)")
-            XCTAssertTrue(footer.quitShortcut, "\(content)")
         }
     }
 
