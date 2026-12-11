@@ -65,6 +65,7 @@ struct AppIconSettingsGroup: View {
     /// Debug builds only: `-MurmurAppIcon <variant>` (for example `roseInk`, or `original` for
     /// Default) makes the same choice a tap would, then prints what UIKit reports, so the switch
     /// can be checked from `simctl launch --console` without driving the simulator by hand.
+    /// `SettingsView` pushes straight to the App icon page when this argument is present.
     private func chooseFromLaunchArgument() async {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-MurmurAppIcon"), index + 1 < arguments.count,

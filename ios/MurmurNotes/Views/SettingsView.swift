@@ -83,7 +83,13 @@ struct SettingsView: View {
         .onAppear {
             currentAppIcon = AppIconVariant(alternateIconName: UIApplication.shared.alternateIconName)
             #if DEBUG
-            if let initialPage, page == nil { page = initialPage }
+            if page == nil {
+                if let initialPage {
+                    page = initialPage
+                } else if ProcessInfo.processInfo.arguments.contains("-MurmurAppIcon") {
+                    page = .appIcon
+                }
+            }
             #endif
         }
         .onChange(of: page) { _, newPage in
@@ -112,7 +118,7 @@ struct SettingsView: View {
                 SettingsRow(title: "How Murmur handles your recordings") { page = .privacy }
             }
             GroupFootnote(
-                "While you record, the Lock Screen and Dynamic Island show “Recording” and the time, not the lecture's name or folder."
+                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact and minimal Dynamic Island show the recording dot and time). None of them show the lecture's name or folder."
             )
         }
     }
@@ -136,7 +142,12 @@ struct SettingsView: View {
                 RowDivider()
                 SettingsRow(title: "Speech model", value: speechModelValue) { page = .speechModel }
             }
-            GroupFootnote("Recording starts right away; the name card appears over it.")
+            GroupFootnote(
+                "When Name before recording is on, recording still starts right away and the name card appears over it."
+            )
+            GroupFootnote(
+                "Tap Mark while recording to save a moment. Marks come back in your notes with what was being said, and their passages are ruled in the transcript."
+            )
             GroupFootnote(
                 "Action Button (iOS 18 or later): in the Settings app › Action Button, choose Controls, then Murmur's Record or Mark. One press starts recording, even when the phone is locked; while it records, the next press adds a mark. To stop, open Murmur and tap Stop."
             )
@@ -330,7 +341,7 @@ private struct LockScreenSettingsPage: View {
                 DriveInfoRow(text: "Private")
             }
             GroupFootnote(
-                "While you record, the Lock Screen and the Dynamic Island show “Recording” and the time. They don't show the lecture's name or its folder."
+                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact and minimal Dynamic Island show the recording dot and time). None of them show the lecture's name or folder."
             )
         }
     }
@@ -375,7 +386,7 @@ private struct RecordingsPrivacyPage: View {
         SettingsPageScaffold(title: "Your recordings") {
             VStack(alignment: .leading, spacing: 12) {
                 step("mic", "Recording",
-                     "Murmur records on this iPhone. Until a recording is transcribed, its audio is only on this iPhone.")
+                     "Murmur records audio to a file on this iPhone.")
                 step("waveform", "Transcribing",
                      "The speech model on this iPhone turns the audio into a transcript.")
                 step("arrow.up.circle", "Uploading",
