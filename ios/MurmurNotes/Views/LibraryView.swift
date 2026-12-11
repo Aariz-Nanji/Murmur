@@ -1340,6 +1340,7 @@ struct LibraryView: View {
         }
 
         self.plan = plan
+        if let id = recorder.session?.clientId { CaptureCoordinator.plans.save(plan, for: id) }
         isRecording = true
 
         if let target {
@@ -1372,7 +1373,15 @@ struct LibraryView: View {
     /// an alert over a lecture in progress is worse than quietly keeping it.
     private func applyName(_ typed: String) {
         guard let current = plan else { return }
-        plan = (try? current.named(typed)) ?? current
+        rememberPlan((try? current.named(typed)) ?? current)
+    }
+
+    /// The plan for the live recording, in state and on disk, so a Stop from the Lock Screen or
+    /// Action Button after this screen has gone, or orphan recovery after the process has gone,
+    /// files it the same way. See `RecordingPlanStore`.
+    private func rememberPlan(_ next: CapturePlan) {
+        plan = next
+        if let id = recorder.session?.clientId { CaptureCoordinator.plans.save(next, for: id) }
     }
 
     /// Switch the folder a live recording will be filed into when it finishes.
@@ -1387,7 +1396,7 @@ struct LibraryView: View {
         case .unfiled, .unchanged:
             normalized = .unchanged
         }
-        plan = CapturePlan(title: current.title, filing: normalized)
+        rememberPlan(CapturePlan(title: current.title, filing: normalized))
     }
 
     /// Throw away the recording in progress. Confirmed already; this is the irreversible half.
@@ -1441,12 +1450,20 @@ struct LibraryView: View {
         // Taken before the state is cleared. The plan was decided when Record was tapped — see
         // `startRecording` — and reading it here rather than rebuilding a title from `Date()` is
         // what stops a ninety-minute lecture being named for the moment it ended.
-        let finished = plan
+        // The stored plan wins: it is the latest one even if this screen was rebuilt mid-lecture
+        // and lost its state. A recording with neither still saves, under the suggested name.
+        let remembered = plan
         isRecording = false
         isNamingRecording = false
         plan = nil
 
-        guard let url, let session, let finished else { return }
+        guard let url, let session else { return }
+        let finished = CaptureCoordinator.plans.plan(
+            for: session.clientId,
+            otherwise: remembered ?? CapturePlan(
+                title: CaptureNaming.suggestedTitle(folderName: nil, at: session.startedAt)
+            )
+        )
 
         // Outbox first, then a background run (iOS 26: the system's progress UI, screen off) or an
         // inline pass. See `BackgroundTranscription.finish`.

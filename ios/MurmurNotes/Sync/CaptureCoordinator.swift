@@ -27,6 +27,12 @@ final class CaptureCoordinator {
 
     private var cachedQueue: SyncQueue?
 
+    /// The latest name and folder for each recording still being made. Beside the outbox, not in
+    /// the recordings directory. See `RecordingPlanStore`.
+    static let plans = RecordingPlanStore(
+        directory: URL.documentsDirectory.appendingPathComponent("RecordingPlans", isDirectory: true)
+    )
+
     /// Nil until the device has been enrolled.
     ///
     /// Built on demand and cached rather than `lazy`, and the difference is load-bearing: a
@@ -56,6 +62,7 @@ final class CaptureCoordinator {
             queue: queue,
             pipeline: SpeechPipeline(),
             recordingsDirectory: AudioRecorderService.recordingsDirectory,
+            plans: Self.plans,
             // Screen-off transcription: iOS 26's continued-processing task when the system will
             // run one, inline otherwise. See `BackgroundTranscription`.
             host: ContinuedTaskHost(),
@@ -296,6 +303,7 @@ final class CaptureCoordinator {
     /// change — the record button coming back where the "return to recording" button was — is
     /// `recorder.isCapturing`, which is `@Observable` and updates itself.
     func discardInProgress(_ clientId: UUID) async {
+        Self.plans.remove(for: clientId)
         Self.discardAudio(for: [clientId])
     }
 

@@ -154,6 +154,9 @@ public actor CaptureFinisher {
     private let pipeline: any TranscriptionPipeline
     private let recordingsDirectory: URL
     private let adoption: Adoption
+    /// The latest name and folder chosen for each recording still being made. Nil on the Mac and
+    /// in tests that predate it: adoption then invents a plan, as it always did.
+    private let plans: RecordingPlanStore?
     private let host: (any ContinuedTranscriptionHost)?
     private let betweenChunks: @Sendable () async throws -> Void
     private let now: @Sendable () -> Date
@@ -200,6 +203,7 @@ public actor CaptureFinisher {
         pipeline: any TranscriptionPipeline,
         recordingsDirectory: URL,
         adopting adoption: Adoption = .lecture,
+        plans: RecordingPlanStore? = nil,
         host: (any ContinuedTranscriptionHost)? = nil,
         betweenChunks: @escaping @Sendable () async throws -> Void = {},
         stopSignal: TranscriptionStopSignal = TranscriptionStopSignal(),
@@ -209,6 +213,7 @@ public actor CaptureFinisher {
         self.pipeline = pipeline
         self.recordingsDirectory = recordingsDirectory
         self.adoption = adoption
+        self.plans = plans
         self.host = host
         self.betweenChunks = betweenChunks
         self.stopSignal = stopSignal
@@ -272,6 +277,8 @@ public actor CaptureFinisher {
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> FinishRoute {
         try await queue.enqueueAwaitingTranscription(payload, filing: filing)
+        // The outbox entry carries the name and folder from here on.
+        plans?.remove(for: payload.clientId)
 
         if runActive || submissionPending {
             lookAgain = true
@@ -608,14 +615,17 @@ public actor CaptureFinisher {
             // It is right to within the time it took the recorder to create the file.
             let startedAt = (try? audio.resourceValues(forKeys: [.creationDateKey]).creationDate)
                 ?? Date()
+            // The plan the student last chose (a folder switched mid-lecture, a name typed), if
+            // the recording's process saved one before it died. Without one there is no folder:
+            // inventing one would file a lecture somewhere the user did not ask for.
+            let stored = plans?.plan(for: id)
             let payload = CapturePayload(
                 clientId: id,
                 type: adoption.type,
                 // The same function that names a recording nobody typed a name for, so an adopted
-                // lecture is called what it would have been called had nothing gone wrong. No
-                // folder: whatever folder was chosen at the tap died with the process, and
-                // inventing one would file a lecture somewhere the user did not ask for.
-                title: adoption.title(startedAt),
+                // lecture is called what it would have been called had nothing gone wrong —
+                // unless a stored plan says what the student called it.
+                title: stored?.title ?? adoption.title(startedAt),
                 startedAt: startedAt,
                 // Unknown until the audio is decoded; filled in from the sample count when the
                 // transcript lands. Zero is what "not measured" is spelled as here, and
@@ -625,7 +635,10 @@ public actor CaptureFinisher {
                 transcript: .notYetTranscribed
             )
             do {
-                try await queue.enqueueAwaitingTranscription(payload)
+                try await queue.enqueueAwaitingTranscription(
+                    payload, filing: stored?.filing ?? .unchanged
+                )
+                plans?.remove(for: id)
                 adopted.append(id)
             } catch {
                 // A single unwritable entry must not stop the others being adopted. It stays an
