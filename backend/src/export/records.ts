@@ -2,7 +2,7 @@ import { and, asc, eq, sql } from 'drizzle-orm'
 import type { DbClient } from '@/db/client'
 import { captureExports, type CaptureExportRow, type ExportOutcome } from '@/db/schema'
 import { DOC_MIME, DriveError, type DriveFile } from '@/google/drive'
-import { withDrive, type ExportDeps } from '@/export/deps'
+import { withDrive, type DriveCallGuard, type ExportDeps } from '@/export/deps'
 
 export type ExportOneInput = {
   userId: string
@@ -15,8 +15,9 @@ export type ExportOneInput = {
   noteId: string | null
   exportItemId: string
   /**
-   * Called immediately before each Drive write (create or update). It throws to stop the write:
-   * the runner uses it to start no new write for a run that was cancelled or paused meanwhile.
+   * Called immediately before each attempt of each Drive write (create or update), after its
+   * token is in hand. It throws to stop the write: the runner uses it to start no new write for a
+   * run that was cancelled or paused meanwhile, or for an item another worker has reclaimed.
    */
   beforeWrite?: () => Promise<void>
 }
@@ -51,12 +52,16 @@ const isGone = (e: unknown) => e instanceof DriveError && e.kind === 'not_found'
  *    crashed before the record write; the oldest is adopted and updated. Otherwise create.
  * 3. **Record immediately** after the Drive call, so the crash window is milliseconds.
  *
- * `beforeWrite` runs before every Drive write, after the reads that decide which write it is.
+ * Every Drive call is bound to `googleAccountId`; `beforeWrite` runs inside each write's token
+ * callback, after the reads that decide which write it is and after any refresh or 401.
  *
  * More than one search match is the residual window the spec admits (search lag plus a stalled
  * worker). The oldest is kept, the rest are logged and returned, and nothing is deleted.
  */
 export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<ExportOneResult> {
+  // Every call is bound to the account the run was started against; writes are also checked.
+  const read: DriveCallGuard = { account: a.googleAccountId }
+  const write: DriveCallGuard = { account: a.googleAccountId, beforeCall: a.beforeWrite }
   const [record] = await deps.db.select().from(captureExports).where(and(
     eq(captureExports.userId, a.userId),
     eq(captureExports.googleAccountId, a.googleAccountId),
@@ -68,7 +73,7 @@ export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<Ex
   if (record) {
     let live: DriveFile | null = null
     try {
-      live = await withDrive(deps, a.userId, (t) => deps.drive.getFile(t, record.driveFileId))
+      live = await withDrive(deps, a.userId, (t) => deps.drive.getFile(t, record.driveFileId), read)
     } catch (error) {
       if (!isGone(error)) throw error
     }
@@ -76,8 +81,7 @@ export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<Ex
       if (record.contentHash === a.hash) {
         return { fileId: live.id, outcome: 'unchanged', duplicates: [] }
       }
-      await a.beforeWrite?.()
-      await withDrive(deps, a.userId, (t) => deps.drive.updateDoc(t, live.id, { name: a.name, html: a.html }))
+      await withDrive(deps, a.userId, (t) => deps.drive.updateDoc(t, live.id, { name: a.name, html: a.html }), write)
       await writeRecord(deps.db, a, live.id)
       return { fileId: live.id, outcome: 'updated', duplicates: [] }
     }
@@ -86,7 +90,7 @@ export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<Ex
 
   const props = docAppProperties(a)
   const found = await withDrive(deps, a.userId, (t) =>
-    deps.drive.findByAppProperties(t, props, { mimeType: DOC_MIME }))
+    deps.drive.findByAppProperties(t, props, { mimeType: DOC_MIME }), read)
   if (found.length > 0) {
     const [oldest, ...rest] = found
     const duplicates = rest.map((f) => f.id)
@@ -94,16 +98,14 @@ export async function exportOne(deps: ExportDeps, a: ExportOneInput): Promise<Ex
       // Operator-facing: ids only, never a token or a Google message.
       console.warn(`export ${a.exportItemId}: kept ${oldest.id}, duplicate Docs left in place: ${duplicates.join(', ')}`)
     }
-    await a.beforeWrite?.()
-    await withDrive(deps, a.userId, (t) => deps.drive.updateDoc(t, oldest.id, { name: a.name, html: a.html }))
+    await withDrive(deps, a.userId, (t) => deps.drive.updateDoc(t, oldest.id, { name: a.name, html: a.html }), write)
     await writeRecord(deps.db, a, oldest.id)
     return { fileId: oldest.id, outcome: 'adopted', duplicates }
   }
 
-  await a.beforeWrite?.()
   const created = await withDrive(deps, a.userId, (t) => deps.drive.createDoc(t, {
     name: a.name, parentId: a.parentDriveFolderId, html: a.html, appProperties: props,
-  }))
+  }), write)
   await writeRecord(deps.db, a, created.id)
   return { fileId: created.id, outcome: recreating ? 'recreated' : 'created', duplicates: [] }
 }

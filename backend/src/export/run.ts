@@ -7,7 +7,7 @@ import {
 import { STRANDED_AFTER_MS } from '@/notes/job'
 import { docUrl, folderUrl } from '@/google/drive'
 import { isUuid } from '@/api/ids'
-import { ConnectionLostError, type ExportDeps } from '@/export/deps'
+import { AccountMismatchError, ConnectionLostError, type ExportDeps } from '@/export/deps'
 import {
   classifyDriveError, driveBackoffMs, exportErrorJson, isExportErrorCode, MAX_ITEM_ATTEMPTS,
   type ExportErrorCode,
@@ -113,11 +113,41 @@ async function reopenItem(db: DbClient, item: ExportItemRow, set: Partial<Export
   })
 }
 
-/** Throws `RunStoppedError` unless the item's run is still `running`. Called before every Drive write. */
-async function assertRunStillRunning(db: DbClient, item: ExportItemRow): Promise<void> {
-  const [run] = await db.select({ status: exportRuns.status }).from(exportRuns)
-    .where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId))).limit(1)
-  if (run?.status !== 'running') throw new RunStoppedError(run?.status ?? null)
+/**
+ * Called inside every Drive write's token callback. Throws `LostOwnershipError` if another worker
+ * has claimed the item since (its `version` moved on, or it is no longer `running`), and
+ * `RunStoppedError` unless the run is still `running`.
+ */
+async function assertStillOwned(db: DbClient, item: ExportItemRow): Promise<void> {
+  const [row] = await db.select({ version: exportItems.version, status: exportItems.status, runStatus: exportRuns.status })
+    .from(exportItems)
+    .innerJoin(exportRuns, eq(exportRuns.id, exportItems.runId))
+    .where(and(eq(exportItems.id, item.id), eq(exportItems.userId, item.userId), eq(exportRuns.userId, item.userId)))
+    .limit(1)
+  if (!row || row.version !== item.version || row.status !== 'running') throw new LostOwnershipError()
+  if (row.runStatus !== 'running') throw new RunStoppedError(row.runStatus)
+}
+
+/**
+ * The connection now belongs to another Google account than the run was started against (it was
+ * replaced, and the replace's cancel has not reached this run). The run cannot go on in either
+ * account: it fails with `account_mismatch`, and the item with it. A cancelled run stays cancelled.
+ */
+async function failForAccount(db: DbClient, item: ExportItemRow): Promise<ItemOutcome> {
+  return db.transaction(async (tx) => {
+    const status = await lockedRunStatus(tx, item.runId, item.userId)
+    if (status === null || status === 'cancelled') {
+      await fencedItem(tx, item, { status: 'skipped', errorCode: 'cancelled' })
+      return 'skipped'
+    }
+    await fencedItem(tx, item, { status: 'failed', errorCode: 'account_mismatch', lastError: 'connected account differs from the run\'s' })
+    await tx.update(exportRuns).set({
+      status: 'failed', errorCode: 'account_mismatch', finishedAt: new Date(), updatedAt: new Date(),
+      version: sql`${exportRuns.version} + 1`,
+    }).where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId),
+      inArray(exportRuns.status, [...POLLED_RUN_STATUSES])))
+    return 'failed'
+  })
 }
 
 /** The item's run stopped before a write: close the item if it was cancelled, else hand it back. */
@@ -194,10 +224,11 @@ export async function advanceItem(deps: ExportDeps, item: ExportItemRow): Promis
       userId: item.userId, googleAccountId: run.googleAccountId, captureId: capture.id,
       parentDriveFolderId: item.parentDriveFolderId, name, html, hash: contentHash(name, html),
       noteId: note?.id ?? null, exportItemId: item.id,
-      // The status read above is stale by now (the reads, a Drive search): look again before each
-      // write, so a cancel stops any write that has not started. One already sent finishes, and
-      // the item is recorded `done` below, truthfully: the Doc is there. The run stays cancelled.
-      beforeWrite: () => assertRunStillRunning(db, item),
+      // The status read above is stale by now (the reads, a Drive search, a token refresh): look
+      // again inside each write's token callback, so a cancel, or another worker's reclaim, stops
+      // any write that has not started. One already sent finishes, and the item is recorded
+      // `done` below, truthfully: the Doc is there. The run stays cancelled.
+      beforeWrite: () => assertStillOwned(db, item),
     })
     await fencedItem(db, item, {
       status: 'done', outcome: result.outcome, driveFileId: result.fileId, errorCode: null,
@@ -206,9 +237,9 @@ export async function advanceItem(deps: ExportDeps, item: ExportItemRow): Promis
     return 'done'
   } catch (error) {
     if (error instanceof LostOwnershipError) return 'retry'
-    if (error instanceof RunStoppedError) {
+    if (error instanceof RunStoppedError || error instanceof AccountMismatchError) {
       try {
-        return await stopItem(db, item)
+        return error instanceof RunStoppedError ? await stopItem(db, item) : await failForAccount(db, item)
       } catch (inner) {
         if (inner instanceof LostOwnershipError) return 'retry'
         throw inner

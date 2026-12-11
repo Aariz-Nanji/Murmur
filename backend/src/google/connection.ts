@@ -205,6 +205,27 @@ export async function accessTokenFor(deps: GoogleDeps, userId: string): Promise<
   return { ok: true, token: refreshed.accessToken, connection: { ...connection, refreshTokenEnc: enc } }
 }
 
+/** Thrown before a Drive call whose token belongs to another account than the caller's work. */
+export class AccountMismatchError extends Error {
+  constructor(readonly expected: string, readonly actual: string) {
+    super('Google connection is for a different account')
+    this.name = 'AccountMismatchError'
+  }
+}
+
+/**
+ * What a caller binds a Drive call to. Both are checked immediately before **each** attempt, after
+ * its token has been obtained (which may have meant a refresh, a network round trip), so the
+ * retry after a 401 is checked again too.
+ *
+ * - `account`: the Google account (`permissionId`) the work was started against. A token for any
+ *   other account is refused with `AccountMismatchError`, so a connection replaced mid-run never
+ *   has the run's calls made in the new account's Drive.
+ * - `beforeCall`: throws to stop the call. The export runner passes it for writes: is the run
+ *   still going, and does this worker still own the item?
+ */
+export type DriveCallGuard = { account?: string; beforeCall?: () => Promise<void> }
+
 /**
  * Runs one Drive call with the user's token; on a Drive 401 (a token that expired mid-call, or
  * was revoked a moment ago), drops the cached token, refreshes once and retries once. A second
@@ -214,18 +235,28 @@ export async function withDriveRetryOn401<T>(
   deps: GoogleDeps,
   userId: string,
   call: (token: string) => Promise<T>,
+  guard: DriveCallGuard = {},
 ): Promise<T> {
-  const first = await accessTokenFor(deps, userId)
-  if (!first.ok) throw new ConnectionUnavailableError(first.code)
-  try {
-    return await call(first.token)
-  } catch (e) {
-    if (!(e instanceof DriveError) || e.kind !== 'unauthorized') throw e
-    invalidateAccessToken(first.connection.id)
-    const second = await accessTokenFor(deps, userId)
-    if (!second.ok) throw new ConnectionUnavailableError(second.code)
-    return await call(second.token)
+  const attempt = async (): Promise<{ result: T } | { unauthorized: GoogleConnectionRow; error: DriveError }> => {
+    const got = await accessTokenFor(deps, userId)
+    if (!got.ok) throw new ConnectionUnavailableError(got.code)
+    if (guard.account !== undefined && got.connection.googleAccountId !== guard.account) {
+      throw new AccountMismatchError(guard.account, got.connection.googleAccountId)
+    }
+    await guard.beforeCall?.()
+    try {
+      return { result: await call(got.token) }
+    } catch (e) {
+      if (!(e instanceof DriveError) || e.kind !== 'unauthorized') throw e
+      return { unauthorized: got.connection, error: e }
+    }
   }
+  const first = await attempt()
+  if ('result' in first) return first.result
+  invalidateAccessToken(first.unauthorized.id)
+  const second = await attempt()
+  if ('result' in second) return second.result
+  throw second.error
 }
 
 /**
