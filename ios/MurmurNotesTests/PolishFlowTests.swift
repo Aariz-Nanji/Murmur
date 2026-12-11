@@ -1,0 +1,169 @@
+import XCTest
+
+/// Review findings 10 and 24. `DriveMutationGate.swift` and `FolderCreateMove.swift` are compiled
+/// straight into this bundle (no host app).
+@MainActor
+final class PolishFlowTests: XCTestCase {
+
+    private struct Boom: Error {}
+
+    // MARK: - Finding 24: one Drive change at a time
+
+    /// The bug: set default, pair and unpair never held the busy flag, so a second tap while the
+    /// first was suspended sent a second write.
+    func testASecondChangeWhileTheFirstIsSuspendedIsRefused() async {
+        let gate = DriveMutationGate()
+        let writes = Counter()
+        let (release, waitForRelease) = Self.latch()
+
+        let first = Task { @MainActor in
+            await gate.run { () -> Int in
+                writes.value += 1
+                await waitForRelease()
+                return 1
+            }
+        }
+        await Self.waitUntilHeld(gate)
+
+        let second = await gate.run { () -> Int in
+            writes.value += 1
+            return 2
+        }
+        XCTAssertNil(second)
+        release()
+        let firstResult = await first.value
+        XCTAssertEqual(firstResult, 1)
+        XCTAssertEqual(writes.value, 1)
+        XCTAssertFalse(gate.isHeld)
+    }
+
+    /// Held through the change's own reload, not only its write.
+    func testTheGateIsHeldThroughEverySuspensionOfTheChange() async {
+        let gate = DriveMutationGate()
+        var heldDuringReload = false
+        _ = await gate.run {
+            await Task.yield() // the write
+            await Task.yield() // the reload
+            heldDuringReload = gate.isHeld
+        }
+        XCTAssertTrue(heldDuringReload)
+        XCTAssertFalse(gate.isHeld)
+    }
+
+    /// The bug's other half: a plain reload that began before a change could land after it and
+    /// put back the old pairings.
+    func testAReloadThatStartedBeforeAChangeIsDropped() async {
+        let gate = DriveMutationGate()
+        let token = gate.readToken()
+        _ = await gate.run { }
+        XCTAssertFalse(gate.mayApply(token))
+        XCTAssertTrue(gate.mayApply(gate.readToken()))
+    }
+
+    func testAReloadIsDroppedWhileAChangeIsInFlight() async {
+        let gate = DriveMutationGate()
+        let (release, waitForRelease) = Self.latch()
+        let change = Task { @MainActor in await gate.run { await waitForRelease() } }
+        await Self.waitUntilHeld(gate)
+        XCTAssertFalse(gate.mayApply(gate.readToken()))
+        release()
+        _ = await change.value
+    }
+
+    // MARK: - Finding 24: a failed load is not "No folders yet"
+
+    func testAFailedLoadIsNotShownAsEmpty() {
+        XCTAssertEqual(
+            DrivePairingsLoadState.after(folderCount: nil, failure: "You're offline."),
+            .failed("You're offline.")
+        )
+        XCTAssertEqual(DrivePairingsLoadState.after(folderCount: 0, failure: nil), .empty)
+        XCTAssertEqual(DrivePairingsLoadState.after(folderCount: 3, failure: nil), .loaded(count: 3))
+    }
+
+    // MARK: - Finding 10: New folder, then Move
+
+    /// The bug: a failed move left the new folder with no retry but the whole sequence, which made
+    /// a second folder. Retrying moves into the folder already made, and the create is recorded
+    /// before the move is sent.
+    func testAFailedMoveIsRetriedWithoutCreatingAgain() async {
+        let flow = FolderCreateMove()
+        var creates = 0
+        var recorded: [String] = []
+        var moves: [String] = []
+        var moveFails = true
+
+        do {
+            try await flow.run(
+                create: { creates += 1; return "folder-new" },
+                recordCreated: { recorded.append($0) },
+                move: { id in
+                    moves.append(id)
+                    if moveFails { throw Boom() }
+                }
+            )
+            XCTFail("the move should have failed")
+        } catch {
+            guard case .move = error else { return XCTFail("wrong failure: \(error)") }
+        }
+        XCTAssertEqual(recorded, ["folder-new"])
+        XCTAssertEqual(flow.createdFolderId, "folder-new")
+
+        moveFails = false
+        do {
+            try await flow.run(
+                create: { creates += 1; return "folder-second" },
+                recordCreated: { recorded.append($0) },
+                move: { id in moves.append(id) }
+            )
+        } catch {
+            XCTFail("retry failed: \(error)")
+        }
+        XCTAssertEqual(creates, 1)
+        XCTAssertEqual(recorded, ["folder-new"])
+        XCTAssertEqual(moves, ["folder-new", "folder-new"])
+    }
+
+    /// The create is recorded before the move request is sent, not after it settles.
+    func testTheCreateIsRecordedBeforeTheMoveIsSent() async throws {
+        let flow = FolderCreateMove()
+        var events: [String] = []
+        try await flow.run(
+            create: { events.append("create"); return "f" },
+            recordCreated: { _ in events.append("recorded") },
+            move: { _ in events.append("move") }
+        )
+        XCTAssertEqual(events, ["create", "recorded", "move"])
+    }
+
+    func testAFailedCreateIsRetriedAsACreate() async {
+        let flow = FolderCreateMove()
+        do {
+            try await flow.run(create: { throw Boom() }, recordCreated: { _ in }, move: { _ in })
+            XCTFail("the create should have failed")
+        } catch {
+            guard case .create = error else { return XCTFail("wrong failure: \(error)") }
+        }
+        XCTAssertNil(flow.createdFolderId)
+    }
+
+    // MARK: -
+
+    @MainActor private final class Counter { var value = 0 }
+
+    /// Lets the change started in a `Task` reach its first suspension. Bounded, so a gate that is
+    /// never held fails the test instead of hanging it.
+    private static func waitUntilHeld(_ gate: DriveMutationGate) async {
+        for _ in 0..<1_000 where !gate.isHeld { await Task.yield() }
+        XCTAssertTrue(gate.isHeld, "the change never held the gate")
+    }
+
+    /// A one-shot signal: the first closure releases whoever awaits the second.
+    private static func latch() -> (release: @Sendable () -> Void, wait: @Sendable () async -> Void) {
+        let (stream, continuation) = AsyncStream<Void>.makeStream()
+        return (
+            { continuation.yield(); continuation.finish() },
+            { for await _ in stream { break } }
+        )
+    }
+}

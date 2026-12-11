@@ -134,6 +134,9 @@ struct LibraryView: View {
     /// Presented after the move sheet dismisses when the user tapped "New folder…", so the lecture
     /// is filed into the new folder as soon as it is created.
     @State private var creatingFolderForMove: CaptureSummary?
+    /// A "New folder" whose folder was made but whose move failed: kept, so "Try again" only
+    /// moves (a second create would make a second folder).
+    @State private var unfinishedMove: (capture: CaptureSummary, flow: FolderCreateMove)?
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
@@ -259,6 +262,12 @@ struct LibraryView: View {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }
                 Button("Not now", role: .cancel) { error = nil }
+            } else if error?.retriesMove == true, let pending = unfinishedMove {
+                Button("Try again") {
+                    error = nil
+                    Task { await runCreateAndMove(pending.capture, flow: pending.flow, intent: nil) }
+                }
+                Button("Cancel", role: .cancel) { error = nil; unfinishedMove = nil }
             } else {
                 Button("OK") { error = nil }
             }
@@ -1187,28 +1196,44 @@ struct LibraryView: View {
 
     /// Create a new folder from "Move to folder" and file the waiting lecture into it straight away.
     private func createFolderAndMove(_ capture: CaptureSummary, intent: FolderEditIntent) async {
-        guard let client = makeClient() else { return }
-        let made: Folder
-        do {
-            made = try await client.createFolder(
-                name: intent.name, tint: intent.tint.tint, subject: intent.subject
-            )
-        } catch {
-            self.error = Self.plainError(for: error, title: "Couldn’t create folder")
-            return
-        }
+        await runCreateAndMove(capture, flow: FolderCreateMove(), intent: intent)
+    }
 
-        do {
-            try await client.updateCapture(id: capture.id, CaptureUpdate.file(.folder(made.id)))
-            await settle(
-                after: .fileCapture,
-                change: .moved(where: { $0.id == capture.id }, to: .folder(made.id), wider: .all)
+    /// The create (skipped once the folder exists), recorded as soon as it succeeds, then the move.
+    /// A failed move keeps the folder and offers "Try again" for the move alone.
+    private func runCreateAndMove(
+        _ capture: CaptureSummary, flow: FolderCreateMove, intent: FolderEditIntent?
+    ) async {
+        guard let client = makeClient() else { return }
+        unfinishedMove = nil
+        do throws(FolderCreateMove.Failure) {
+            try await flow.run(
+                create: {
+                    guard let intent else { throw CancellationError() }
+                    return try await client.createFolder(
+                        name: intent.name, tint: intent.tint.tint, subject: intent.subject
+                    ).id
+                },
+                recordCreated: { _ in await settle(after: .createFolder) },
+                move: { folderId in
+                    try await client.updateCapture(id: capture.id, CaptureUpdate.file(.folder(folderId)))
+                    await settle(
+                        after: .fileCapture,
+                        change: .moved(where: { $0.id == capture.id }, to: .folder(folderId), wider: .all)
+                    )
+                }
             )
         } catch {
-            // The folder was created even though moving the lecture failed, so let the library
-            // pick up the new folder before showing the error.
-            await settle(after: .createFolder)
-            self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
+            switch error {
+            case .create(let failure):
+                self.error = Self.plainError(for: failure, title: "Couldn’t create folder")
+            case .move(let failure):
+                // The folder exists and the library already shows it; only the move is retried.
+                unfinishedMove = (capture, flow)
+                var shown = Self.plainError(for: failure, title: "Couldn’t move lecture")
+                shown.retriesMove = true
+                self.error = shown
+            }
         }
     }
 
@@ -1570,6 +1595,8 @@ private struct LibraryError: Equatable {
     let message: String
     /// The alert offers to open Murmur's page in the Settings app (the microphone is off).
     var opensSettings = false
+    /// The alert offers "Try again" for a move into a folder that was just made.
+    var retriesMove = false
 }
 
 /// The app's one "New" dot state: a `NewNotesTracker` kept between launches.

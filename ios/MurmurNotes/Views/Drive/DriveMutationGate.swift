@@ -1,0 +1,54 @@
+import Foundation
+import Observation
+
+/// One Drive change at a time, held from before the first suspension until its reload has landed.
+///
+/// The bug: the pairing screens guarded on `isBusy`, but setting the default folder, pairing and
+/// unpairing never set it, so two taps could send overlapping writes, and a reload from one could
+/// land after (and overwrite) the reload from the next. Taken synchronously on the main actor, so
+/// a second tap in the same turn already sees it held.
+///
+/// Compiled straight into the test bundle (no MurmurKit), like `DriveStopLogic`.
+@MainActor
+@Observable
+final class DriveMutationGate {
+
+    /// A change, or a browser trip, is in flight. What the screens' spinners and guards read.
+    private(set) var isHeld = false
+
+    /// Bumped each time a change starts, so a plain reload that began before it can tell its
+    /// answer is stale.
+    @ObservationIgnored private(set) var generation = 0
+
+    /// Run `body` holding the gate, or answer nil without running it when the gate is held.
+    func run<T>(_ body: () async -> T) async -> T? {
+        guard !isHeld else { return nil }
+        isHeld = true
+        generation += 1
+        defer { isHeld = false }
+        return await body()
+    }
+
+    /// Taken by a reload that is not part of a change, before it suspends.
+    func readToken() -> Int { generation }
+
+    /// Whether a reload that took `token` may still apply its answer: no change has started since,
+    /// and none is in flight (the change's own reload will bring the newer state).
+    func mayApply(_ token: Int) -> Bool { !isHeld && token == generation }
+}
+
+/// What the "Folders in Drive" list shows. A failed load is its own state, with Retry, so it is
+/// never shown as "No folders yet" (which hid the pairings that exist).
+enum DrivePairingsLoadState: Equatable {
+    case loading
+    case loaded(count: Int)
+    case empty
+    case failed(String)
+
+    /// After a load: the folder count it returned, or the sentence for why it failed.
+    static func after(folderCount: Int?, failure: String?) -> DrivePairingsLoadState {
+        if let failure { return .failed(failure) }
+        guard let folderCount, folderCount > 0 else { return .empty }
+        return .loaded(count: folderCount)
+    }
+}

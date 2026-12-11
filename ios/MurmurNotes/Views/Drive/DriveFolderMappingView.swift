@@ -196,7 +196,7 @@ struct DriveFolderPairingsSheet: View {
     private let center = DriveExportCenter.shared
 
     @State private var folders: [Folder] = []
-    @State private var hasLoaded = false
+    @State private var loadState: DrivePairingsLoadState = .loading
     @State private var editing: Folder?
     @State private var pushedFolderId: String?
     @State private var error: String?
@@ -233,16 +233,26 @@ struct DriveFolderPairingsSheet: View {
                 }
             }
         }
-        .task {
-            error = await center.loadDriveFolders()
-            folders = (try? await center.loadLibrary().folders) ?? []
-            hasLoaded = true
+        .task { await load() }
+    }
+
+    /// The pairings and the Murmur folders. A failure to read the folders is its own state with
+    /// Retry: shown as "No folders yet" it hid the pairings that exist.
+    private func load() async {
+        loadState = .loading
+        error = await center.loadDriveFolders()
+        do {
+            folders = try await center.loadLibrary().folders
+            loadState = .after(folderCount: folders.count, failure: nil)
+        } catch {
+            loadState = .after(folderCount: nil, failure: DriveErrorText.describe(error))
         }
     }
 
     @ViewBuilder
     private var pairingsContent: some View {
-        if !hasLoaded {
+        switch loadState {
+        case .loading:
             GroupSurface {
                 ProgressView()
                     .tint(theme.palette.inkMuted)
@@ -250,11 +260,19 @@ struct DriveFolderPairingsSheet: View {
                     .padding(.vertical, 8)
                     .accessibilityLabel("Loading folders")
             }
-        } else if folders.isEmpty {
+        case .failed(let sentence):
+            GroupSurface {
+                DriveInfoRow(text: "Couldn’t load your folders. \(sentence)")
+                DriveRowDivider()
+                DriveRow(title: "Try again", showsChevron: false) {
+                    Task { await load() }
+                }
+            }
+        case .empty:
             GroupSurface {
                 DriveInfoRow(text: "No folders yet. Make folders in Settings › Folders to pair them with Google Drive.")
             }
-        } else {
+        case .loaded:
             GroupSurface {
                 ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
                     if index > 0 { DriveRowDivider() }
