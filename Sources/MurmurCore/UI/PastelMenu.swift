@@ -1,25 +1,47 @@
 import AppKit
 import SwiftUI
 
+/// A key equivalent shown on a menu item: `.command(",")` draws "⌘,".
+struct MenuShortcut: Equatable, Sendable {
+    let key: String
+    let modifiers: NSEvent.ModifierFlags.RawValue
+
+    static func command(_ key: String) -> MenuShortcut {
+        MenuShortcut(key: key, modifiers: NSEvent.ModifierFlags.command.rawValue)
+    }
+}
+
 /// One entry in a D menu button's menu.
 struct PastelMenuItem {
     enum Kind {
-        case action(title: String, isChecked: Bool, isEnabled: Bool, run: @MainActor () -> Void)
+        case action(
+            title: String, isChecked: Bool, isEnabled: Bool, shortcut: MenuShortcut?,
+            run: @MainActor () -> Void
+        )
         case heading(String)
+        case submenu(title: String, items: [PastelMenuItem])
         case separator
     }
 
     let kind: Kind
 
+    /// - Parameter shortcut: shown at the trailing edge, as a system menu does. The shortcut
+    ///   itself has to be bound somewhere that is on screen while the menu is closed; this only
+    ///   says what it is (and answers it while the menu is open).
     static func action(
         _ title: String, isChecked: Bool = false, isEnabled: Bool = true,
-        run: @escaping @MainActor () -> Void
+        shortcut: MenuShortcut? = nil, run: @escaping @MainActor () -> Void
     ) -> PastelMenuItem {
-        PastelMenuItem(kind: .action(title: title, isChecked: isChecked, isEnabled: isEnabled, run: run))
+        PastelMenuItem(kind: .action(
+            title: title, isChecked: isChecked, isEnabled: isEnabled, shortcut: shortcut, run: run
+        ))
     }
 
     static func heading(_ title: String) -> PastelMenuItem { PastelMenuItem(kind: .heading(title)) }
-    static let separator = PastelMenuItem(kind: .separator)
+    static func submenu(_ title: String, _ items: [PastelMenuItem]) -> PastelMenuItem {
+        PastelMenuItem(kind: .submenu(title: title, items: items))
+    }
+    static var separator: PastelMenuItem { PastelMenuItem(kind: .separator) }
 }
 
 /// A button drawn entirely in D that opens a system menu under itself.
@@ -30,6 +52,8 @@ struct PastelMenuItem {
 struct PastelMenuButton<Label: View>: View {
     let accessibilityLabel: String
     var accessibilityValue: String = ""
+    /// The corner radius of the face, so the focus ring follows it 4pt out.
+    var cornerRadius: CGFloat = PastelCards.radiusButton
     let items: () -> [PastelMenuItem]
     @ViewBuilder var label: Label
 
@@ -52,7 +76,7 @@ struct PastelMenuButton<Label: View>: View {
             return .handled
         }
         .overlay(
-            RoundedRectangle(cornerRadius: PastelCards.radiusButton + 4, style: .continuous)
+            RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
                 .strokeBorder(PastelCards.textPrimary, lineWidth: 2)
                 .padding(-4)
                 .opacity(isFocused ? 1 : 0)
@@ -88,6 +112,14 @@ struct PastelPopup<Value: Hashable>: View {
 enum PastelMenu {
     static func show(_ items: [PastelMenuItem], under view: NSView?) {
         guard let view else { return }
+        let menu = makeMenu(items)
+        // Just under the button, left edges aligned. Flipped-ness differs between hosting views.
+        let y = view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4
+        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.minX, y: y), in: view)
+    }
+
+    /// The `NSMenu` for `items`. Separate from `show` so a test can read what the menu holds.
+    static func makeMenu(_ items: [PastelMenuItem]) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.appearance = NSAppearance(named: .darkAqua)
@@ -97,9 +129,19 @@ enum PastelMenu {
                 menu.addItem(.separator())
             case .heading(let title):
                 menu.addItem(.sectionHeader(title: title))
-            case .action(let title, let isChecked, let isEnabled, let run):
+            case .submenu(let title, let items):
+                let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                entry.submenu = makeMenu(items)
+                menu.addItem(entry)
+            case .action(let title, let isChecked, let isEnabled, let shortcut, let run):
                 let target = MenuActionTarget(run: run)
-                let entry = NSMenuItem(title: title, action: #selector(MenuActionTarget.fire), keyEquivalent: "")
+                let entry = NSMenuItem(
+                    title: title, action: #selector(MenuActionTarget.fire),
+                    keyEquivalent: shortcut?.key ?? ""
+                )
+                if let shortcut {
+                    entry.keyEquivalentModifierMask = NSEvent.ModifierFlags(rawValue: shortcut.modifiers)
+                }
                 entry.target = target
                 // The menu item does not retain its target; this does, for the menu's lifetime.
                 entry.representedObject = target
@@ -108,10 +150,9 @@ enum PastelMenu {
                 menu.addItem(entry)
             }
         }
-        // Just under the button, left edges aligned. Flipped-ness differs between hosting views.
-        let y = view.isFlipped ? view.bounds.maxY + 4 : view.bounds.minY - 4
-        menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.minX, y: y), in: view)
+        return menu
     }
+
 }
 
 private final class MenuActionTarget: NSObject {
