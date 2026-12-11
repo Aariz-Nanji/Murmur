@@ -35,18 +35,24 @@ import Foundation
 public final class RecordingPlanStore: @unchecked Sendable {
 
     public let directory: URL
+    /// The account boundary plans are read against; nil in stores that have none (tests of the
+    /// rest of the store).
+    private let epoch: RecordingPlanEpoch?
 
     /// This process's newest plan per recording. Guarded by `lock`.
     private var latest: [UUID: CapturePlan] = [:]
     private let lock = NSLock()
 
-    public init(directory: URL) {
+    public init(directory: URL, epoch: RecordingPlanEpoch? = nil) {
         self.directory = directory
+        self.epoch = epoch
     }
 
     private struct Stored: Codable {
         let title: String
         let filing: CaptureUpdate.Filing
+        /// The `RecordingPlanEpoch` the plan was saved in. Nil in plans written before epochs.
+        var epoch: Int?
     }
 
     private static let suffix = ".plan.json"
@@ -110,7 +116,11 @@ public final class RecordingPlanStore: @unchecked Sendable {
         lock.withLock { latest[clientId] = plan }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(Stored(title: plan.title, filing: plan.filing))
+            let data = try JSONEncoder().encode(
+                // While a boundary is unconfirmed the stamp is one no epoch has, so a later
+                // process never reads this plan: no folder rather than a doubtful one.
+                Stored(title: plan.title, filing: plan.filing, epoch: epoch.map { $0.current ?? -1 })
+            )
             try data.write(to: url(for: clientId), options: .atomic)
         } catch {
             throw SaveFailure(underlying: error, olderPlanRemains: !retire(clientId))
@@ -146,9 +156,19 @@ public final class RecordingPlanStore: @unchecked Sendable {
         guard !isSuperseded(clientId),
               let data = try? Data(contentsOf: url(for: clientId)),
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
-              !stored.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              !stored.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              isCurrentEnrolment(stored)
         else { return nil }
         return CapturePlan(title: stored.title, filing: stored.filing)
+    }
+
+    /// Whether a plan on disk was saved since the last account boundary. A plan with no stamp
+    /// (written before epochs) counts as epoch 0, so it is read only while no boundary has been
+    /// crossed. A store with no epoch reads every plan, as before.
+    private func isCurrentEnrolment(_ stored: Stored) -> Bool {
+        guard let epoch else { return true }
+        guard let current = epoch.current else { return false }
+        return (stored.epoch ?? 0) == current
     }
 
     /// The latest plan if there is one, else `fallback`: the one rule every stop path uses.
@@ -184,6 +204,14 @@ public final class RecordingPlanStore: @unchecked Sendable {
         }
     }
 
+    /// The phone signed out or enrolled: plans saved before now are not read again, and are
+    /// removed as far as the disk allows. Reading is what guarantees it (see
+    /// `RecordingPlanEpoch`); `removeAll` is cleanup.
+    public func accountChanged() {
+        epoch?.advance()
+        removeAll()
+    }
+
     /// Remove plans an earlier process left for recordings that have no audio.
     ///
     /// Decides nothing from a snapshot. For each plan file, under the lock `save` takes:
@@ -209,5 +237,54 @@ public final class RecordingPlanStore: @unchecked Sendable {
                 }
             }
         }
+    }
+}
+
+/// A durable count of account boundaries (sign-outs and enrolments), kept outside the plans
+/// folder. Each plan is stamped with it when saved, and a plan whose stamp is not the current
+/// count is never read, so a name or folder chosen under one enrolment cannot be applied under
+/// another even when the boundary could not list or remove the plan files.
+public final class RecordingPlanEpoch: @unchecked Sendable {
+    public static let key = "murmur.recordingPlans.epoch"
+
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+
+    /// This process's count, read once and then kept in step with every `advance`.
+    private var cached: Int?
+    /// An `advance` this process could not confirm was stored. Until one is, no plan is read
+    /// at all: what fails here fails towards no plan (the suggested name and no folder), never
+    /// towards the previous account's.
+    private var unconfirmed = false
+
+    public init(defaults: UserDefaults) {
+        self.defaults = defaults
+    }
+
+    /// The count now, or nil when a boundary could not be stored and no plan may be read.
+    /// Zero until the first boundary, which is also the stamp a plan written before epochs is
+    /// read as: such a plan is read until a boundary has been crossed, and never after.
+    public var current: Int? {
+        lock.withLock {
+            if unconfirmed { return nil }
+            return currentLocked()
+        }
+    }
+
+    /// Cross a boundary: every plan stamped before is no longer read.
+    public func advance() {
+        lock.withLock {
+            let next = (cached ?? defaults.integer(forKey: Self.key)) + 1
+            cached = next
+            defaults.set(next, forKey: Self.key)
+            unconfirmed = defaults.integer(forKey: Self.key) != next
+        }
+    }
+
+    private func currentLocked() -> Int {
+        if let cached { return cached }
+        let stored = defaults.integer(forKey: Self.key)
+        cached = stored
+        return stored
     }
 }

@@ -444,6 +444,66 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertNotEqual(entry?.payload.title, "Old account's name")
     }
 
+    // MARK: - The account boundary, on read
+
+    private func freshDefaults() -> UserDefaults {
+        UserDefaults(suiteName: "murmur-plan-epoch-\(UUID().uuidString)")!
+    }
+
+    /// The reviewer's reproduction: an old plan on disk, a fresh process with nothing in memory,
+    /// a plans folder that cannot be listed through both boundaries, then access restored. The
+    /// old account's name and folder must not be readable again, in this process or the next.
+    func testAPlanTheBoundaryCouldNotListIsNotReadAfterBothBoundaries() throws {
+        let defaults = freshDefaults()
+        let id = UUID()
+        try RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
+            .save(CapturePlan(title: "Old account's name", filing: .folder("folder-old")), for: id)
+
+        let app = RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
+        try makeUnlistable(plansDirectory)
+        app.accountChanged()  // sign-out
+        app.accountChanged()  // enrolment
+        try makeWritable(plansDirectory)
+
+        XCTAssertNil(app.plan(for: id))
+        XCTAssertNil(
+            RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults)).plan(for: id),
+            "the previous account's plan was readable after a relaunch"
+        )
+    }
+
+    /// A plan saved after the boundary is the new enrolment's, and is read, in a later process too.
+    func testAPlanSavedAfterTheBoundaryIsRead() throws {
+        let defaults = freshDefaults()
+        let id = UUID()
+        let app = RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
+        app.accountChanged()
+        try app.save(CapturePlan(title: "New account's name", filing: .folder("folder-new")), for: id)
+        XCTAssertEqual(
+            RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults)).plan(for: id),
+            CapturePlan(title: "New account's name", filing: .folder("folder-new"))
+        )
+    }
+
+    /// A plan written before epochs existed (a recording in progress across the app update) is
+    /// read while no boundary has been crossed since, and not after one.
+    func testAPlanFromBeforeEpochsIsReadUntilTheFirstBoundary() throws {
+        let defaults = freshDefaults()
+        let id = UUID()
+        try RecordingPlanStore(directory: plansDirectory)
+            .save(CapturePlan(title: "Optics", filing: .folder("f")), for: id)
+
+        let updated = RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults))
+        XCTAssertEqual(updated.plan(for: id), CapturePlan(title: "Optics", filing: .folder("f")))
+
+        try makeUnlistable(plansDirectory)
+        updated.accountChanged()
+        try makeWritable(plansDirectory)
+        XCTAssertNil(
+            RecordingPlanStore(directory: plansDirectory, epoch: RecordingPlanEpoch(defaults: defaults)).plan(for: id)
+        )
+    }
+
     /// Plans that cannot be listed, or cannot be removed, are left alone without harm.
     func testPruningThatCannotListOrRemoveLeavesPlansAlone() throws {
         let id = UUID()

@@ -57,11 +57,12 @@ extension Enrolment {
         mutations: .shared,
         forgetKey: { DeviceEnrolment.signOut() },
         // A new device key: whatever Drive state was read under the old one is not this device's,
-        // and neither is a recording's stored name or folder (`RecordingPlanStore`). The audio
-        // and the outbox stay, so nothing waiting is lost; discard markers stay too.
+        // and neither is a recording's stored name or folder (`RecordingPlanStore`): the epoch
+        // moves, so none is read again, and the files are removed as far as the disk allows. The
+        // audio and the outbox stay, so nothing waiting is lost; discard markers stay too.
         onAccountChange: {
             DriveExportCenter.shared.reset()
-            CaptureCoordinator.plans.removeAll()
+            CaptureCoordinator.plans.accountChanged()
         }
     )
 }

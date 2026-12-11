@@ -29,8 +29,11 @@ final class CaptureCoordinator {
 
     /// The latest name and folder for each recording still being made. Beside the outbox, not in
     /// the recordings directory. See `RecordingPlanStore`.
+    /// Read against `RecordingPlanEpoch`, kept in UserDefaults (outside the plans folder), so a
+    /// plan from before a sign-out or enrolment is never read, whatever cleanup managed.
     static let plans = RecordingPlanStore(
-        directory: URL.documentsDirectory.appendingPathComponent("RecordingPlans", isDirectory: true)
+        directory: URL.documentsDirectory.appendingPathComponent("RecordingPlans", isDirectory: true),
+        epoch: RecordingPlanEpoch(defaults: .standard)
     )
 
     /// Recordings the student discarded from the recording screen, marked before the discard is
