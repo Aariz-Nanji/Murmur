@@ -412,7 +412,9 @@ struct LibraryView: View {
             // Only once something has been shown. On a cold launch the grid area is a spinner
             // already, and a second one up here reads as two things loading.
             if isLoading && hasLoadedOnce {
-                ProgressView().tint(theme.palette.inkMuted)
+                ProgressView()
+                    .tint(theme.palette.inkMuted)
+                    .accessibilityLabel("Loading lectures")
             }
 
             RoundIconControl(systemImage: "magnifyingglass", accessibilityLabel: "Search") {
@@ -697,6 +699,7 @@ struct LibraryView: View {
                 .tint(theme.palette.inkMuted)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 60)
+                .accessibilityLabel("Loading lectures")
         }
     }
 
@@ -1641,8 +1644,6 @@ private struct RenameAlert: ViewModifier {
                 // A courtesy, not the check — `CaptureUpdate.rename(to:)` refuses a blank name
                 // whatever this button does, and the server refuses it after that.
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text("A blank name makes a row you cannot tell from its neighbours.")
         }
     }
 }

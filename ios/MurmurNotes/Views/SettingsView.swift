@@ -383,7 +383,7 @@ private struct RecordingsPrivacyPage: View {
     private var host: String { DeviceEnrolment.baseURL.host() ?? "your server" }
 
     var body: some View {
-        SettingsPageScaffold(title: "Your recordings") {
+        SettingsPageScaffold(title: "How Murmur handles your recordings") {
             VStack(alignment: .leading, spacing: 12) {
                 step("mic", "Recording",
                      "Murmur records audio to a file on this iPhone.")

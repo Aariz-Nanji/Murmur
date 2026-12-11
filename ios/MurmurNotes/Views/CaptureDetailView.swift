@@ -237,7 +237,9 @@ struct CaptureDetailView: View {
             RoundIconControl(systemImage: "chevron.left", accessibilityLabel: "Back") { dismiss() }
             Spacer(minLength: 8)
             if isLoading && detail != nil {
-                ProgressView().tint(palette.inkMuted)
+                ProgressView()
+                    .tint(palette.inkMuted)
+                    .accessibilityLabel("Refreshing lecture")
             }
             if let detail, detail.latestNotes != nil || canExport(detail) || !driveLocations.isEmpty {
                 shareMenu(detail)
@@ -1967,8 +1969,6 @@ private struct DetailPresentations: ViewModifier {
                 Button("Save", action: onRename)
                     // A courtesy. `CaptureUpdate.rename(to:)` is the check that actually holds.
                     .disabled(renamedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            } message: {
-                Text("A blank name makes a lecture you cannot tell from its neighbours.")
             }
             .confirmationDialog(
                 "Delete “\(title)”?",

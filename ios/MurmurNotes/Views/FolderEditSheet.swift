@@ -360,7 +360,7 @@ struct FolderEditSheet: View {
             choice = .tint(tint)
             hasChangedTint = true
         } label: {
-            TintSwatch(tint: tint, isSelected: isSelected, size: 46)
+            TintSwatch(tint: tint, isSelected: isSelected, size: 44)
                 .frame(maxWidth: .infinity, minHeight: 56)
                 .contentShape(Rectangle())
         }
