@@ -140,8 +140,9 @@ struct LibraryView: View {
     /// moves (a second create would make a second folder).
     @State private var unfinishedMove: (capture: CaptureSummary, flow: FolderCreateMove)?
     /// The latest move asked for each lecture, so a create-and-move still waiting on its folder
-    /// reload cannot file a lecture the student has since moved elsewhere. See `CaptureMoveFence`.
-    @State private var moves = CaptureMoveFence()
+    /// reload cannot file a lecture the student has since moved elsewhere. The app's one fence,
+    /// shared with the lecture's own screen. See `CaptureMoveFence`.
+    private var moves: CaptureMoveFence { .shared }
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false

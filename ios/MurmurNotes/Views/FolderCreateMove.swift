@@ -68,8 +68,15 @@ final class FolderCreateMove {
 /// same lecture somewhere else, see that finish, and then have the older create-and-move send its
 /// move and put the lecture in the new folder after all. Every move takes a turn here when it is
 /// asked for, and a move is sent only while its turn is still the latest for that lecture.
+///
+/// **One fence for the app, not one per screen.** A lecture can be moved from the Library and
+/// from its own screen (which Search also pushes), and a move from one must supersede a move
+/// still waiting in the other. A fence owned by a screen cannot see the other screen's moves, so
+/// there is no way to make a second one.
 @MainActor
 final class CaptureMoveFence {
+
+    static let shared = CaptureMoveFence()
 
     struct Turn: Equatable {
         let captureId: String
@@ -78,7 +85,7 @@ final class CaptureMoveFence {
 
     private var latest: [String: Int] = [:]
 
-    init() {}
+    private init() {}
 
     /// Called when the student asks for a move, before anything suspends. Supersedes every
     /// earlier turn for the same lecture.

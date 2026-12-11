@@ -1716,8 +1716,10 @@ struct CaptureDetailView: View {
         }
     }
 
-    private func file(into folderId: String?) async {
-        guard let client = makeClient() else { return }
+    private func file(into folderId: String?, turn: CaptureMoveFence.Turn? = nil) async {
+        // The app's one move fence: a later move of this lecture, from here or the Library, wins.
+        let turn = turn ?? CaptureMoveFence.shared.begin(summary.id)
+        guard let client = makeClient(), CaptureMoveFence.shared.isCurrent(turn) else { return }
         do {
             try await client.updateCapture(id: summary.id, .file(into: folderId))
             await SyncActivity.shared.publish(.capturesChanged)
@@ -1728,13 +1730,14 @@ struct CaptureDetailView: View {
     }
 
     private func createFolderAndMove(_ intent: FolderEditIntent) async {
+        let turn = CaptureMoveFence.shared.begin(summary.id)
         guard let client = makeClient() else { return }
         do {
             let created = try await client.createFolder(
                 name: intent.name, tint: intent.tint.tint, subject: intent.subject
             )
             await loadFolders()
-            await file(into: created.id)
+            await file(into: created.id, turn: turn)
         } catch {
             self.error = Self.plainError(for: error)
         }

@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 
 /// Review findings 10 and 24. `DriveMutationGate.swift` and `FolderCreateMove.swift` are compiled
@@ -226,12 +227,12 @@ final class PolishFlowTests: XCTestCase {
     /// student moved the lecture somewhere else, and the older create-and-move then sent its move
     /// and overwrote it. The latest move asked for a lecture is the only one that may file it.
     func testACreateAndMoveSupersededByALaterMoveDoesNotFileTheLecture() async {
-        let moves = CaptureMoveFence()
+        let moves = CaptureMoveFence.shared
         let flow = FolderCreateMove()
         let (release, waitForRelease) = Self.latch()
         var filed: [String] = []
 
-        let older = moves.begin("capture-1")
+        let older = moves.begin(captureA)
         let run = Task { @MainActor () -> Bool? in
             try? await flow.run(
                 create: { "folder-new" },
@@ -244,7 +245,7 @@ final class PolishFlowTests: XCTestCase {
         XCTAssertEqual(flow.createdFolderId, "folder-new")
 
         // The later move, start to finish, while the reload is still out.
-        let later = moves.begin("capture-1")
+        let later = moves.begin(captureA)
         XCTAssertTrue(moves.isCurrent(later))
         XCTAssertFalse(moves.isCurrent(older))
         filed.append("folder-b")
@@ -256,13 +257,55 @@ final class PolishFlowTests: XCTestCase {
         XCTAssertEqual(flow.createdFolderId, "folder-new", "the folder it made is kept")
     }
 
+    /// Fifth review: the fence belonged to the Library, so a later move made from the lecture's own
+    /// screen did not supersede a Library create-and-move still waiting on its reload, which then
+    /// overwrote it. There is one fence, and a turn taken anywhere supersedes one taken elsewhere.
+    func testALaterMoveFromAnotherScreenSupersedesAWaitingCreateAndMove() async {
+        let flow = FolderCreateMove()
+        let (release, waitForRelease) = Self.latch()
+        let capture = captureA
+        var filed: [String] = []
+
+        // The Library's create-and-move.
+        let library = CaptureMoveFence.shared.begin(capture)
+        let run = Task { @MainActor () -> Bool? in
+            try? await flow.run(
+                create: { "folder-new" },
+                recordCreated: { _ in await waitForRelease() },
+                mayMove: { CaptureMoveFence.shared.isCurrent(library) },
+                move: { filed.append($0) }
+            )
+        }
+        for _ in 0..<1_000 where flow.createdFolderId == nil { await Task.yield() }
+
+        // The detail screen's move of the same lecture: it reaches the fence its own way.
+        let detail = DetailScreenStandIn().beginMove(of: capture)
+        filed.append("folder-b")
+
+        release()
+        let moved = await run.value
+        XCTAssertEqual(moved, false)
+        XCTAssertEqual(filed, ["folder-b"], "the Library's older move overwrote the detail screen's")
+        XCTAssertTrue(CaptureMoveFence.shared.isCurrent(detail))
+    }
+
+    /// Stands for a second screen: it holds no fence of its own, only the shared one.
+    private struct DetailScreenStandIn {
+        @MainActor func beginMove(of captureId: String) -> CaptureMoveFence.Turn {
+            CaptureMoveFence.shared.begin(captureId)
+        }
+    }
+
+    private let captureA = "capture-\(UUID().uuidString)"
+    private let captureB = "capture-\(UUID().uuidString)"
+
     /// A move of another lecture supersedes nothing, and an unsuperseded create-and-move files.
     func testAMoveOfAnotherLectureSupersedesNothing() async throws {
-        let moves = CaptureMoveFence()
+        let moves = CaptureMoveFence.shared
         let flow = FolderCreateMove()
         var filed: [String] = []
-        let turn = moves.begin("capture-1")
-        _ = moves.begin("capture-2")
+        let turn = moves.begin(captureA)
+        _ = moves.begin(captureB)
         let moved = try await flow.run(
             create: { "folder-new" },
             recordCreated: { _ in },
