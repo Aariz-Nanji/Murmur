@@ -1,0 +1,115 @@
+import CoreGraphics
+import XCTest
+@testable import MurmurCore
+
+/// Unit tests for the Settings window's tab consolidation, custom shortcut validation, and
+/// dictation mode guardrails (`SettingsView.swift`).
+@MainActor
+final class SettingsViewTests: XCTestCase {
+
+    // MARK: - SettingsTab consolidation and keyboard stepping
+
+    func testSettingsTabConsolidatesToFiveTabs() {
+        XCTAssertEqual(SettingsTab.allCases, [
+            .general, .dictation, .recording, .permissions, .syncAndDrive,
+        ])
+        XCTAssertEqual(SettingsTab.allCases.map(\.title), [
+            "General", "Dictation", "Recording", "Permissions", "Sync & Drive",
+        ])
+    }
+
+    func testLegacySettingsTabAliasesRouteToConsolidatedTabs() {
+        XCTAssertEqual(SettingsTab.speechModel, .dictation)
+        XCTAssertEqual(SettingsTab.thisMac, .syncAndDrive)
+        XCTAssertEqual(SettingsTab.drive, .syncAndDrive)
+        XCTAssertEqual(SettingsTab.advanced, .general)
+    }
+
+    func testSettingsTabSteppedMovesAndClampsAtEnds() {
+        XCTAssertEqual(SettingsTab.general.stepped(by: -1), .general)
+        XCTAssertEqual(SettingsTab.general.stepped(by: 1), .dictation)
+        XCTAssertEqual(SettingsTab.dictation.stepped(by: 1), .recording)
+        XCTAssertEqual(SettingsTab.recording.stepped(by: -1), .dictation)
+        XCTAssertEqual(SettingsTab.syncAndDrive.stepped(by: 1), .syncAndDrive)
+        XCTAssertEqual(SettingsTab.syncAndDrive.stepped(by: -1), .permissions)
+    }
+
+    // MARK: - Custom dictation shortcut validation
+
+    func testEscapeWithNoModifiersCancelsShortcutRecording() {
+        XCTAssertEqual(
+            DictationShortcutValidator.evaluate(keyCode: HotkeyConfig.escapeKeyCode, modifiers: 0),
+            .cancel
+        )
+    }
+
+    func testBareLetterKeyIsRejected() {
+        let outcome = DictationShortcutValidator.evaluate(keyCode: 0x00, modifiers: 0)
+        XCTAssertEqual(outcome, .reject(reason: DictationShortcutValidator.rejectBareKeyMessage))
+    }
+
+    func testShiftOnlyLetterKeyIsRejected() {
+        let shift = CGEventFlags.maskShift.rawValue
+        let outcome = DictationShortcutValidator.evaluate(keyCode: 0x00, modifiers: shift)
+        XCTAssertEqual(outcome, .reject(reason: DictationShortcutValidator.rejectBareKeyMessage))
+    }
+
+    func testModifiedKeyIsAccepted() {
+        let mods = CGEventFlags.maskControl.rawValue | CGEventFlags.maskAlternate.rawValue
+        XCTAssertEqual(
+            DictationShortcutValidator.evaluate(keyCode: 0x02, modifiers: mods),
+            .accept(keyCode: 0x02, modifiers: mods)
+        )
+    }
+
+    func testBareFunctionKeyIsAccepted() {
+        let f5: UInt16 = 0x60
+        let f12: UInt16 = 0x6F
+        XCTAssertEqual(
+            DictationShortcutValidator.evaluate(keyCode: f5, modifiers: 0),
+            .accept(keyCode: f5, modifiers: 0)
+        )
+        XCTAssertEqual(
+            DictationShortcutValidator.evaluate(keyCode: f12, modifiers: 0),
+            .accept(keyCode: f12, modifiers: 0)
+        )
+    }
+
+    // MARK: - Dictation modes policy
+
+    func testCannotTurnOffLastActiveDictationMode() {
+        let holdOff = DictationModesPolicy.settingHold(false, currentHold: true, currentToggle: false)
+        XCTAssertTrue(holdOff.hold)
+        XCTAssertFalse(holdOff.toggle)
+        XCTAssertEqual(holdOff.note, DictationModesPolicy.keptOneActiveNote)
+
+        let toggleOff = DictationModesPolicy.settingToggle(false, currentHold: false, currentToggle: true)
+        XCTAssertFalse(toggleOff.hold)
+        XCTAssertTrue(toggleOff.toggle)
+        XCTAssertEqual(toggleOff.note, DictationModesPolicy.keptOneActiveNote)
+    }
+
+    func testCanTurnOffOneModeWhenOtherIsActive() {
+        let holdOff = DictationModesPolicy.settingHold(false, currentHold: true, currentToggle: true)
+        XCTAssertFalse(holdOff.hold)
+        XCTAssertTrue(holdOff.toggle)
+        XCTAssertNil(holdOff.note)
+
+        let toggleOff = DictationModesPolicy.settingToggle(false, currentHold: true, currentToggle: true)
+        XCTAssertTrue(toggleOff.hold)
+        XCTAssertFalse(toggleOff.toggle)
+        XCTAssertNil(toggleOff.note)
+    }
+
+    func testCanTurnOnEitherModeWhenBothWereOff() {
+        let holdOn = DictationModesPolicy.settingHold(true, currentHold: false, currentToggle: false)
+        XCTAssertTrue(holdOn.hold)
+        XCTAssertFalse(holdOn.toggle)
+        XCTAssertNil(holdOn.note)
+
+        let toggleOn = DictationModesPolicy.settingToggle(true, currentHold: false, currentToggle: false)
+        XCTAssertFalse(toggleOn.hold)
+        XCTAssertTrue(toggleOn.toggle)
+        XCTAssertNil(toggleOn.note)
+    }
+}
