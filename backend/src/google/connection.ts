@@ -1,8 +1,8 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Database, DbClient } from '@/db/client'
 import {
   googleConnections, driveFolders, exportRuns, exportItems,
-  type GoogleConnectionRow, type DriveFolderRow,
+  type GoogleConnectionRow, type DriveFolderRow, type ExportRunRow,
 } from '@/db/schema'
 import type { GoogleConfig } from '@/google/config'
 import type { DriveClient } from '@/google/drive'
@@ -11,6 +11,22 @@ import { GoogleOAuthError, type GoogleOAuth } from '@/google/oauth'
 import { decryptRefreshToken, encryptRefreshToken, redactSecrets, TokenDecryptError } from '@/google/crypto'
 
 export { connectionJson, type ConnectionJson } from '@/google/json'
+
+/*
+ * Lock order. Every transaction that locks more than one of these takes them in this order, and
+ * may skip a level but never go back up one:
+ *
+ *   1. the user's `google_connections` row (disconnect and replace lock it FOR UPDATE; a pause,
+ *      a reconnect and a token write lock it by updating it; export admission and a pairing
+ *      save hold it FOR SHARE);
+ *   2. that user's `export_runs` rows, in id order when several (`lockUserRuns`);
+ *   3. `export_items` rows.
+ *
+ * `export/run.ts` and `export/plan.ts` follow the same order. No transaction is held across a
+ * Drive or OAuth call: a revoke, a refresh and every Drive call happen outside, and anything that
+ * must hold across one is a compare-and-set on what was read before it (a run's `version`, the
+ * stored `refresh_token_enc`).
+ */
 
 /**
  * Everything a Google-touching function needs, passed in rather than reached for, so tests hand
@@ -101,15 +117,42 @@ function readRefreshToken(config: GoogleConfig, connection: GoogleConnectionRow)
  * active runs with their items exactly as they are — no attempts are counted, because nothing
  * about the items failed. Reconnecting the same account resumes them (`resumePausedRuns`).
  */
-async function markNeedsReconnect(db: Database, connection: GoogleConnectionRow, reason: string): Promise<void> {
+async function markNeedsReconnect(db: Database, connection: GoogleConnectionRow, reason: string): Promise<boolean> {
   invalidateAccessToken(connection.id)
-  await db.transaction(async (tx) => {
-    await tx.update(googleConnections)
+  return db.transaction(async (tx) => {
+    // Compare-and-set on the token that failed: if a reconnect has stored a new one since, this
+    // `invalid_grant` is about a token nobody uses any more, and the connection is fine.
+    const marked = await tx.update(googleConnections)
       .set({ status: 'needs_reconnect', lastError: redactSecrets(reason).slice(0, 500), updatedAt: new Date() })
-      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, connection.userId)))
+      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, connection.userId),
+        eq(googleConnections.refreshTokenEnc, connection.refreshTokenEnc)))
+      .returning({ id: googleConnections.id })
+    if (marked.length === 0) return false
+    await pauseActiveRuns(tx, connection.userId)
+    return true
+  })
+}
+
+/** Locks the user's runs in `statuses`, in id order (the lock order's level 2), and returns their ids. */
+export async function lockUserRuns(tx: DbClient, userId: string, statuses: readonly ExportRunRow['status'][]): Promise<string[]> {
+  const rows = await tx.select({ id: exportRuns.id }).from(exportRuns)
+    .where(and(eq(exportRuns.userId, userId), inArray(exportRuns.status, [...statuses])))
+    .orderBy(asc(exportRuns.id)).for('update')
+  return rows.map((r) => r.id)
+}
+
+/**
+ * Pauses the user's workable runs (`paused_reconnect`), bumping each one's `version` so a worker
+ * fenced on it (prepare) sees the change. Items are left exactly as they are.
+ */
+export async function pauseActiveRuns(db: DbClient, userId: string): Promise<number> {
+  return db.transaction(async (tx) => {
+    const ids = await lockUserRuns(tx, userId, PAUSABLE_RUN_STATUSES)
+    if (ids.length === 0) return 0
     await tx.update(exportRuns)
-      .set({ status: 'paused_reconnect', updatedAt: new Date() })
-      .where(and(eq(exportRuns.userId, connection.userId), inArray(exportRuns.status, [...PAUSABLE_RUN_STATUSES])))
+      .set({ status: 'paused_reconnect', updatedAt: new Date(), version: sql`${exportRuns.version} + 1` })
+      .where(and(inArray(exportRuns.id, ids), inArray(exportRuns.status, [...PAUSABLE_RUN_STATUSES])))
+    return ids.length
   })
 }
 
@@ -120,36 +163,48 @@ async function markNeedsReconnect(db: Database, connection: GoogleConnectionRow,
  * this is that, reconstructed from the one column that distinguishes them.)
  */
 export async function resumePausedRuns(db: DbClient, userId: string): Promise<number> {
-  const rows = await db.update(exportRuns)
-    .set({
-      status: sql`(case when ${exportRuns.plan} is null then 'pending' else 'running' end)::export_run_status`,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(exportRuns.userId, userId), eq(exportRuns.status, 'paused_reconnect')))
-    .returning({ id: exportRuns.id })
-  return rows.length
+  return db.transaction(async (tx) => {
+    const ids = await lockUserRuns(tx, userId, ['paused_reconnect'])
+    if (ids.length === 0) return 0
+    const rows = await tx.update(exportRuns)
+      .set({
+        status: sql`(case when ${exportRuns.plan} is null then 'pending' else 'running' end)::export_run_status`,
+        updatedAt: new Date(),
+        version: sql`${exportRuns.version} + 1`,
+      })
+      .where(and(inArray(exportRuns.id, ids), eq(exportRuns.status, 'paused_reconnect')))
+      .returning({ id: exportRuns.id })
+    return rows.length
+  })
 }
 
 /**
  * Cancels the user's active runs (paused ones included) and marks their pending items
- * `skipped/cancelled`, the same as an explicit cancel. A running item keeps its current Drive call.
+ * `skipped/cancelled`, the same as an explicit cancel, in one transaction: a crash between the
+ * two cannot leave a cancelled run over pending items. Each run's `version` is bumped. A running
+ * item keeps a Drive call already sent; the runner starts no new one (`export/run.ts`). A caller
+ * that also locks the connection must lock it first (the lock order above).
  */
 export async function cancelActiveRuns(db: DbClient, userId: string): Promise<number> {
-  const now = new Date()
-  const runs = await db.update(exportRuns)
-    .set({ status: 'cancelled', finishedAt: now, updatedAt: now })
-    .where(and(eq(exportRuns.userId, userId), inArray(exportRuns.status, [...ACTIVE_RUN_STATUSES])))
-    .returning({ id: exportRuns.id })
-  if (runs.length > 0) {
-    await db.update(exportItems)
-      .set({ status: 'skipped', errorCode: 'cancelled', updatedAt: now })
-      .where(and(
-        eq(exportItems.userId, userId),
-        inArray(exportItems.runId, runs.map((r) => r.id)),
-        eq(exportItems.status, 'pending'),
-      ))
-  }
-  return runs.length
+  return db.transaction(async (tx) => {
+    const now = new Date()
+    const ids = await lockUserRuns(tx, userId, ACTIVE_RUN_STATUSES)
+    if (ids.length === 0) return 0
+    const runs = await tx.update(exportRuns)
+      .set({ status: 'cancelled', finishedAt: now, updatedAt: now, version: sql`${exportRuns.version} + 1` })
+      .where(and(inArray(exportRuns.id, ids), inArray(exportRuns.status, [...ACTIVE_RUN_STATUSES])))
+      .returning({ id: exportRuns.id })
+    if (runs.length > 0) {
+      await tx.update(exportItems)
+        .set({ status: 'skipped', errorCode: 'cancelled', updatedAt: now, version: sql`${exportItems.version} + 1` })
+        .where(and(
+          eq(exportItems.userId, userId),
+          inArray(exportItems.runId, runs.map((r) => r.id)),
+          eq(exportItems.status, 'pending'),
+        ))
+    }
+    return runs.length
+  })
 }
 
 /**
@@ -162,7 +217,7 @@ export async function cancelActiveRuns(db: DbClient, userId: string): Promise<nu
  * is thrown as the `GoogleOAuthError` it is, so the runner treats it as transient and nothing is
  * paused for a blip.
  */
-export async function accessTokenFor(deps: GoogleDeps, userId: string): Promise<
+export async function accessTokenFor(deps: GoogleDeps, userId: string, reread = false): Promise<
   | { ok: true; token: string; connection: GoogleConnectionRow }
   | { ok: false; code: 'not_connected' | 'needs_reconnect' }
 > {
@@ -179,7 +234,9 @@ export async function accessTokenFor(deps: GoogleDeps, userId: string): Promise<
   try {
     stored = readRefreshToken(deps.config, connection)
   } catch (e) {
-    await markNeedsReconnect(deps.db, connection, e instanceof Error ? e.message : 'refresh token unreadable')
+    const marked = await markNeedsReconnect(deps.db, connection, e instanceof Error ? e.message : 'refresh token unreadable')
+    // Not marked: a reconnect replaced the token meanwhile. Start again from the stored one, once.
+    if (!marked && !reread) return accessTokenFor(deps, userId, true)
     return { ok: false, code: 'needs_reconnect' }
   }
 
@@ -188,7 +245,8 @@ export async function accessTokenFor(deps: GoogleDeps, userId: string): Promise<
     refreshed = await deps.oauth.refresh(stored.token)
   } catch (e) {
     if (e instanceof GoogleOAuthError && e.kind === 'invalid_grant') {
-      await markNeedsReconnect(deps.db, connection, e.message)
+      const marked = await markNeedsReconnect(deps.db, connection, e.message)
+      if (!marked && !reread) return accessTokenFor(deps, userId, true)
       return { ok: false, code: 'needs_reconnect' }
     }
     throw e
@@ -197,9 +255,17 @@ export async function accessTokenFor(deps: GoogleDeps, userId: string): Promise<
   let enc = connection.refreshTokenEnc
   if (refreshed.refreshToken || stored.rotated) {
     enc = encryptRefreshToken(refreshed.refreshToken ?? stored.token, userId, deps.config.tokenKey)
-    await deps.db.update(googleConnections)
+    // Compare-and-set on the token this refresh started from: a reconnect that stored a newer
+    // one meanwhile wins, and this access token (minted from the older grant) is not cached.
+    const written = await deps.db.update(googleConnections)
       .set({ refreshTokenEnc: enc, updatedAt: new Date() })
-      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
+      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId),
+        eq(googleConnections.refreshTokenEnc, connection.refreshTokenEnc)))
+      .returning({ id: googleConnections.id })
+    if (written.length === 0) {
+      if (!reread) return accessTokenFor(deps, userId, true)
+      return { ok: false, code: 'needs_reconnect' }
+    }
   }
   cacheAccessToken(connection.id, enc, refreshed.accessToken, refreshed.expiresInS)
   return { ok: true, token: refreshed.accessToken, connection: { ...connection, refreshTokenEnc: enc } }
@@ -262,8 +328,8 @@ export async function withDriveRetryOn401<T>(
 /**
  * Forget the user's Google account (spec, "Disconnect").
  *
- * In order: cancel active runs; ask Google to revoke the refresh token; delete the connection,
- * which cascades to picked and created folders and to pairings. `capture_exports` stays, keyed on
+ * In order: cancel active runs and delete the connection, together (which cascades to picked and
+ * created folders and to pairings); then ask Google to revoke the refresh token. `capture_exports` stays, keyed on
  * the account, so reconnecting the same account later updates the same Docs. No Drive file is
  * touched.
  *
@@ -274,22 +340,28 @@ export async function withDriveRetryOn401<T>(
 export async function disconnect(deps: GoogleDeps, userId: string): Promise<{
   disconnected: boolean; revoked: boolean; cancelledRuns: number
 }> {
-  const connection = await getConnection(deps.db, userId)
-  if (!connection) return { disconnected: false, revoked: false, cancelledRuns: 0 }
-
-  const cancelledRuns = await cancelActiveRuns(deps.db, userId)
+  // First, in one transaction under the connection's lock: cancel the active runs and delete the
+  // connection. From its commit on, `createRun` (which holds the row FOR SHARE) finds no
+  // connection, and every Drive call finds no token, so nothing new starts against this account
+  // while Google is asked to revoke. The revoke, a network call, comes after, outside it.
+  const fenced = await deps.db.transaction(async (tx) => {
+    const [connection] = await tx.select().from(googleConnections)
+      .where(eq(googleConnections.userId, userId)).limit(1).for('update')
+    if (!connection) return null
+    const cancelledRuns = await cancelActiveRuns(tx, userId)
+    await tx.delete(googleConnections)
+      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
+    return { connection, cancelledRuns }
+  })
+  if (!fenced) return { disconnected: false, revoked: false, cancelledRuns: 0 }
+  invalidateAccessToken(fenced.connection.id)
 
   let revoked = false
   try {
-    const { token } = readRefreshToken(deps.config, connection)
+    const { token } = readRefreshToken(deps.config, fenced.connection)
     revoked = await deps.oauth.revoke(token)
   } catch {
     revoked = false
   }
-
-  invalidateAccessToken(connection.id)
-  await deps.db.delete(googleConnections)
-    .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
-
-  return { disconnected: true, revoked, cancelledRuns }
+  return { disconnected: true, revoked, cancelledRuns: fenced.cancelledRuns }
 }

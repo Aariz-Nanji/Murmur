@@ -8,6 +8,7 @@ import { STRANDED_AFTER_MS } from '@/notes/job'
 import { docUrl, folderUrl } from '@/google/drive'
 import { isUuid } from '@/api/ids'
 import { AccountMismatchError, ConnectionLostError, type ExportDeps } from '@/export/deps'
+import { pauseActiveRuns } from '@/google/connection'
 import {
   classifyDriveError, driveBackoffMs, exportErrorJson, isExportErrorCode, MAX_ITEM_ATTEMPTS,
   type ExportErrorCode,
@@ -263,8 +264,7 @@ async function recordItemFailure(deps: ExportDeps, item: ExportItemRow, error: u
   try {
     if (error instanceof ConnectionLostError) {
       // The connection is gone, not the item: pause every active run of this user's, count nothing.
-      await db.update(exportRuns).set({ status: 'paused_reconnect', updatedAt: new Date() })
-        .where(and(eq(exportRuns.userId, item.userId), inArray(exportRuns.status, [...WORKABLE_RUN_STATUSES])))
+      await pauseActiveRuns(db, item.userId)
       return (await reopenItem(db, item, { status: 'pending' })) === 'cancelled' ? 'skipped' : 'paused'
     }
     const failure = classifyDriveError(error)

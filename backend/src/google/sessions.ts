@@ -201,6 +201,10 @@ async function completeConnect(deps: GoogleDeps, session: OAuthSessionRow, grant
   const row = await deps.db.transaction(async (tx) => {
     if (existing) {
       invalidateAccessToken(existing.id)
+      // The connection row first, then its runs (the lock order in `google/connection.ts`):
+      // `markNeedsReconnect` takes them in this order too, so the two cannot deadlock.
+      await tx.select({ id: googleConnections.id }).from(googleConnections)
+        .where(and(eq(googleConnections.id, existing.id), eq(googleConnections.userId, userId))).for('update')
       await cancelActiveRuns(tx, userId)
       await tx.delete(googleConnections)
         .where(and(eq(googleConnections.id, existing.id), eq(googleConnections.userId, userId)))
