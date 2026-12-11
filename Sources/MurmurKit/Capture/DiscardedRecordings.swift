@@ -1,28 +1,30 @@
 import Darwin
 import Foundation
 
-/// Recordings the student discarded, written down before the discard is acknowledged.
+/// Recordings the student discarded from the recording screen, written down before the discard is
+/// acknowledged.
 ///
-/// **Why it exists.** Discarding deletes the audio, and orphan adoption picks up any audio with no
-/// outbox entry. A crash between the two, or a file that could not be removed, left audio that the
-/// next launch adopted: a discarded recording came back.
+/// **Why it exists.** Discarding a live recording deletes its audio, and orphan adoption picks up
+/// any audio with no outbox entry. A crash between the two, or a file that could not be removed,
+/// left audio that the next launch adopted: a discarded recording came back.
 ///
-/// **The whole design, in four rules.**
+/// **Scope: the live-recording discard only.** A recording already in the outbox is discarded
+/// exactly as it always was (entry removed, audio removed) and never gets a marker. The outbox
+/// itself knows nothing about markers; the one reader is `CaptureFinisher.adoptOrphans`.
+///
+/// **The rules.**
 ///
 /// 1. A marker is an empty file, `<id>.discarded`, **in the recordings directory itself**, beside
 ///    the audio it condemns. Adoption decides from one listing of that directory, which shows the
-///    audio and the markers together or shows neither. There is no state in which audio can be
-///    seen and its marker cannot, so "markers unreadable: adopt or not?" never has to be answered.
-///    (The name is not one `RecordingFile.clientId(forFileName:)` accepts, so nothing mistakes a
-///    marker for audio.)
+///    audio and the markers together or shows neither. (The name is not one
+///    `RecordingFile.clientId(forFileName:)` accepts, so nothing mistakes a marker for audio.)
 /// 2. The marker is the commit point. It is written only after the student confirmed a discard,
 ///    and before anything is deleted. If it cannot be written the discard does not happen and the
-///    recording stays (never losing a recording wins over finishing a discard).
-/// 3. Once written, a marker is absolute, and the outbox is where it is enforced: `SyncQueue`
-///    asks for it inside its own actor before it writes an entry, before it sends one, and it is
-///    the only thing that clears one. Every pass retries removing the entry and the audio. Ordinary starts use a fresh UUID, so an id is never
-///    reused for a later recording.
-/// 4. The marker is removed only after the audio is confirmed gone: each `unlink` either succeeded
+///    recording carries on (never losing a recording wins over finishing a discard).
+/// 3. Marking is idempotent: a marker that is already there, whatever its permissions, is marked.
+/// 4. Once written, a marker is absolute: the recording is never adopted, and every adoption pass
+///    retries deleting its audio. Ordinary starts use a fresh UUID, so an id is never reused.
+/// 5. The marker is removed only after the audio is confirmed gone: each `unlink` either succeeded
 ///    or reported that there was no such file. Any other answer (no permission, an I/O error)
 ///    means "may still exist" and the marker stays.
 public struct DiscardedRecordings: Sendable {
@@ -52,11 +54,12 @@ public struct DiscardedRecordings: Sendable {
     /// is confirmed not to.** A throw means the discard must not go ahead: without the marker a
     /// crash could bring the recording back.
     ///
-    /// An empty file, so there is no partial write: it exists or it does not. Synced before
-    /// returning. If the sync fails the marker is taken back and the call throws; if it cannot be
-    /// taken back it stands, and a marker that stands is a committed discard, so the call returns.
-    /// (Throwing there would tell the caller "not discarded" about a recording every later pass
-    /// would go on to delete.)
+    /// Idempotent: a marker that is already there counts, even one that cannot be opened for
+    /// writing. An empty file, so there is no partial write: it exists or it does not. Synced
+    /// before returning. If the sync fails the marker is taken back and the call throws; if it
+    /// cannot be taken back it stands, and a marker that stands is a committed discard, so the
+    /// call returns. (Throwing there would tell the caller "not discarded" about a recording every
+    /// later pass would go on to delete.)
     public func mark(_ clientId: UUID) throws {
         try mark(clientId, sync: { fsync($0) }, takeBack: ConfirmedAbsence.unlink)
     }
@@ -64,8 +67,15 @@ public struct DiscardedRecordings: Sendable {
     /// The seam for the two steps a test cannot otherwise make fail.
     func mark(_ clientId: UUID, sync: (Int32) -> Int32, takeBack: (URL) -> Bool) throws {
         let url = markerURL(for: clientId)
+        if ConfirmedAbsence.isPresent(url) { return }
         let descriptor = open(url.path, O_WRONLY | O_CREAT, 0o644)
-        guard descriptor >= 0 else { throw Self.posixError() }
+        guard descriptor >= 0 else {
+            let openError = Self.posixError()
+            // Lost a race to another writer of the same marker, or it cannot be opened: if it is
+            // there, it is marked.
+            if ConfirmedAbsence.isPresent(url) { return }
+            throw openError
+        }
         let synced = sync(descriptor) == 0
         let syncError = Self.posixError()
         close(descriptor)
@@ -92,20 +102,10 @@ public struct DiscardedRecordings: Sendable {
         return ConfirmedAbsence.isConfirmed(of: url) ? .unmarked : .unknown
     }
 
-    /// Every marked recording, or nil when the recordings directory cannot be listed.
-    public func markedNow() -> Set<UUID>? {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: recordingsDirectory.path)
-        else { return nil }
-        return Self.marked(in: names)
-    }
-
     /// How far a discard got.
     public enum Completion: Equatable, Sendable {
         /// The audio is confirmed gone and the marker has been removed.
         case complete
-        /// The outbox entry (or its checkpoint) could not be removed. Reported by `SyncQueue`,
-        /// which removes those first; the audio and the marker have not been touched.
-        case entryRemains
         /// Some audio may still exist. The marker stays, so it is never adopted and is retried.
         case audioRemains
         /// The audio is confirmed gone but the marker could not be removed. Harmless (there is
@@ -114,10 +114,6 @@ public struct DiscardedRecordings: Sendable {
     }
 
     /// Delete the audio, then the marker, and say truthfully how far that got.
-    ///
-    /// On a phone with an outbox this is called only by `SyncQueue`, inside the queue, after the
-    /// entry has gone: that is what keeps a marker from being cleared while something could
-    /// still write or send an entry for the recording.
     ///
     /// Safe to repeat and safe to be killed in: a pass that died after the audio went finds no
     /// such file next time, which is confirmation, and removes the marker.

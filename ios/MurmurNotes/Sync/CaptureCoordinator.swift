@@ -33,8 +33,8 @@ final class CaptureCoordinator {
         directory: URL.documentsDirectory.appendingPathComponent("RecordingPlans", isDirectory: true)
     )
 
-    /// Recordings the student discarded, marked before the discard is acknowledged so adoption
-    /// never brings one back. The markers sit in the recordings directory, beside the audio they
+    /// Recordings the student discarded from the recording screen, marked before the discard is
+    /// acknowledged so adoption never brings one back. The markers sit in the recordings directory, beside the audio they
     /// condemn. See `DiscardedRecordings`.
     static let discards = DiscardedRecordings(
         recordingsDirectory: AudioRecorderService.recordingsDirectory
@@ -52,10 +52,7 @@ final class CaptureCoordinator {
         guard let key = DeviceEnrolment.deviceKey else { return nil }
         let built = SyncQueue(
             directory: URL.documentsDirectory.appendingPathComponent("SyncQueue", isDirectory: true),
-            client: MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key),
-            // The queue is where a discard is enforced: it asks for the marker before it writes
-            // or sends an entry, and it is the only thing that clears one.
-            discards: Self.discards
+            client: MurmurAPIClient(baseURL: DeviceEnrolment.baseURL, deviceKey: key)
         )
         cachedQueue = built
         return built
@@ -73,6 +70,7 @@ final class CaptureCoordinator {
             pipeline: SpeechPipeline(),
             recordingsDirectory: AudioRecorderService.recordingsDirectory,
             plans: Self.plans,
+            discards: Self.discards,
             // Screen-off transcription: iOS 26's continued-processing task when the system will
             // run one, inline otherwise. See `BackgroundTranscription`.
             host: ContinuedTaskHost(),
@@ -216,10 +214,6 @@ final class CaptureCoordinator {
     func drainPending() async -> DrainReport {
         guard let queue else { return DrainReport() }
 
-        // A discard that was committed and then interrupted is finished before anything is sent,
-        // so a recording the student discarded is never uploaded by a drain that got here first.
-        await finisher?.completeDiscards()
-
         let before = Set(await queue.pending().map(\.payload.clientId))
         let report = await queue.drain()
         let after = Set(await queue.pending().map(\.payload.clientId))
@@ -280,19 +274,10 @@ final class CaptureCoordinator {
     ///
     /// Both halves go, queue entry and audio, and there is nothing else: this is the complete set
     /// of what the phone holds for an unsynced capture.
-    ///
-    /// Through the same marker as a live discard, written first, so a kill between the two
-    /// removals or an audio file that will not go cannot let orphan adoption bring the recording
-    /// back. If the marker cannot be written nothing is removed and the row stays where it was.
-    /// See `CaptureFinisher.discardWaiting`.
     func discardWaiting(_ clientId: UUID) async {
-        guard let finisher else { return }
-        do {
-            try await finisher.discardWaiting(clientId)
-        } catch {
-            murmurLog(.error, Log.app, "app",
-                      "could not record a discard, so the recording is kept: \(error.localizedDescription)")
-        }
+        guard let queue else { return }
+        await queue.remove(clientId)
+        Self.discardAudio(for: [clientId])
         // Through the same broadcaster as everything else, so the library reloads by the one
         // mechanism it already has rather than by a second one invented for this.
         await SyncActivity.shared.publish(.capturesChanged)
@@ -326,16 +311,10 @@ final class CaptureCoordinator {
     /// change — the record button coming back where the "return to recording" button was — is
     /// `recorder.isCapturing`, which is `@Observable` and updates itself.
     func discardInProgress(_ clientId: UUID) async {
+        Self.plans.remove(for: clientId)
         // Through the marker written before the discard was acknowledged: it goes only once no
-        // file of this recording is left, and every later pass retries until then. Inside the
-        // queue when there is one, so the marker cannot be cleared between an adoption's checks
-        // and its write. With no device key there is no queue, so nothing can adopt or send.
-        if let finisher {
-            await finisher.completeDiscard(clientId)
-        } else {
-            Self.plans.remove(for: clientId)
-            Self.discards.finish(clientId)
-        }
+        // file of this recording is left, and orphan adoption retries the deletion until then.
+        Self.discards.finish(clientId)
     }
 
     /// Delete the audio for captures that no longer need it.
