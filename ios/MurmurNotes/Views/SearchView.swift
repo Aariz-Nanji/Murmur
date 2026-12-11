@@ -85,6 +85,9 @@ struct SearchView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $opened) { lecture in
                 CaptureDetailView(summary: lecture.capture, searchQuery: lecture.query)
+                    // Opening a lecture from Search clears its New dot, as opening it from the
+                    // Library does (`CaptureCard`'s `onOpen`).
+                    .onAppear { NewNotes.shared.markSeen(lecture.capture) }
             }
         }
         .task { everything = await loadAll() }
