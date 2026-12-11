@@ -33,23 +33,64 @@ struct ReadingPane<ExportControl: View>: View {
 
     let now = Date()
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pendingScrollSegmentIndex: Int?
+    @State private var highlightedSegmentIndex: Int?
+    @FocusState private var focusedMark: Int?
+
     var body: some View {
         VStack(spacing: 0) {
             toolbar
             if case .failed(let failure) = detail {
                 couldNotOpen(failure)
             } else {
-                ScrollView {
-                    page
-                        .frame(maxWidth: LibraryMetrics.readingMeasure, alignment: .leading)
-                        .padding(.horizontal, LibraryMetrics.readingMargin)
-                        .padding(.top, 20)
-                        .padding(.bottom, 56)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        page
+                            .frame(maxWidth: LibraryMetrics.readingMeasure, alignment: .leading)
+                            .padding(.horizontal, LibraryMetrics.readingMargin)
+                            .padding(.top, 20)
+                            .padding(.bottom, 56)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .onChange(of: isShowingTranscript) { _, showing in
+                        if showing {
+                            scrollToPendingSegment(using: scrollProxy)
+                        } else {
+                            highlightedSegmentIndex = nil
+                        }
+                    }
+                    .onChange(of: pendingScrollSegmentIndex) { _, _ in
+                        if isShowingTranscript {
+                            scrollToPendingSegment(using: scrollProxy)
+                        }
+                    }
+                    .onChange(of: detail.value?.id) { _, _ in
+                        pendingScrollSegmentIndex = nil
+                        highlightedSegmentIndex = nil
+                    }
                 }
             }
         }
         .background(LibraryPalette.charcoal)
+    }
+
+    private func scrollToPendingSegment(using scrollProxy: ScrollViewProxy) {
+        guard let index = pendingScrollSegmentIndex else { return }
+        pendingScrollSegmentIndex = nil
+        highlightedSegmentIndex = index
+        let animate = !reduceMotion
+        Task { @MainActor in
+            // Wait one tick so the transcript `LazyVStack` is mounted before scrolling.
+            await Task.yield()
+            if animate {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    scrollProxy.scrollTo(TranscriptScrollID.segment(index), anchor: .center)
+                }
+            } else {
+                scrollProxy.scrollTo(TranscriptScrollID.segment(index), anchor: .center)
+            }
+        }
     }
 
     // MARK: - Toolbar
@@ -207,7 +248,11 @@ struct ReadingPane<ExportControl: View>: View {
                     .lineLimit(1)
             }
 
-            if let line = regenerationNote {
+            if ReadingPaneMetadata.showsRegenerationNote(
+                detail: detail,
+                isShowingTranscript: isShowingTranscript,
+                regenerationNote: regenerationNote
+            ), let line = regenerationNote {
                 Text(verbatim: line)
                     .pastelText(PastelType.statusLine)
                     .foregroundStyle(LibraryPalette.fill(tint))
@@ -236,7 +281,7 @@ struct ReadingPane<ExportControl: View>: View {
                 ForEach(Array(sections.inReadingOrder.enumerated()), id: \.offset) { _, section in
                     NoteSectionView(section, tint: tint)
                 }
-                marks(detail.bookmarks)
+                marks(detail.bookmarks, in: detail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -254,7 +299,7 @@ struct ReadingPane<ExportControl: View>: View {
                         transcriptText(detail)
                     }
                 }
-                marks(detail.bookmarks)
+                marks(detail.bookmarks, in: detail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -264,9 +309,7 @@ struct ReadingPane<ExportControl: View>: View {
     /// apart. One that arrived without timings is a single block.
     @ViewBuilder
     private func transcriptText(_ detail: CaptureDetail) -> some View {
-        let segments = (detail.transcript?.segments ?? []).filter {
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        let segments = TranscriptMarkMatcher.nonEmptySegments(in: detail.transcript)
         if segments.isEmpty {
             Text(verbatim: detail.transcript?.fullText ?? "")
                 .pastelText(PastelType.body)
@@ -276,11 +319,12 @@ struct ReadingPane<ExportControl: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             LazyVStack(alignment: .leading, spacing: 20) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+                    let isHighlighted = highlightedSegmentIndex == index
                     HStack(alignment: .firstTextBaseline, spacing: 20) {
                         Text(verbatim: MarkListText.timestamp(atMs: segment.startMs))
                             .pastelText(PastelType.outlineTime)
-                            .foregroundStyle(LibraryPalette.textQuiet)
+                            .foregroundStyle(isHighlighted ? LibraryPalette.fill(tint) : LibraryPalette.textQuiet)
                             .frame(width: 48, alignment: .leading)
                             .accessibilityHidden(true)
                         Text(verbatim: segment.text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -290,6 +334,13 @@ struct ReadingPane<ExportControl: View>: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .padding(.vertical, isHighlighted ? 10 : 0)
+                    .padding(.horizontal, isHighlighted ? 12 : 0)
+                    .background(
+                        RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                            .fill(isHighlighted ? LibraryPalette.raised : .clear)
+                    )
+                    .id(TranscriptScrollID.segment(index))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -394,10 +445,13 @@ struct ReadingPane<ExportControl: View>: View {
     }
 
     /// The moments marked while recording: a heading with their number beside it, then one
-    /// `#2F2F2F` row per mark with its time in the folder's pastel and its words.
+    /// `#2F2F2F` row per mark with its time in the folder's pastel, the spoken quote from the
+    /// transcript when available, and a `Transcript ›` jump action.
     @ViewBuilder
-    private func marks(_ bookmarks: [CaptureBookmark]) -> some View {
+    private func marks(_ bookmarks: [CaptureBookmark], in detail: CaptureDetail) -> some View {
         if !bookmarks.isEmpty {
+            let segments = TranscriptMarkMatcher.nonEmptySegments(in: detail.transcript)
+            let canJump = transcript.isAvailable
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     sectionHeading(LibraryStateText.marksHeading)
@@ -406,27 +460,34 @@ struct ReadingPane<ExportControl: View>: View {
                         .foregroundStyle(LibraryPalette.textFaint)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(bookmarks.enumerated()), id: \.offset) { _, bookmark in
-                        HStack(alignment: .firstTextBaseline, spacing: 14) {
-                            Text(verbatim: MarkListText.timestamp(atMs: bookmark.atMs))
-                                .pastelText(ReadingType.markTime)
-                                .foregroundStyle(LibraryPalette.fill(tint))
-                                .frame(width: 52, alignment: .leading)
-                            Text(verbatim: (bookmark.label?.isEmpty == false) ? bookmark.label! : "Marked")
-                                .pastelText(ReadingType.markText)
-                                .foregroundStyle(LibraryPalette.textBody)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(Array(bookmarks.enumerated()), id: \.offset) { index, bookmark in
+                        let quote = TranscriptMarkMatcher.spokenQuote(atMs: bookmark.atMs, in: segments)
+                        let targetSegment = TranscriptMarkMatcher.nearestSegmentIndex(atMs: bookmark.atMs, in: segments)
+                        MarkRowView(
+                            bookmark: bookmark,
+                            quote: quote,
+                            tint: tint,
+                            canJump: canJump,
+                            isFocused: focusedMark == index
+                        ) {
+                            pendingScrollSegmentIndex = targetSegment
+                            onShowTranscript(true)
                         }
-                        .padding(.vertical, 12)
-                        .padding(.horizontal, 14)
-                        .background(
-                            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
-                                .fill(LibraryPalette.raised)
-                        )
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(
-                            "\(bookmark.label ?? "Mark") at \(MarkListText.spokenTimestamp(atMs: bookmark.atMs))")
+                        .focusable(canJump)
+                        .focused($focusedMark, equals: index)
+                        .focusEffectDisabled()
+                        .onKeyPress(.space) {
+                            guard canJump else { return .ignored }
+                            pendingScrollSegmentIndex = targetSegment
+                            onShowTranscript(true)
+                            return .handled
+                        }
+                        .onKeyPress(.return) {
+                            guard canJump else { return .ignored }
+                            pendingScrollSegmentIndex = targetSegment
+                            onShowTranscript(true)
+                            return .handled
+                        }
                     }
                 }
             }
@@ -469,6 +530,143 @@ private enum ReadingType {
     static let folderTag = PastelTextStyle(13, 20)
 }
 
+private enum TranscriptScrollID: Hashable {
+    case segment(Int)
+}
+
+/// One mark row: timestamp in the folder's pastel, optional label, surrounding spoken quote when
+/// available, and a trailing `Transcript ›` affordance when the transcript can be opened.
+private struct MarkRowView: View {
+    let bookmark: CaptureBookmark
+    let quote: String?
+    let tint: FolderTint
+    let canJump: Bool
+    let isFocused: Bool
+    let onJump: () -> Void
+
+    @State private var isHovering = false
+
+    private var labelText: String? {
+        guard let label = bookmark.label?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !label.isEmpty else { return nil }
+        return label
+    }
+
+    var body: some View {
+        if canJump {
+            Button(action: onJump) { face }
+                .buttonStyle(.plain)
+                .onHover { isHovering = $0 }
+                .help("Open the transcript at \(MarkListText.timestamp(atMs: bookmark.atMs))")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityHint("Opens the transcript at this mark")
+                .accessibilityAddTraits(.isButton)
+        } else {
+            face
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityLabel)
+        }
+    }
+
+    private var face: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text(verbatim: MarkListText.timestamp(atMs: bookmark.atMs))
+                .pastelText(ReadingType.markTime)
+                .foregroundStyle(LibraryPalette.fill(tint))
+                .frame(width: 52, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 4) {
+                if let labelText {
+                    Text(verbatim: labelText)
+                        .pastelText(ReadingType.markText)
+                        .foregroundStyle(LibraryPalette.textBody)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let quote {
+                    Text(verbatim: "\u{201C}\(quote)\u{201D}")
+                        .pastelText(ReadingType.markText)
+                        .foregroundStyle(labelText == nil ? LibraryPalette.textBody : LibraryPalette.textSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if labelText == nil {
+                    Text(verbatim: "Marked")
+                        .pastelText(ReadingType.markText)
+                        .foregroundStyle(LibraryPalette.textBody)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if canJump {
+                HStack(spacing: 4) {
+                    Text(verbatim: LibraryStateText.transcriptTab)
+                        .pastelText(PastelType.cardMeta)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(LibraryPalette.textTertiary)
+                .fixedSize()
+            }
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 14)
+        .background(
+            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                .fill(canJump && isHovering ? LibraryPalette.control : LibraryPalette.raised)
+        )
+        .overlay {
+            SelectionRing(radius: LibraryMetrics.radiusCard).opacity(isFocused ? 1 : 0)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard))
+    }
+
+    private var accessibilityLabel: String {
+        let base = "\(labelText ?? "Mark") at \(MarkListText.spokenTimestamp(atMs: bookmark.atMs))"
+        guard let quote else { return base }
+        return "\(base). \(quote)"
+    }
+}
+
+/// Pure helpers for matching bookmarks to transcript segments.
+enum TranscriptMarkMatcher {
+    static func nonEmptySegments(in transcript: CaptureDetail.TranscriptBody?) -> [TranscriptSegment] {
+        (transcript?.segments ?? []).filter {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    /// Returns the index in `segments` containing `atMs`, or the nearest segment by time distance
+    /// (breaking ties toward the earlier segment).
+    static func nearestSegmentIndex(atMs: Int, in segments: [TranscriptSegment]) -> Int? {
+        guard !segments.isEmpty else { return nil }
+        var bestIndex = 0
+        var bestDistance = Int.max
+        for (index, segment) in segments.enumerated() {
+            let distance: Int
+            if atMs < segment.startMs {
+                distance = segment.startMs - atMs
+            } else if atMs > segment.endMs {
+                distance = atMs - segment.endMs
+            } else {
+                return index
+            }
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
+            }
+        }
+        return bestIndex
+    }
+
+    /// The spoken quote from the transcript segment nearest to `atMs`, trimmed.
+    static func spokenQuote(atMs: Int, in segments: [TranscriptSegment]) -> String? {
+        guard let index = nearestSegmentIndex(atMs: atMs, in: segments) else { return nil }
+        let trimmed = segments[index].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
 /// Pure formatting helpers for the reading pane header, kept outside `ReadingPane` so tests can
 /// pin them directly.
 enum ReadingPaneMetadata {
@@ -479,5 +677,19 @@ enum ReadingPaneMetadata {
         let base = "\(CardMetaText.stamp(for: startedAt, now: now)) · \(CaptureCardText.duration(seconds: durationSeconds))"
         guard let subject else { return base }
         return "\(base) · \(subject.displayName.lowercased()) notes"
+    }
+
+    /// Suppress the inline `regenerationNote` under the header when the dashed
+    /// "A new version is coming." card is already rendered directly beneath it.
+    static func showsRegenerationNote(
+        detail: CaptureDetail,
+        isShowingTranscript: Bool,
+        regenerationNote: String?
+    ) -> Bool {
+        guard let regenerationNote, !regenerationNote.isEmpty else { return false }
+        let hasNotes = !(detail.latestNotes?.sections.isEmpty ?? true)
+        let hasFailure = !(detail.noteFailure?.isEmpty ?? true)
+        let dashedBannerVisible = !isShowingTranscript && hasNotes && !hasFailure && detail.status == "generating"
+        return !dashedBannerVisible
     }
 }
