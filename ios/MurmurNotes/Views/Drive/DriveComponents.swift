@@ -133,10 +133,10 @@ struct WideQuietButton: View {
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.7)
             }
-            .foregroundStyle(theme.palette.ink)
+            .foregroundStyle(isDisabled ? theme.palette.inkMuted : theme.palette.ink)
             .frame(maxWidth: .infinity, minHeight: 44)
             .padding(.vertical, 12)
-            // The D secondary button: `control`, radius 14, white label.
+            // The D secondary button: `control`, radius 14, white label (or `tertiary` when disabled).
             .background(
                 theme.palette.control,
                 in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
@@ -145,7 +145,6 @@ struct WideQuietButton: View {
         }
         .buttonStyle(PressedFill())
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.5 : 1)
     }
 }
 
@@ -191,17 +190,22 @@ struct DriveSheetBody<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                SheetGrabHandle()
-                    .frame(maxWidth: .infinity)
-                ScreenHeading(title: title, subtitle: subtitle) { dismiss() }
-                content()
-                Color.clear.frame(height: 16)
+        VStack(spacing: 0) {
+            SheetGrabHandle()
+                .frame(maxWidth: .infinity)
+            ScreenHeading(title: title, subtitle: subtitle) { dismiss() }
+                .padding(.bottom, 14)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    content()
+                    Color.clear.frame(height: 16)
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 16)
             }
-            .padding(.bottom, 16)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
         // The sheet is always the dark ground, so the system's own controls (the segmented
         // picker, the switch's off track, menus) are told so whatever the phone's setting.
         .environment(\.colorScheme, .dark)

@@ -25,8 +25,17 @@ struct DriveExportProgressView: View {
     @State private var showsSkipped = false
     @State private var error: String?
     @State private var isRetrying = false
+    @State private var isCancelling = false
+    @State private var cancelledRun: ExportRunSummary?
 
-    private var run: ExportRunSummary? { center.runs[runId] }
+    private var run: ExportRunSummary? {
+        if let live = center.runs[runId] {
+            if !live.isActive { return live }
+            if let cancelledRun, !cancelledRun.isActive { return cancelledRun }
+            return live
+        }
+        return cancelledRun
+    }
 
     var body: some View {
         DriveSheetBody(
@@ -69,10 +78,12 @@ struct DriveExportProgressView: View {
                     .foregroundStyle(theme.palette.ink)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
-                Text(DriveExportText.countsLine(run.counts))
-                    .murmurText(.captionMutedTabular)
-                    .foregroundStyle(theme.palette.inkMuted)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let summaryLine = nonZeroCountsLine(run.counts) {
+                    Text(summaryLine)
+                        .murmurText(.captionMutedTabular)
+                        .foregroundStyle(theme.palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.vertical, 16)
             .padding(.horizontal, 16)
@@ -145,7 +156,14 @@ struct DriveExportProgressView: View {
             }
 
         case .pending, .preparing, .running, .unknownValue:
-            EmptyView()
+            WideQuietButton(
+                title: isCancelling ? "Stopping…" : DriveExportText.stopExport,
+                systemImage: "stop.fill",
+                isDisabled: isCancelling
+            ) {
+                Task { await cancelExport() }
+            }
+            .padding(.horizontal, theme.metrics.gutter)
         }
     }
 
@@ -237,8 +255,33 @@ struct DriveExportProgressView: View {
     private func retry() async {
         isRetrying = true
         defer { isRetrying = false }
+        cancelledRun = nil
         error = await center.retry(runId: runId)
         if error == nil { failed = [] }
+    }
+
+    private func cancelExport() async {
+        guard !isCancelling, let api = center.api else { return }
+        isCancelling = true
+        defer { isCancelling = false }
+        error = nil
+        do {
+            cancelledRun = try await api.cancelExport(id: runId)
+            _ = try? await center.detail(runId: runId, items: .failed)
+        } catch {
+            self.error = DriveErrorText.describe(error)
+        }
+    }
+
+    /// Only categories with non-zero counts, so a run that just started doesn't print four zeros.
+    private func nonZeroCountsLine(_ counts: ExportRunSummary.Counts) -> String? {
+        let written = max(0, counts.done - counts.unchanged)
+        var parts: [String] = []
+        if written > 0 { parts.append("Done \(written)") }
+        if counts.unchanged > 0 { parts.append("Unchanged \(counts.unchanged)") }
+        if counts.skipped > 0 { parts.append("Skipped \(counts.skipped)") }
+        if counts.failed > 0 { parts.append("Failed \(counts.failed)") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
