@@ -9,6 +9,7 @@ import SwiftUI
 struct CardColumn: View {
 
     let heading: ListHeading
+    var folderSubject: FolderSubject? = nil
     let captures: Load<[CaptureSummary]>
     let selectedCaptureId: String?
     let folderName: (String?) -> String?
@@ -44,7 +45,7 @@ struct CardColumn: View {
                 .lineLimit(2)
                 .accessibilityAddTraits(.isHeader)
             if let count = heading.count ?? captures.value?.count {
-                Text(verbatim: LibraryStateText.lectureCount(count))
+                Text(verbatim: Self.subtitleText(count: count, subject: folderSubject))
                     .pastelText(PastelType.cardMeta)
                     .foregroundStyle(LibraryPalette.textTertiary)
             }
@@ -55,6 +56,13 @@ struct CardColumn: View {
         .padding(.bottom, 10)
         .padding(.leading, 20)
         .padding(.trailing, 16)
+    }
+
+    /// "14 lectures · notes shaped for maths" when the folder has a subject, or just the count.
+    static func subtitleText(count: Int, subject: FolderSubject?) -> String {
+        let base = LibraryStateText.lectureCount(count)
+        guard let subject else { return base }
+        return "\(base) · notes shaped for \(ReadingPaneMetadata.inlineSubjectName(subject))"
     }
 
     @ViewBuilder

@@ -141,14 +141,13 @@ struct NoteSectionView: View {
             shell("actionItems") {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .top, spacing: 14) {
-                        // A **static marker**, not a checkbox. Nothing on `ActionItem` records
-                        // completion and this window writes nothing, so a square that could be
-                        // clicked and would forget is worse than a square that is a bullet.
-                        lane(width: 16) {
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(LibraryPalette.textQuiet, lineWidth: 1.5)
-                                .frame(width: 15, height: 15)
-                                .padding(.top, 8)
+                        // A static filled marker matching `keyPoints`, never an empty checkbox
+                        // outline: action items are read-only here and must not look clickable.
+                        lane(width: 8) {
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(LibraryPalette.textTertiary)
+                                .frame(width: 6, height: 6)
+                                .padding(.top, 12)
                         }
                         VStack(alignment: .leading, spacing: 0) {
                             bodyText(item.text)

@@ -46,10 +46,10 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         size: CGSize(width: 1280, height: 800),
         identity: .library,
         isResizable: true,
-        // The 232 sidebar, the 388 card column and 540 of reading pane (its toolbar row at its
-        // widest), and enough height for a note header and some body. Below this the window
-        // stops being a reading surface.
-        minSize: CGSize(width: 1160, height: 600),
+        // Narrow enough for half-screen study beside a browser or PDF on a 13"/14" MacBook:
+        // below `LibraryPaneLayout.cardColumnAutoCollapseWidth` the card column collapses
+        // automatically so the reading pane keeps its room.
+        minSize: LibraryPaneLayout.minimumSize,
         autosaveName: "MurmurLibraryWindow",
         // Not pinned light any more: Design D is dark only, and `LibraryWindow` pins its own
         // window to Dark Aqua (`DarkWindowAppearance`), as onboarding does.
