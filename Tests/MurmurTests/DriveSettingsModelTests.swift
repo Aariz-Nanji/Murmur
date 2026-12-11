@@ -27,6 +27,11 @@ private actor FakeDrive: DriveExporting {
     var failsFolderReads = false
     private(set) var startedRequests: [ExportRequest] = []
     private(set) var createdFolders: [(name: String, parent: String, mapFolderId: String?)] = []
+    /// What `captureExports` answers.
+    var locations: [CaptureExportLocation] = []
+    /// When set, `captureExports` waits here until `releaseLocations()`: a reply still in flight.
+    var holdsLocations = false
+    private var heldLocations: [CheckedContinuation<Void, Never>] = []
 
     func seed(
         connection: GoogleConnection? = nil, connectionError: (any Error)? = nil,
@@ -197,7 +202,16 @@ private actor FakeDrive: DriveExporting {
 
     func captureExports(captureId: String) async throws -> [CaptureExportLocation] {
         calls.append("locations:\(captureId)")
-        return []
+        if holdsLocations {
+            await withCheckedContinuation { heldLocations.append($0) }
+        }
+        return locations
+    }
+
+    func releaseLocations() {
+        holdsLocations = false
+        heldLocations.forEach { $0.resume() }
+        heldLocations = []
     }
 
     private static func start(_ id: String) -> GoogleAuthStart {
@@ -1343,6 +1357,43 @@ final class DriveSettingsModelTests: XCTestCase {
         XCTAssertEqual(library.exportLocations, .idle)
     }
 
+    private static let docLocation = CaptureExportLocation(
+        folder: F.ref("d_old", "Old account"), driveFolderId: "d_old",
+        docUrl: URL(string: "https://docs.example/old")!, exportedAt: Date(timeIntervalSince1970: 0)
+    )
+
+    /// The Mac's account or Drive changed: the open lecture's "In Drive" line belonged to the
+    /// account before, so reopening Export for the same lecture must not show its folder or Doc.
+    func testAnAccountChangeForgetsTheOpenLecturesDriveLocations() async {
+        let drive = FakeDrive()
+        await drive.seedLocations([Self.docLocation])
+        let library = LibraryModel(reader: { FakeLibrary() }, drive: { drive })
+        await library.select(captureId: "c1")
+        await library.refreshExportLocations()
+        XCTAssertEqual(library.exportLocations, .loaded([Self.docLocation]))
+
+        library.driveAccountChanged()
+        XCTAssertEqual(library.exportLocations, .idle)
+    }
+
+    /// A reply asked for under the account before arrives after the change: the same lecture is
+    /// still selected, but the answer is the old account's and is dropped.
+    func testALateReplyFromTheAccountBeforeIsNotPublished() async {
+        let drive = FakeDrive()
+        await drive.seedLocations([Self.docLocation], held: true)
+        let library = LibraryModel(reader: { FakeLibrary() }, drive: { drive })
+        await library.select(captureId: "c1")
+
+        let inFlight = Task { await library.refreshExportLocations() }
+        while await drive.calls.isEmpty { await Task.yield() }
+        library.driveAccountChanged()
+        await drive.releaseLocations()
+        await inFlight.value
+
+        XCTAssertEqual(library.selectedCaptureId, "c1")
+        XCTAssertEqual(library.exportLocations, .idle)
+    }
+
     /// A reader that is not also a Drive client (every library test's fake) leaves Drive out.
     func testALibraryWithNoDriveClientSaysTheMacIsNotConnected() async {
         let library = LibraryModel(reader: { FakeLibrary() })
@@ -1356,4 +1407,8 @@ private extension FakeDrive {
     func seedActive(_ runs: [ExportRunSummary]) { active = runs }
     func seedFolders(_ folders: [DriveFolderRef]) { self.folders = folders }
     func seedFailingFolderReads() { failsFolderReads = true }
+    func seedLocations(_ locations: [CaptureExportLocation], held: Bool = false) {
+        self.locations = locations
+        holdsLocations = held
+    }
 }

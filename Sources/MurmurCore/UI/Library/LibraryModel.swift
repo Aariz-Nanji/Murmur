@@ -187,6 +187,10 @@ public final class LibraryModel {
     /// lectures costs no extra call for someone who never exports.
     public private(set) var exportLocations: Load<[CaptureExportLocation]> = .idle
 
+    /// Moves with `driveAccountChanged()`. A locations reply is published only if it is still the
+    /// same lecture *and* the same account it was asked for under.
+    @ObservationIgnored private var driveAccountGeneration = 0
+
     /// The Drive client, asked per call for the reason `reader` is.
     private let drive: @MainActor () -> (any DriveExporting)?
 
@@ -409,6 +413,14 @@ public final class LibraryModel {
 
     // MARK: - Google Drive
 
+    /// The Mac's account or its Google Drive changed (`DriveSettingsModel.accountGeneration`
+    /// moved). The open lecture's locations were the account before's, so they go, and a reply
+    /// asked for under that account is dropped when it arrives.
+    public func driveAccountChanged() {
+        driveAccountGeneration += 1
+        exportLocations = .idle
+    }
+
     /// The open lecture's Drive locations. What the export popover calls when it opens, and again
     /// after an export finishes. Checked on arrival like every other fetch here.
     public func refreshExportLocations() async {
@@ -421,12 +433,13 @@ public final class LibraryModel {
             return
         }
         if !exportLocations.isLoaded { exportLocations = .loading }
+        let generation = driveAccountGeneration
         do {
             let locations = try await drive.captureExports(captureId: captureId)
-            guard selectedCaptureId == captureId else { return }
+            guard selectedCaptureId == captureId, driveAccountGeneration == generation else { return }
             exportLocations = .loaded(locations)
         } catch {
-            guard selectedCaptureId == captureId else { return }
+            guard selectedCaptureId == captureId, driveAccountGeneration == generation else { return }
             exportLocations = .failed(Self.message(for: error))
         }
     }
