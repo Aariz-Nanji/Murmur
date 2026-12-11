@@ -296,15 +296,10 @@ struct HomeGrid: View {
                 .frame(maxWidth: 520)
 
                 HStack(alignment: .top, spacing: 12) {
-                    firstRunTile(
-                        LibraryStateText.firstRunOffer, systemImage: "video",
-                        fill: LibraryPalette.fill(.slate), well: LibraryPalette.sidebar,
-                        ink: LibraryPalette.inkOnCard)
-                    // No red dot: red is only ever a recording that is running.
-                    firstRunTile(
-                        LibraryStateText.firstRunManual, systemImage: "record.circle",
-                        fill: LibraryPalette.raised, well: LibraryPalette.control,
-                        ink: LibraryPalette.textBody)
+                    firstRunTip(LibraryStateText.firstRunOffer, systemImage: "video")
+                    // No red dot and no pastel fill: pastels belong strictly to lectures and
+                    // folders, and neutral rows never read as clickable buttons.
+                    firstRunTip(LibraryStateText.firstRunManual, systemImage: "record.circle")
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 620)
@@ -318,34 +313,30 @@ struct HomeGrid: View {
                         style: StrokeStyle(lineWidth: LibraryMetrics.outlineWidth, dash: LibraryMetrics.dash)
                     )
             )
-
-            Text(verbatim: HomePaneText.footer)
-                .pastelText(PastelType.statusLine)
-                .foregroundStyle(LibraryPalette.textTertiary)
         }
         .frame(maxHeight: .infinity)
     }
 
-    private func firstRunTile(
-        _ text: String, systemImage: String, fill: Color, well: Color, ink: Color
-    ) -> some View {
-        HStack(alignment: .center, spacing: 14) {
+    private func firstRunTip(_ text: String, systemImage: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: systemImage)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(LibraryPalette.textPrimary)
-                .frame(width: 40, height: 40)
-                .background(
-                    RoundedRectangle(cornerRadius: LibraryMetrics.radiusSmallButton, style: .continuous).fill(well))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(LibraryPalette.textSecondary)
+                .frame(width: 20, height: 22)
                 .accessibilityHidden(true)
             Text(verbatim: text)
                 .pastelText(PastelType.cardSummary)
-                .foregroundStyle(ink)
+                .foregroundStyle(LibraryPalette.textBody)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous).fill(fill))
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                .fill(LibraryPalette.raised)
+        )
     }
 
     // MARK: - Failure

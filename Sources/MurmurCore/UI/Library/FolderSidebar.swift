@@ -36,6 +36,7 @@ struct FolderSidebar: View {
     var onExportFolder: (String) -> Void = { _ in }
 
     @FocusState private var focusedRow: String?
+    @FocusState private var isExportFooterFocused: Bool
 
     /// 13/18 semibold and 12/17: the rimmed card that stands in for a folder list that did not
     /// load. 13/19 for the line under an empty list.
@@ -228,7 +229,7 @@ struct FolderSidebar: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: status.title)
                     .pastelText(PastelType.sidebarHeading)
-                    .foregroundStyle(LibraryPalette.textPrimary)
+                    .foregroundStyle(status.isReady ? LibraryPalette.textSecondary : LibraryPalette.textPrimary)
                     .lineLimit(1)
                 Text(verbatim: status.detail)
                     .pastelText(Self.statusDetail)
@@ -237,10 +238,11 @@ struct FolderSidebar: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(10)
+        .padding(.horizontal, status.isReady ? LibraryMetrics.sidebarRowInset : 10)
+        .padding(.vertical, status.isReady ? 6 : 10)
         .background(
             RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
-                .fill(LibraryPalette.raised)
+                .fill(status.isReady ? .clear : LibraryPalette.raised)
         )
         .padding(.horizontal, LibraryMetrics.sidebarInset)
         .padding(.bottom, 16)
@@ -279,9 +281,19 @@ struct FolderSidebar: View {
                 RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
                     .fill(LibraryPalette.raised)
             )
+            .overlay {
+                RoundedRectangle(cornerRadius: LibraryMetrics.radiusCard, style: .continuous)
+                    .strokeBorder(LibraryPalette.textPrimary, lineWidth: 2)
+                    .opacity(isExportFooterFocused ? 1 : 0)
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusable()
+        .focused($isExportFooterFocused)
+        .focusEffectDisabled()
+        .onKeyPress(.space) { onExportFooter(); return .handled }
+        .onKeyPress(.return) { onExportFooter(); return .handled }
         .padding(.horizontal, LibraryMetrics.sidebarInset)
         .padding(.top, 10)
         .padding(.bottom, 8)
