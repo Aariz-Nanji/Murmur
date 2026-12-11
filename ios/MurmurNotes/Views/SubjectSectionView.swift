@@ -19,6 +19,7 @@ struct SubjectSectionView: View {
     @Environment(\.murmurTheme) private var theme
     @Environment(\.noteTint) private var tint
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.currentMatch) private var currentMatch
 
     /// Short pastel record sections drawn in Paper 07's 2-column grid (collapsing to 1 column at
     /// accessibility Dynamic Type or when an individual card is long).
@@ -71,7 +72,7 @@ struct SubjectSectionView: View {
             switch section.items[index] {
             case .text(let line):
                 if let query = activeQuery {
-                    return AnyView(highlightedBullet(line, query: query))
+                    return AnyView(highlightedBullet(line, query: query, key: key(index, 0)))
                 }
                 return AnyView(NoteBullet(line))
             case .record(let fields):
@@ -79,14 +80,14 @@ struct SubjectSectionView: View {
                     card(fields[field], asTitle: field == 0 && titlesItsFirstField)
                 }
                 if let query = activeQuery {
-                    return AnyView(highlightedRecordCard(fields: cardFields, query: query))
+                    return AnyView(highlightedRecordCard(fields: cardFields, query: query, itemIndex: index))
                 }
                 return AnyView(NoteRecordCard(fields: cardFields))
             }
         }()
 
         if let prefix = sectionScrollPrefix {
-            content.id("\(prefix)-item-\(index)")
+            content.modifier(MatchAnchor(anchor: CaptureDetailView.itemAnchor(prefix, index)))
         } else {
             content
         }
@@ -97,14 +98,23 @@ struct SubjectSectionView: View {
         return highlightQuery
     }
 
-    private func highlightedBullet(_ text: String, query: String) -> some View {
+    /// The search key of field `part` of item `index`, as `CaptureDetailView.searchFields` names it.
+    private func key(_ index: Int, _ part: Int) -> String {
+        CaptureDetailView.key(CaptureDetailView.itemAnchor(sectionScrollPrefix ?? "", index), part)
+    }
+
+    private func highlightedBullet(_ text: String, query: String, key: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                 .fill(theme.palette.fill(for: tint))
                 .frame(width: 6, height: 6)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
                 .accessibilityHidden(true)
-            Text(Self.attributed(text, query: query, style: .body, typeSize: typeSize, emphasis: theme.palette.fill(for: tint)))
+            Text(Self.attributed(
+                text, query: query, style: .body, typeSize: typeSize, emphasis: theme.palette.fill(for: tint),
+                current: Self.currentOccurrence(for: key, in: currentMatch),
+                currentFill: theme.palette.fill(for: tint), currentInk: theme.palette.inkOnCard
+            ))
                 .murmurText(.body)
                 .foregroundStyle(theme.palette.inkBody)
                 .fixedSize(horizontal: false, vertical: true)
@@ -112,7 +122,7 @@ struct SubjectSectionView: View {
         }
     }
 
-    private func highlightedRecordCard(fields: [NoteRecordCard.Field], query: String) -> some View {
+    private func highlightedRecordCard(fields: [NoteRecordCard.Field], query: String, itemIndex: Int) -> some View {
         let palette = theme.palette
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(fields.indices, id: \.self) { index in
@@ -124,7 +134,11 @@ struct SubjectSectionView: View {
                             .murmurText(.micro)
                             .foregroundStyle(palette.mutedInk(on: tint))
                     }
-                    Text(Self.attributed(field.value, query: query, style: style, typeSize: typeSize, emphasis: palette.inkOnCard, underline: true))
+                    Text(Self.attributed(
+                        field.value, query: query, style: style, typeSize: typeSize, emphasis: palette.inkOnCard, underline: true,
+                        current: Self.currentOccurrence(for: key(itemIndex, index), in: currentMatch),
+                        currentFill: palette.ground, currentInk: palette.ink
+                    ))
                         .murmurText(style)
                         .foregroundStyle(field.isQuiet ? palette.mutedInk(on: tint) : palette.inkOnCard)
                         .fixedSize(horizontal: false, vertical: true)
@@ -146,26 +160,36 @@ struct SubjectSectionView: View {
         style: MurmurTextStyle,
         typeSize: DynamicTypeSize,
         emphasis: Color,
-        underline: Bool = false
+        underline: Bool = false,
+        current: Int? = nil,
+        currentFill: Color? = nil,
+        currentInk: Color? = nil
     ) -> AttributedString {
         var attributed = AttributedString(text)
         let size = style.scaledSize(for: typeSize)
         let bold = Font(MurmurFontFace.semibold.uiFont(fixedSize: size))
-        var searchStart = text.startIndex
-        while query.count >= 2,
-              let range = text.range(
-                of: query, options: [.caseInsensitive, .diacriticInsensitive],
-                range: searchStart..<text.endIndex
-              ) {
-            if let lower = AttributedString.Index(range.lowerBound, within: attributed),
-               let upper = AttributedString.Index(range.upperBound, within: attributed) {
-                attributed[lower..<upper].font = bold
+        // The same ranges the match bar counts, so "2 of 5" and the filled word agree.
+        for (occurrence, range) in DetailSearch.ranges(of: query, in: text).enumerated() {
+            guard let lower = AttributedString.Index(range.lowerBound, within: attributed),
+                  let upper = AttributedString.Index(range.upperBound, within: attributed) else { continue }
+            attributed[lower..<upper].font = bold
+            if occurrence == current {
+                // The current match: filled, not only coloured, so it is findable among the rest.
+                attributed[lower..<upper].foregroundColor = currentInk ?? emphasis
+                attributed[lower..<upper].backgroundColor = currentFill
+                attributed[lower..<upper].underlineStyle = .single
+            } else {
                 attributed[lower..<upper].foregroundColor = emphasis
                 if underline { attributed[lower..<upper].underlineStyle = .single }
             }
-            searchStart = range.upperBound
         }
         return attributed
+    }
+
+    /// Which occurrence in the text named `key` is the current match, if any.
+    static func currentOccurrence(for key: String, in match: CurrentMatch?) -> Int? {
+        guard let match, match.hit.key == key else { return nil }
+        return match.hit.occurrence
     }
 
     /// Whether the first field of a record may stand as its unlabelled title.

@@ -56,11 +56,24 @@ struct CaptureDetailView: View {
 
     /// When opened from Search, highlights and navigates matches across the note and transcript.
     @State private var activeSearchQuery: String?
+    /// The current match: one occurrence in one text, so two hits in a row are two places.
+    @State private var currentHit: DetailSearch.Hit?
     @State private var currentMatchIndex = 0
-    @State private var didInitialSearchScroll = false
+    /// Done once there is a match to jump to, not when the lecture first loads.
+    @State private var initialJump = InitialMatchJump()
 
-    /// Set when tapping a `MarkQuoteCard` to jump to that moment in the transcript.
-    @State private var scrollToTranscriptSegment: Int?
+    /// The row a jump is taking the reader to. A new request replaces (and cancels) the last.
+    @State private var scrollRequest: ScrollRequest?
+    /// Where the current match's row is in the scroll view, once laid out, and the viewport's
+    /// height: a lazily built row can land off screen on the first scroll, and is scrolled to
+    /// again when its real frame arrives.
+    @State private var currentRowFrame: CGRect?
+    @State private var viewportHeight: CGFloat = 0
+    @State private var scrollCorrections = 0
+    @State private var isScrollSettled = true
+
+    /// "This version": the model and date behind the notes, from More.
+    @State private var isShowingVersion = false
 
     /// While processing, shows a 3-segment transcript preview until the reader taps "Read the whole transcript".
     @State private var showsFullTranscriptWhileProcessing = false
@@ -73,6 +86,13 @@ struct CaptureDetailView: View {
         case transcript = "Transcript"
         case marks = "Marks"
     }
+
+    struct ScrollRequest: Equatable {
+        let anchor: String
+        let token = UUID()
+    }
+
+    nonisolated static let scrollSpace = "capture-detail-scroll"
 
     #if DEBUG
     /// Sample contents for the debug gallery and the design screenshots. Nil in the app; when set,
@@ -124,6 +144,7 @@ struct CaptureDetailView: View {
                 }
             }
             .modifier(presentations)
+            .sheet(isPresented: $isShowingVersion) { versionSheet }
     }
 
     private var screen: some View {
@@ -132,8 +153,8 @@ struct CaptureDetailView: View {
                 controlRow
                     .padding(.bottom, 6)
 
-                if let query = activeSearchQuery, let detail {
-                    searchMatchBar(query: query, detail: detail, proxy: proxy)
+                if let query = activeSearchQuery, detail != nil {
+                    searchMatchBar(query: query)
                         .padding(.horizontal, PastelMetrics.screenMargin)
                         .padding(.bottom, 8)
                 }
@@ -165,38 +186,37 @@ struct CaptureDetailView: View {
                 .scrollIndicators(.hidden)
                 // Notes arrive minutes after they are asked for, so there has to be a way to look again.
                 .refreshable { await reload() }
+                .coordinateSpace(name: Self.scrollSpace)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+                // Jumps: the tab switch commits first, then one scroll; a newer request cancels
+                // this one. No fixed delays, so two quick taps can't race each other.
+                .task(id: scrollRequest) {
+                    guard let request = scrollRequest else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(request.anchor, anchor: .center)
+                }
+                // Layout-driven correction: a row a lazy stack built only during the scroll can
+                // land off screen; scroll again once its real frame is known.
+                .onChange(of: currentRowFrame) { _, frame in
+                    guard let frame, let request = scrollRequest, !isScrollSettled,
+                          request.anchor == currentHit?.anchor, viewportHeight > 0 else { return }
+                    if frame.maxY > 0 && frame.minY < viewportHeight {
+                        isScrollSettled = true
+                    } else if scrollCorrections < 3 {
+                        scrollCorrections += 1
+                        proxy.scrollTo(request.anchor, anchor: .center)
+                    } else {
+                        isScrollSettled = true
+                    }
+                }
             }
             .background(palette.ground.ignoresSafeArea())
-            .onChange(of: detail != nil) { _, hasDetail in
-                guard hasDetail, !didInitialSearchScroll, let query = activeSearchQuery, let detail else { return }
-                didInitialSearchScroll = true
-                let matches = searchMatches(for: query, in: detail)
-                if let first = matches.first {
-                    currentMatchIndex = 0
-                    jump(to: first, proxy: proxy)
-                }
-            }
-            .onAppear {
-                if !didInitialSearchScroll, let query = activeSearchQuery, let detail {
-                    didInitialSearchScroll = true
-                    let matches = searchMatches(for: query, in: detail)
-                    if let first = matches.first {
-                        currentMatchIndex = 0
-                        jump(to: first, proxy: proxy)
-                    }
-                }
-            }
-            .onChange(of: scrollToTranscriptSegment) { _, target in
-                guard let target else { return }
-                section = .transcript
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(60))
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo("transcript-segment-\(target)", anchor: .center)
-                    }
-                    scrollToTranscriptSegment = nil
-                }
-            }
+            .environment(\.currentMatch, currentMatchContext)
+            // Matches are recomputed whenever the lecture is (a refresh, a new version, a
+            // transcript that arrived late): the current one is kept by place, and the first
+            // jump happens as soon as there is a match.
+            .onChange(of: searchHits, initial: true) { _, hits in reconcileHits(hits) }
         }
     }
 
@@ -210,7 +230,7 @@ struct CaptureDetailView: View {
             if isLoading && detail != nil {
                 ProgressView().tint(palette.inkMuted)
             }
-            if let detail, detail.latestNotes != nil {
+            if let detail, detail.latestNotes != nil || hasTranscript(detail) {
                 shareMenu(detail)
             }
             editMenu
@@ -221,9 +241,12 @@ struct CaptureDetailView: View {
 
     private func shareMenu(_ detail: CaptureDetail) -> some View {
         Menu {
-            ShareLink(item: shareableNotesText(detail)) {
-                Label("Share notes…", systemImage: "square.and.arrow.up")
+            if detail.latestNotes != nil {
+                ShareLink(item: shareableNotesText(detail)) {
+                    Label("Share notes…", systemImage: "square.and.arrow.up")
+                }
             }
+            // A transcript-only lecture exports too: the server sends its transcript.
             Button {
                 isExportingToDrive = true
             } label: {
@@ -330,6 +353,15 @@ struct CaptureDetailView: View {
             processingPanel(strip, detail: detail)
             processingTranscriptSection(detail)
                 .padding(.top, 24)
+            // There are no tabs while the lecture is on its way, so every mark is listed here.
+            if !detail.bookmarks.isEmpty {
+                VStack(alignment: .leading, spacing: 18) {
+                    NoteSectionHeader(title: "Marks (\(detail.bookmarks.count))")
+                    markCards(detail)
+                }
+                .padding(.horizontal, PastelMetrics.screenMargin)
+                .padding(.top, 28)
+            }
 
         case .failed(let strip, let chip, let glyph):
             stagePanel(strip)
@@ -379,9 +411,10 @@ struct CaptureDetailView: View {
                     transcriptRowView(
                         time: CaptureCardText.timestamp(ms: segment.startMs),
                         text: segment.text,
-                        isMarked: marked.contains(index)
+                        isMarked: marked.contains(index),
+                        anchor: Self.segmentAnchor(index)
                     )
-                    .id("transcript-segment-\(index)")
+                    .modifier(MatchAnchor(anchor: Self.segmentAnchor(index)))
                 }
 
                 if !showsFullTranscriptWhileProcessing && transcript.segments.count > visibleCount {
@@ -714,21 +747,25 @@ struct CaptureDetailView: View {
     ///
     /// Exhaustive over `NoteSections.Section` and with no `default`, so adding a seventh typed
     /// section is a compile error here rather than a section that silently never appears.
+    ///
+    /// Every row's anchor and every text's key here match `searchFields(in:)` exactly: that is
+    /// what lets the match bar's "2 of 5" scroll to, and mark, the right occurrence.
     @ViewBuilder
     private func noteSection(_ section: NoteSections.Section, sectionIndex: Int) -> some View {
-        let prefix = "note-section-\(sectionIndex)"
+        let prefix = Self.sectionAnchor(sectionIndex)
         switch section {
         case .summary(let text):
             NoteSection("Summary") {
-                bodyTextView(text)
-                    .id(prefix)
+                bodyTextView(text, key: Self.key(prefix, 0))
+                    .modifier(MatchAnchor(anchor: prefix))
             }
 
         case .keyPoints(let points):
             NoteSection("Key points") {
                 ForEach(points.indices, id: \.self) { index in
-                    bulletView(points[index])
-                        .id("\(prefix)-item-\(index)")
+                    let anchor = Self.itemAnchor(prefix, index)
+                    bulletView(points[index], key: Self.key(anchor, 0))
+                        .modifier(MatchAnchor(anchor: anchor))
                 }
             }
 
@@ -736,8 +773,9 @@ struct CaptureDetailView: View {
             NoteSection("Outline") {
                 VStack(alignment: .leading, spacing: 18) {
                     ForEach(outline.indices, id: \.self) { index in
-                        outlineRow(outline[index])
-                            .id("\(prefix)-item-\(index)")
+                        let anchor = Self.itemAnchor(prefix, index)
+                        outlineRow(outline[index], anchor: anchor)
+                            .modifier(MatchAnchor(anchor: anchor))
                     }
                 }
             }
@@ -746,8 +784,9 @@ struct CaptureDetailView: View {
             NoteSection("Action items") {
                 ForEach(actions.indices, id: \.self) { index in
                     let item = actions[index]
+                    let anchor = Self.itemAnchor(prefix, index)
                     VStack(alignment: .leading, spacing: 2) {
-                        bulletView(item.text)
+                        bulletView(item.text, key: Self.key(anchor, 0))
                         if let owner = item.owner {
                             Text(owner)
                                 .murmurText(.captionMuted)
@@ -755,7 +794,7 @@ struct CaptureDetailView: View {
                                 .padding(.leading, 18)
                         }
                     }
-                    .id("\(prefix)-item-\(index)")
+                    .modifier(MatchAnchor(anchor: anchor))
                 }
             }
 
@@ -765,22 +804,24 @@ struct CaptureDetailView: View {
                     MasonryLayout(columns: 2, spacing: PastelMetrics.cardGap) {
                         ForEach(definitions.indices, id: \.self) { index in
                             let def = definitions[index]
+                            let anchor = Self.itemAnchor(prefix, index)
                             recordCardView(fields: [
                                 .init(value: def.term, isTitle: true),
                                 .init(value: def.definition),
-                            ])
-                            .id("\(prefix)-item-\(index)")
+                            ], anchor: anchor)
+                            .modifier(MatchAnchor(anchor: anchor))
                             .masonrySpansAllColumns(def.term.count + def.definition.count > 140 || def.definition.contains("\n"))
                         }
                     }
                 } else {
                     ForEach(definitions.indices, id: \.self) { index in
                         let def = definitions[index]
+                        let anchor = Self.itemAnchor(prefix, index)
                         recordCardView(fields: [
                             .init(value: def.term, isTitle: true),
                             .init(value: def.definition),
-                        ])
-                        .id("\(prefix)-item-\(index)")
+                        ], anchor: anchor)
+                        .modifier(MatchAnchor(anchor: anchor))
                     }
                 }
             }
@@ -788,11 +829,12 @@ struct CaptureDetailView: View {
         case .examQuestions(let questions):
             NoteSection("Practice questions") {
                 ForEach(questions.indices, id: \.self) { index in
+                    let anchor = Self.itemAnchor(prefix, index)
                     recordCardView(fields: [
                         .init(value: questions[index].question, isTitle: true),
                         .init(label: "Answer", value: questions[index].answer),
-                    ])
-                    .id("\(prefix)-item-\(index)")
+                    ], anchor: anchor)
+                    .modifier(MatchAnchor(anchor: anchor))
                 }
             }
 
@@ -805,13 +847,23 @@ struct CaptureDetailView: View {
         }
     }
 
+    /// Text on charcoal with every occurrence emphasised in the pastel, and the current one
+    /// filled; on a pastel card the emphasis is ink and the current one is a charcoal fill.
+    private func searchText(_ text: String, query: String, key: String, style: MurmurTextStyle, onCard: Bool) -> AttributedString {
+        SubjectSectionView.attributed(
+            text, query: query, style: style, typeSize: typeSize,
+            emphasis: onCard ? palette.inkOnCard : palette.fill(for: tint),
+            underline: onCard,
+            current: SubjectSectionView.currentOccurrence(for: key, in: currentMatchContext),
+            currentFill: onCard ? palette.ground : palette.fill(for: tint),
+            currentInk: onCard ? palette.ink : palette.inkOnCard
+        )
+    }
+
     @ViewBuilder
-    private func bodyTextView(_ text: String) -> some View {
+    private func bodyTextView(_ text: String, key: String) -> some View {
         if let query = activeSearchQuery {
-            Text(SubjectSectionView.attributed(
-                text, query: query, style: .body, typeSize: typeSize,
-                emphasis: palette.fill(for: tint)
-            ))
+            Text(searchText(text, query: query, key: key, style: .body, onCard: false))
             .murmurText(.body)
             .foregroundStyle(palette.inkBody)
             .fixedSize(horizontal: false, vertical: true)
@@ -822,7 +874,7 @@ struct CaptureDetailView: View {
     }
 
     @ViewBuilder
-    private func bulletView(_ text: String) -> some View {
+    private func bulletView(_ text: String, key: String) -> some View {
         if activeSearchQuery != nil {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
@@ -830,7 +882,7 @@ struct CaptureDetailView: View {
                     .frame(width: 6, height: 6)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
                     .accessibilityHidden(true)
-                bodyTextView(text)
+                bodyTextView(text, key: key)
             }
         } else {
             NoteBullet(text)
@@ -838,7 +890,7 @@ struct CaptureDetailView: View {
     }
 
     @ViewBuilder
-    private func recordCardView(fields: [NoteRecordCard.Field]) -> some View {
+    private func recordCardView(fields: [NoteRecordCard.Field], anchor: String) -> some View {
         if let query = activeSearchQuery {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(fields.indices, id: \.self) { index in
@@ -850,10 +902,7 @@ struct CaptureDetailView: View {
                                 .murmurText(.micro)
                                 .foregroundStyle(palette.mutedInk(on: tint))
                         }
-                        Text(SubjectSectionView.attributed(
-                            field.value, query: query, style: style, typeSize: typeSize,
-                            emphasis: palette.inkOnCard, underline: true
-                        ))
+                        Text(searchText(field.value, query: query, key: Self.key(anchor, index), style: style, onCard: true))
                         .murmurText(style)
                         .foregroundStyle(field.isQuiet ? palette.mutedInk(on: tint) : palette.inkOnCard)
                         .fixedSize(horizontal: false, vertical: true)
@@ -875,15 +924,12 @@ struct CaptureDetailView: View {
     /// An outline heading with its time in the pastel — the one thing in the notes that can be
     /// checked against the transcript without reading both end to end. A heading timed at 00:00
     /// is a visible sign the outline is not grounded.
-    private func outlineRow(_ item: NoteSections.OutlineItem) -> some View {
+    private func outlineRow(_ item: NoteSections.OutlineItem, anchor: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Group {
                     if let query = activeSearchQuery {
-                        Text(SubjectSectionView.attributed(
-                            item.heading, query: query, style: .rowSelected,
-                            typeSize: typeSize, emphasis: palette.fill(for: tint)
-                        ))
+                        Text(searchText(item.heading, query: query, key: Self.key(anchor, 0), style: .rowSelected, onCard: false))
                     } else {
                         Text(item.heading)
                     }
@@ -899,7 +945,7 @@ struct CaptureDetailView: View {
                 }
             }
             ForEach(item.points.indices, id: \.self) { index in
-                bulletView(item.points[index])
+                bulletView(item.points[index], key: Self.key(anchor, index + 1))
             }
         }
     }
@@ -914,6 +960,7 @@ struct CaptureDetailView: View {
             Text(summaryText)
                 .murmurText(.footnote)
                 .foregroundStyle(palette.inkFaint)
+                .accessibilityHint("Which model wrote it is under More, This version")
             if let regenerationNotice {
                 Text(regenerationNotice)
                     .murmurText(.footnote)
@@ -1004,7 +1051,7 @@ struct CaptureDetailView: View {
         )
         if let segIndex = segmentIndex(at: mark.atMs, in: detail) {
             Button {
-                scrollToTranscriptSegment = segIndex
+                jumpToSegment(segIndex)
             } label: {
                 card
             }
@@ -1056,9 +1103,10 @@ struct CaptureDetailView: View {
                     transcriptRowView(
                         time: CaptureCardText.timestamp(ms: segment.startMs),
                         text: segment.text,
-                        isMarked: marked.contains(index)
+                        isMarked: marked.contains(index),
+                        anchor: Self.segmentAnchor(index)
                     )
-                    .id("transcript-segment-\(index)")
+                    .modifier(MatchAnchor(anchor: Self.segmentAnchor(index)))
                 }
             }
             .padding(.horizontal, PastelMetrics.screenMargin)
@@ -1072,7 +1120,7 @@ struct CaptureDetailView: View {
     }
 
     @ViewBuilder
-    private func transcriptRowView(time: String, text: String, isMarked: Bool) -> some View {
+    private func transcriptRowView(time: String, text: String, isMarked: Bool, anchor: String) -> some View {
         if let query = activeSearchQuery {
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -1091,10 +1139,7 @@ struct CaptureDetailView: View {
                 }
                 .frame(minWidth: typeSize.isAccessibilitySize ? nil : 48, alignment: .leading)
 
-                Text(SubjectSectionView.attributed(
-                    text, query: query, style: .body, typeSize: typeSize,
-                    emphasis: palette.fill(for: tint)
-                ))
+                Text(searchText(text, query: query, key: Self.key(anchor, 0), style: .body, onCard: false))
                 .murmurText(.body)
                 .foregroundStyle(palette.inkBody)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1156,155 +1201,187 @@ struct CaptureDetailView: View {
 
     // MARK: - Search match bar (Paper S3)
 
-    private struct DetailMatch: Equatable {
-        let tab: Section
-        let scrollID: String
-    }
+    /// "2 of 5 matches for “eigen”", previous, next and Done. At accessibility sizes the words get
+    /// their own line above the controls instead of being cut off, and the controls sit 8pt apart.
+    private func searchMatchBar(query: String) -> some View {
+        let hits = searchHits
+        let titleMatched = title.range(of: query, options: DetailSearch.options) != nil
+        let index = hits.isEmpty ? nil : min(currentMatchIndex, hits.count - 1)
+        let status = DetailSearch.status(query: query, index: index, count: hits.count, titleMatched: titleMatched)
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
 
-    private func searchMatchBar(query: String, detail: CaptureDetail, proxy: ScrollViewProxy) -> some View {
-        let matches = searchMatches(for: query, in: detail)
-        let titleMatched = title.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-        let safeIndex = matches.isEmpty ? 0 : min(currentMatchIndex, matches.count - 1)
-        let labelText: String = {
-            if !matches.isEmpty {
-                let word = matches.count == 1 ? "match" : "matches"
-                return "\(safeIndex + 1) of \(matches.count) \(word) for “\(query)”"
-            }
-            if titleMatched {
-                return "Title matches “\(query)”"
-            }
-            return "No matches for “\(query)”"
-        }()
-
-        return HStack(spacing: 4) {
-            Text(labelText)
+        return layout {
+            Text(status)
                 .murmurText(.captionMutedTabular)
                 .foregroundStyle(palette.ink)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 14)
+                .padding(.top, stacked ? 12 : 0)
+                .accessibilityAddTraits(.updatesFrequently)
 
-            if matches.count > 1 {
+            HStack(spacing: 8) {
+                if hits.count > 1 {
+                    matchStepButton(systemImage: "chevron.up", label: "Previous match") {
+                        go(to: DetailSearch.previous(before: currentMatchIndex, count: hits.count), in: hits, announce: true)
+                    }
+                    matchStepButton(systemImage: "chevron.down", label: "Next match") {
+                        go(to: DetailSearch.next(after: currentMatchIndex, count: hits.count), in: hits, announce: true)
+                    }
+                }
+                if stacked { Spacer(minLength: 0) }
                 Button {
-                    let next = (safeIndex - 1 + matches.count) % matches.count
-                    currentMatchIndex = next
-                    jump(to: matches[next], proxy: proxy)
+                    activeSearchQuery = nil
                 } label: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .frame(width: 44, height: 44)
+                    // The hit frame is the label's, so the whole 44pt area answers the tap.
+                    Text("Done")
+                        .murmurText(.button)
+                        .foregroundStyle(palette.fill(for: tint))
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Previous match")
-
-                Button {
-                    let next = (safeIndex + 1) % matches.count
-                    currentMatchIndex = next
-                    jump(to: matches[next], proxy: proxy)
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.ink)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Next match")
+                .accessibilityHint("Stops highlighting matches")
             }
-
-            Button("Done") {
-                activeSearchQuery = nil
-            }
-            .murmurText(.button)
-            .foregroundStyle(palette.fill(for: tint))
-            .padding(.horizontal, 12)
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
-            .buttonStyle(.plain)
+            .padding(.leading, stacked ? 6 : 0)
         }
         .background(
             palette.control,
             in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
         )
+        .accessibilityElement(children: .contain)
     }
 
-    private func jump(to match: DetailMatch, proxy: ScrollViewProxy) {
-        let needsTabSwitch = section != match.tab
-        if needsTabSwitch {
-            section = match.tab
+    private func matchStepButton(systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(palette.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        if match.tab == .transcript {
-            showsFullTranscriptWhileProcessing = true
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    /// Make `hits[index]` current: switch to its tab, open the full transcript if it is there,
+    /// ask for one scroll, and tell VoiceOver where it landed.
+    private func go(to index: Int, in hits: [DetailSearch.Hit], announce: Bool) {
+        guard hits.indices.contains(index) else { return }
+        let hit = hits[index]
+        currentMatchIndex = index
+        currentHit = hit
+        let tab: Section = hit.tab == .notes ? .notes : .transcript
+        if section != tab { section = tab }
+        if hit.tab == .transcript { showsFullTranscriptWhileProcessing = true }
+        requestScroll(to: hit.anchor)
+        if announce {
+            AccessibilityNotification.Announcement(
+                DetailSearch.announcement(index: index, count: hits.count, tab: hit.tab)
+            ).post()
         }
+    }
+
+    /// A mark's moment in the transcript.
+    private func jumpToSegment(_ index: Int) {
+        section = .transcript
+        showsFullTranscriptWhileProcessing = true
+        requestScroll(to: Self.segmentAnchor(index))
+    }
+
+    private func requestScroll(to anchor: String) {
+        currentRowFrame = nil
+        scrollCorrections = 0
+        isScrollSettled = false
+        scrollRequest = ScrollRequest(anchor: anchor)
+        // The correction window closes on its own, so a reader scrolling away later is not pulled
+        // back. Replaced (and so cancelled) by the next request.
+        let token = scrollRequest?.token
         Task { @MainActor in
-            if needsTabSwitch {
-                try? await Task.sleep(for: .milliseconds(60))
-            }
-            withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(match.scrollID, anchor: .center)
-            }
+            try? await Task.sleep(for: .milliseconds(600))
+            if scrollRequest?.token == token { isScrollSettled = true }
         }
     }
 
-    private func searchMatches(for query: String, in detail: CaptureDetail) -> [DetailMatch] {
-        guard query.count >= 2 else { return [] }
-        var found: [DetailMatch] = []
+    /// The hits were recomputed: keep the current one by place, and make the first jump as soon
+    /// as there is something to jump to.
+    private func reconcileHits(_ hits: [DetailSearch.Hit]) {
+        guard let index = DetailSearch.reconcile(current: currentHit, previousIndex: currentMatchIndex, in: hits) else {
+            currentHit = nil
+            currentMatchIndex = 0
+            return
+        }
+        if initialJump.shouldJump(hitCount: hits.count) {
+            go(to: index, in: hits, announce: false)
+        } else {
+            currentMatchIndex = index
+            currentHit = hits[index]
+        }
+    }
 
-        func appendHits(in text: String, tab: Section, scrollID: String) {
-            var start = text.startIndex
-            while let range = text.range(
-                of: query, options: [.caseInsensitive, .diacriticInsensitive],
-                range: start..<text.endIndex
-            ) {
-                found.append(DetailMatch(tab: tab, scrollID: scrollID))
-                start = range.upperBound
-            }
+    private var currentMatchContext: CurrentMatch? {
+        guard activeSearchQuery != nil, let currentHit else { return nil }
+        return CurrentMatch(hit: currentHit, frame: $currentRowFrame)
+    }
+
+    private var searchHits: [DetailSearch.Hit] {
+        guard let query = activeSearchQuery, let detail else { return [] }
+        return DetailSearch.hits(for: query, in: searchFields(in: detail))
+    }
+
+    // Anchors and keys, shared by the rows and `searchFields(in:)`.
+    static func sectionAnchor(_ index: Int) -> String { "note-section-\(index)" }
+    static func itemAnchor(_ prefix: String, _ index: Int) -> String { "\(prefix)-item-\(index)" }
+    static func segmentAnchor(_ index: Int) -> String { "transcript-segment-\(index)" }
+    static func key(_ anchor: String, _ part: Int) -> String { "\(anchor)#\(part)" }
+
+    /// Every searchable text, in reading order, with the same anchor and key its row draws with.
+    private func searchFields(in detail: CaptureDetail) -> [DetailSearch.Field] {
+        var fields: [DetailSearch.Field] = []
+        func add(_ text: String, _ anchor: String, _ part: Int, tab: DetailSearch.Tab = .notes) {
+            fields.append(DetailSearch.Field(tab: tab, anchor: anchor, key: Self.key(anchor, part), text: text))
         }
 
         if let note = detail.latestNotes {
-            let sections = note.sections.inReadingOrder
-            for (sectionIndex, noteSec) in sections.enumerated() {
-                let prefix = "note-section-\(sectionIndex)"
+            for (sectionIndex, noteSec) in note.sections.inReadingOrder.enumerated() {
+                let prefix = Self.sectionAnchor(sectionIndex)
                 switch noteSec {
                 case .summary(let text):
-                    appendHits(in: text, tab: .notes, scrollID: prefix)
+                    add(text, prefix, 0)
                 case .keyPoints(let points):
-                    for (idx, pt) in points.enumerated() {
-                        appendHits(in: pt, tab: .notes, scrollID: "\(prefix)-item-\(idx)")
-                    }
+                    for (idx, point) in points.enumerated() { add(point, Self.itemAnchor(prefix, idx), 0) }
                 case .outline(let items):
                     for (idx, item) in items.enumerated() {
-                        let id = "\(prefix)-item-\(idx)"
-                        appendHits(in: item.heading, tab: .notes, scrollID: id)
-                        for pt in item.points { appendHits(in: pt, tab: .notes, scrollID: id) }
+                        let anchor = Self.itemAnchor(prefix, idx)
+                        add(item.heading, anchor, 0)
+                        for (p, point) in item.points.enumerated() { add(point, anchor, p + 1) }
                     }
                 case .actionItems(let actions):
-                    for (idx, action) in actions.enumerated() {
-                        appendHits(in: action.text, tab: .notes, scrollID: "\(prefix)-item-\(idx)")
-                    }
+                    for (idx, action) in actions.enumerated() { add(action.text, Self.itemAnchor(prefix, idx), 0) }
                 case .definitions(let defs):
                     for (idx, def) in defs.enumerated() {
-                        let id = "\(prefix)-item-\(idx)"
-                        appendHits(in: def.term, tab: .notes, scrollID: id)
-                        appendHits(in: def.definition, tab: .notes, scrollID: id)
+                        let anchor = Self.itemAnchor(prefix, idx)
+                        add(def.term, anchor, 0)
+                        add(def.definition, anchor, 1)
                     }
-                case .examQuestions(let qs):
-                    for (idx, q) in qs.enumerated() {
-                        let id = "\(prefix)-item-\(idx)"
-                        appendHits(in: q.question, tab: .notes, scrollID: id)
-                        appendHits(in: q.answer, tab: .notes, scrollID: id)
+                case .examQuestions(let questions):
+                    for (idx, q) in questions.enumerated() {
+                        let anchor = Self.itemAnchor(prefix, idx)
+                        add(q.question, anchor, 0)
+                        add(q.answer, anchor, 1)
                     }
-                case .subject(let subj):
-                    for (idx, item) in subj.items.enumerated() {
-                        let id = "\(prefix)-item-\(idx)"
+                case .subject(let subject):
+                    for (idx, item) in subject.items.enumerated() {
+                        let anchor = Self.itemAnchor(prefix, idx)
                         switch item {
                         case .text(let line):
-                            appendHits(in: line, tab: .notes, scrollID: id)
-                        case .record(let fields):
-                            for field in fields { appendHits(in: field.value, tab: .notes, scrollID: id) }
+                            add(line, anchor, 0)
+                        case .record(let values):
+                            for (f, field) in values.enumerated() { add(field.value, anchor, f) }
                         }
                     }
                 }
@@ -1313,11 +1390,87 @@ struct CaptureDetailView: View {
 
         if let transcript = detail.transcript {
             for (idx, segment) in transcript.segments.enumerated() {
-                appendHits(in: segment.text, tab: .transcript, scrollID: "transcript-segment-\(idx)")
+                add(segment.text, Self.segmentAnchor(idx), 0, tab: .transcript)
             }
         }
+        return fields
+    }
 
-        return found
+    private func hasTranscript(_ detail: CaptureDetail) -> Bool {
+        !(detail.transcript?.segments.isEmpty ?? true)
+    }
+
+    // MARK: - This version
+
+    /// Which model wrote these notes, and how to ask for a better set.
+    ///
+    /// The model name is not trivia. Automatic generation and an explicit regeneration run on
+    /// different providers, and the backend records whichever model actually answered — so this is
+    /// the only way a reader can tell which of the two produced what they are looking at.
+    @ViewBuilder
+    private var versionSheet: some View {
+        if let detail, let note = detail.latestNotes {
+            DriveSheetBody(title: "This version") {
+                VStack(alignment: .leading, spacing: 12) {
+                    versionRow("Generated by", note.model)
+                    versionRow("Generated", note.generatedAt.formatted(date: .abbreviated, time: .shortened))
+                    if detail.notes.count > 1 {
+                        Text("\(detail.notes.count) versions kept. This is the newest.")
+                            .murmurText(.footnote)
+                            .foregroundStyle(palette.inkQuiet)
+                    }
+
+                    PastelButton(
+                        title: isRegenerating ? "Requesting…" : "Regenerate on a better model",
+                        systemImage: "sparkles", kind: .secondary, fullWidth: true
+                    ) {
+                        Task { await regenerate() }
+                    }
+                    // The server leaves an unfinished job alone, so the button's only possible
+                    // effect while one is in flight would be to say "already running".
+                    .disabled(isRegenerating || isGenerating(detail) || isOffline)
+
+                    // Said plainly because otherwise the button reads as destructive. It is not:
+                    // the regeneration is stored as an additional version.
+                    Text(regenerationNotice ?? regenerateCaption(for: detail))
+                        .murmurText(.footnote)
+                        .foregroundStyle(palette.inkQuiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    palette.groundRaised,
+                    in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
+                )
+                .padding(.horizontal, PastelMetrics.screenMargin)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationBackground(palette.ground)
+        }
+    }
+
+    /// A label and value on `raised`: `tertiary` and white, both ≥ 4.5:1 there.
+    private func versionRow(_ label: String, _ value: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(label).murmurText(.row).foregroundStyle(palette.ink)
+                Spacer(minLength: 8)
+                Text(value).murmurText(.row).foregroundStyle(palette.inkMuted)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).murmurText(.row).foregroundStyle(palette.ink)
+                Text(value).murmurText(.row).foregroundStyle(palette.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func regenerateCaption(for detail: CaptureDetail) -> String {
+        isGenerating(detail)
+            ? "Available again once the version in progress finishes."
+            : "Adds a new version on a different, stronger model. This one is kept either way."
     }
 
     // MARK: - Shareable plain-text notes
@@ -1406,6 +1559,14 @@ struct CaptureDetailView: View {
                 .disabled(isRegenerating || isGenerating(detail) || isOffline)
             }
 
+            if detail?.latestNotes != nil {
+                Button {
+                    isShowingVersion = true
+                } label: {
+                    Label("This version…", systemImage: "info.circle")
+                }
+            }
+
             if !driveLocations.isEmpty {
                 Divider()
                 openInDriveMenuItems
@@ -1447,6 +1608,7 @@ struct CaptureDetailView: View {
             folderId: folderId,
             folders: folders,
             driveLocations: driveLocations,
+            exportsTranscriptOnly: detail.map { $0.latestNotes == nil && hasTranscript($0) } ?? false,
             deletionWarning: deletionWarning,
             isExportingToDrive: $isExportingToDrive,
             isMovingToFolder: $isMovingToFolder,
@@ -1630,6 +1792,7 @@ private struct DetailPresentations: ViewModifier {
     let folderId: String?
     let folders: [Folder]
     let driveLocations: [CaptureExportLocation]
+    let exportsTranscriptOnly: Bool
     let deletionWarning: String
     @Binding var isExportingToDrive: Bool
     @Binding var isMovingToFolder: Bool
@@ -1654,7 +1817,8 @@ private struct DetailPresentations: ViewModifier {
                     captureId: summary.id,
                     folderId: folderId,
                     existing: driveLocations,
-                    onFinished: onExportFinished
+                    onFinished: onExportFinished,
+                    transcriptOnly: exportsTranscriptOnly
                 )
             }
             .sheet(isPresented: $isMovingToFolder, onDismiss: {
@@ -1726,3 +1890,36 @@ struct DetailPreview {
     var section: CaptureDetailView.Section = .notes
 }
 #endif
+
+// MARK: - The current search match
+
+/// The match the bar is on, for the rows that draw it: which occurrence to fill, and where to
+/// report the row's frame so a jump can check it landed.
+struct CurrentMatch {
+    let hit: DetailSearch.Hit
+    let frame: Binding<CGRect?>
+}
+
+extension EnvironmentValues {
+    @Entry var currentMatch: CurrentMatch? = nil
+}
+
+/// A row a search jump can scroll to. The current match's row says so to VoiceOver ("Current
+/// match") and reports its frame in the scroll view.
+struct MatchAnchor: ViewModifier {
+    let anchor: String
+
+    @Environment(\.currentMatch) private var current
+
+    func body(content: Content) -> some View {
+        let isCurrent = current?.hit.anchor == anchor
+        content
+            .id(anchor)
+            .accessibilityValue(isCurrent ? Text("Current match") : Text(""))
+            .onGeometryChange(for: CGRect?.self) { proxy in
+                isCurrent ? proxy.frame(in: .named(CaptureDetailView.scrollSpace)) : nil
+            } action: { frame in
+                if let frame { current?.frame.wrappedValue = frame }
+            }
+    }
+}

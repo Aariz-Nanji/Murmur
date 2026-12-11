@@ -17,6 +17,9 @@ struct SingleExportSheet: View {
     /// Where the lecture already is, from `GET /api/captures/:id/exports`.
     let existing: [CaptureExportLocation]
     let onFinished: () -> Void
+    /// The lecture has a transcript but no notes. The server exports such a lecture only with
+    /// its transcript, so the transcript is always included and the switch is not offered.
+    var transcriptOnly: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.murmurTheme) private var theme
@@ -67,19 +70,25 @@ struct SingleExportSheet: View {
                 value: DriveExportText.changeEllipsis,
                 showsChevron: true
             ) { isChoosingDestination = true }
-            DriveRowDivider()
-            Toggle(isOn: $includeTranscript) {
-                Text(DriveExportText.includeTranscripts)
-                    .murmurText(.row)
-                    .foregroundStyle(theme.palette.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+            if !transcriptOnly {
+                DriveRowDivider()
+                Toggle(isOn: $includeTranscript) {
+                    Text(DriveExportText.includeTranscripts)
+                        .murmurText(.row)
+                        .foregroundStyle(theme.palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .tint(theme.palette.accent)
+                .frame(minHeight: 44)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 16)
             }
-            .tint(theme.palette.accent)
-            .frame(minHeight: 44)
-            .padding(.vertical, 6)
-            .padding(.horizontal, 16)
         }
         .disabled(run?.isActive == true)
+
+        if transcriptOnly {
+            GroupFootnote("This lecture has no notes, so its transcript is exported.")
+        }
 
         if isAlreadyThere {
             GroupFootnote(DriveExportText.singleUpdatesInPlace)
@@ -138,7 +147,7 @@ struct SingleExportSheet: View {
         error = nil
         problem = nil
         let request = ExportRequest.single(
-            captureId: captureId, destination: override?.id, includeTranscript: includeTranscript
+            captureId: captureId, destination: override?.id, includeTranscript: includeTranscript || transcriptOnly
         )
         switch await center.start(request) {
         case .success(let id): runId = id
