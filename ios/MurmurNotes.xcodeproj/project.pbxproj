@@ -29,6 +29,9 @@
 		BT000008 /* BackgroundTranscriptionConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BT000007 /* BackgroundTranscriptionConfigTests.swift */; };
 		A1000018 /* NoteQueueNudger.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000017 /* NoteQueueNudger.swift */; };
 		A1000102 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000101 /* LibraryView.swift */; };
+		LL000003 /* LibraryLoadLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = LL000001 /* LibraryLoadLogic.swift */; };
+		LL000004 /* LibraryLoadLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = LL000001 /* LibraryLoadLogic.swift */; };
+		LL000005 /* LibraryLoadLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LL000002 /* LibraryLoadLogicTests.swift */; };
 		A1000104 /* RecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000103 /* RecordingView.swift */; };
 		A1000106 /* CaptureDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000105 /* CaptureDetailView.swift */; };
 		A1000108 /* EnrolmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000107 /* EnrolmentView.swift */; };
@@ -121,6 +124,8 @@
 		BT000007 /* BackgroundTranscriptionConfigTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundTranscriptionConfigTests.swift; sourceTree = "<group>"; };
 		A1000017 /* NoteQueueNudger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteQueueNudger.swift; sourceTree = "<group>"; };
 		A1000101 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		LL000001 /* LibraryLoadLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryLoadLogic.swift; sourceTree = "<group>"; };
+		LL000002 /* LibraryLoadLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryLoadLogicTests.swift; sourceTree = "<group>"; };
 		A1000103 /* RecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingView.swift; sourceTree = "<group>"; };
 		A1000105 /* CaptureDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDetailView.swift; sourceTree = "<group>"; };
 		A1000107 /* EnrolmentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnrolmentView.swift; sourceTree = "<group>"; };
@@ -258,6 +263,7 @@
 			children = (
 				DD00000D /* SearchView.swift */,
 				A1000101 /* LibraryView.swift */,
+				LL000001 /* LibraryLoadLogic.swift */,
 				A1000103 /* RecordingView.swift */,
 				A1000105 /* CaptureDetailView.swift */,
 				A1000107 /* EnrolmentView.swift */,
@@ -362,6 +368,7 @@
 			children = (
 				AB000020 /* RecordingToggleTests.swift */,
 				BT000007 /* BackgroundTranscriptionConfigTests.swift */,
+				LL000002 /* LibraryLoadLogicTests.swift */,
 			);
 			path = MurmurNotesTests;
 			sourceTree = "<group>";
@@ -518,6 +525,7 @@
 				BT000004 /* TranscriptionTaskID.swift in Sources */,
 				A1000018 /* NoteQueueNudger.swift in Sources */,
 				A1000102 /* LibraryView.swift in Sources */,
+				LL000003 /* LibraryLoadLogic.swift in Sources */,
 				A1000104 /* RecordingView.swift in Sources */,
 				A1000106 /* CaptureDetailView.swift in Sources */,
 				A1000108 /* EnrolmentView.swift in Sources */,
@@ -576,6 +584,8 @@
 				BT000005 /* TranscriptionTaskID.swift in Sources */,
 				BT000006 /* RecordingActivityAttributes.swift in Sources */,
 				BT000008 /* BackgroundTranscriptionConfigTests.swift in Sources */,
+				LL000004 /* LibraryLoadLogic.swift in Sources */,
+				LL000005 /* LibraryLoadLogicTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
