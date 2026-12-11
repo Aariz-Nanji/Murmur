@@ -72,6 +72,25 @@ public final class WindowPresenter: NSObject, NSWindowDelegate {
         }
     ) { LibraryWindow(model: WindowPresenter.libraryModel) }
 
+    /// The Library, opened on one lecture: a recent card in the menu-bar popover.
+    public static func showLibrary(selecting captureId: String) {
+        library.show()
+        Task { await open(captureId: captureId, in: libraryModel) }
+    }
+
+    /// Selects `captureId` in `model`, under All lectures unless the folder on screen already
+    /// lists it: a lecture drawn under a folder it is not in would be the window lying.
+    static func open(captureId: String, in model: LibraryModel) async {
+        let listed: Bool
+        if case .loaded(let captures) = model.captures {
+            listed = captures.contains { $0.id == captureId }
+        } else {
+            listed = false
+        }
+        if !listed { await model.select(.all) }
+        await model.select(captureId: captureId)
+    }
+
     private let title: String
     private let size: CGSize
     /// Which window this is, for the activation rule — which has to be able to exclude the one
