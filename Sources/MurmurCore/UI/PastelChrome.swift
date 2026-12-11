@@ -214,14 +214,20 @@ struct RoundedControl: View {
     let label: String
     let action: () -> Void
 
+    @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
 
     var body: some View {
         Button(action: action) { Image(systemName: systemImage) }
             .buttonStyle(RoundedControlStyle())
-            .focusable()
+            .focusable(isEnabled)
             .focused($isFocused)
             .focusEffectDisabled()
+            .onKeyPress(.space) {
+                guard isEnabled else { return .ignored }
+                action()
+                return .handled
+            }
             .overlay { SelectionRing(radius: PastelChrome.radiusControl).opacity(isFocused ? 1 : 0) }
             .help(label)
             .accessibilityLabel(label)
@@ -242,7 +248,8 @@ private struct RoundedControlBody: View {
     var body: some View {
         configuration.label
             .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(isEnabled ? PastelCards.textPrimary : PastelCards.textQuiet)
+            // Tertiary (#B5B5B5, 5.47:1) on `#3B3B3B` when disabled; quiet (#A3A3A3) fails AA there.
+            .foregroundStyle(isEnabled ? PastelCards.textPrimary : PastelCards.textTertiary)
             .frame(width: PastelChrome.controlSize, height: PastelChrome.controlSize)
             .background(
                 RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
@@ -440,21 +447,22 @@ private struct PastelToggleBody: View {
             configuration.isOn.toggle()
         } label: {
             Capsule(style: .continuous)
-                .fill(configuration.isOn ? PastelCards.primaryFill : PastelCards.control)
+                .fill(trackFill)
                 .frame(width: 38, height: 22)
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                     Circle()
-                        .fill(configuration.isOn ? PastelCards.charcoal : PastelCards.textQuiet)
+                        .fill(knobFill)
                         .frame(width: 18, height: 18)
                         .padding(2)
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
         }
         .buttonStyle(.plain)
-        .focusable()
+        .focusable(isEnabled)
         .focused($isFocused)
         .focusEffectDisabled()
         .onKeyPress(.space) {
+            guard isEnabled else { return .ignored }
             configuration.isOn.toggle()
             return .handled
         }
@@ -465,7 +473,20 @@ private struct PastelToggleBody: View {
                 .opacity(isFocused ? 1 : 0)
                 .allowsHitTesting(false)
         )
-        .opacity(isEnabled ? 1 : 0.55)
+    }
+
+    private var trackFill: Color {
+        if isEnabled {
+            return configuration.isOn ? PastelCards.primaryFill : PastelCards.control
+        }
+        return configuration.isOn ? PastelCards.textQuiet : PastelCards.control
+    }
+
+    private var knobFill: Color {
+        if isEnabled {
+            return configuration.isOn ? PastelCards.charcoal : PastelCards.textQuiet
+        }
+        return configuration.isOn ? PastelCards.inkOnCard : PastelCards.textTertiary
     }
 }
 
