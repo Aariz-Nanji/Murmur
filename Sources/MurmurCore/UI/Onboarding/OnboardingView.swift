@@ -479,8 +479,6 @@ struct OnboardingView: View {
                             .foregroundStyle(PastelCards.textSecondary)
                         DownloadBar(fraction: progress.fraction)
                     }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(progress.description)
                 }
                 bodyText("About 600 MB, downloaded once. You can carry on with setup while it downloads.")
 

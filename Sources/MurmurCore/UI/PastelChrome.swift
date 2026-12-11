@@ -523,17 +523,39 @@ struct PastelFieldSurface: ViewModifier {
 }
 
 /// How far a speech-model download has got, as a 5pt bar with no percentage beside it.
-/// Shared by Settings › Dictation › Speech model and Onboarding.
+/// Shared by Settings › Dictation › Speech model and Onboarding. Built on a native determinate
+/// `ProgressView` with a `.linear` accessibility representation so VoiceOver keeps the progress
+/// indicator role and stable label while the visible status stays in bytes.
 struct DownloadBar: View {
+    static let defaultLabel = "Speech model download"
+
     let fraction: Double
+    var label: String = Self.defaultLabel
+
+    static func clampedFraction(_ fraction: Double) -> Double {
+        min(1, max(0, fraction))
+    }
 
     var body: some View {
+        let clamped = Self.clampedFraction(fraction)
+        ProgressView(value: clamped, total: 1)
+            .progressViewStyle(PastelDownloadBarStyle())
+            .accessibilityRepresentation {
+                ProgressView(label, value: clamped, total: 1)
+                    .progressViewStyle(.linear)
+            }
+    }
+}
+
+private struct PastelDownloadBarStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let clamped = min(1, max(0, configuration.fractionCompleted ?? 0))
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 3, style: .continuous).fill(PastelChrome.stagePending)
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
                     .fill(PastelCards.textPrimary)
-                    .frame(width: geometry.size.width * min(1, max(0, fraction)))
+                    .frame(width: geometry.size.width * clamped)
             }
         }
         .frame(height: 5)

@@ -250,4 +250,55 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertEqual(AccountSettingsPresentation.waitingSummary(count: 1), "1 class")
         XCTAssertEqual(AccountSettingsPresentation.waitingSummary(count: 3), "3 classes")
     }
+
+    func testConnectedDeviceNamePrefersStoredNameAndFallsBackToSystemName() {
+        XCTAssertEqual(
+            AccountSettingsPresentation.connectedDeviceName(stored: "Study MacBook", systemName: "MacBook Pro"),
+            "Study MacBook"
+        )
+        XCTAssertEqual(
+            AccountSettingsPresentation.connectedDeviceName(stored: nil, systemName: "MacBook Pro"),
+            "MacBook Pro"
+        )
+        XCTAssertEqual(
+            AccountSettingsPresentation.connectedDeviceName(stored: "   ", systemName: "MacBook Pro"),
+            "MacBook Pro"
+        )
+        XCTAssertEqual(
+            AccountSettingsPresentation.connectedDeviceName(stored: nil, systemName: nil),
+            "Mac"
+        )
+    }
+
+    func testEnrolledDeviceNamePersistsInAppSettingsWithSafeNilDefault() {
+        let suite = "com.murmur.tests.enrolledDeviceName.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        XCTAssertNil(settings.enrolledDeviceName)
+
+        settings.enrolledDeviceName = "  Study MacBook  "
+        XCTAssertEqual(settings.enrolledDeviceName, "Study MacBook")
+
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.enrolledDeviceName, "Study MacBook")
+
+        reloaded.enrolledDeviceName = nil
+        XCTAssertNil(AppSettings(defaults: defaults).enrolledDeviceName)
+    }
+
+    // MARK: - Review item 1: DownloadBar keeps native determinate progress semantics
+
+    func testDownloadBarKeepsStableLabelClampsFractionAndRendersAtFivePoints() {
+        XCTAssertEqual(DownloadBar.defaultLabel, "Speech model download")
+        XCTAssertEqual(DownloadBar.clampedFraction(-0.2), 0)
+        XCTAssertEqual(DownloadBar.clampedFraction(0.42), 0.42, accuracy: 0.0001)
+        XCTAssertEqual(DownloadBar.clampedFraction(1.4), 1)
+
+        let bar = DownloadBar(fraction: 0.42)
+        XCTAssertEqual(bar.label, "Speech model download")
+        let hosting = NSHostingView(rootView: bar.frame(width: 240))
+        XCTAssertEqual(hosting.fittingSize.height, 5, accuracy: 0.5)
+    }
 }

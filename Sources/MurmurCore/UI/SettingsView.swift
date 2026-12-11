@@ -731,8 +731,6 @@ private struct ModelSettingsSection: View {
                         .foregroundStyle(PastelCards.textSecondary)
                     DownloadBar(fraction: progress.fraction)
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(progress.description)
             }
             HStack(spacing: 8) {
                 PastelButton("Re-download model…") { confirmsRedownload = true }
@@ -808,6 +806,7 @@ struct AccountSettingsTab: View {
     @Bindable var state: AppState
 
     @State private var deviceName = Host.current().localizedName ?? "Mac"
+    @State private var enrolledName: String?
     @State private var bootstrapSecret = ""
     @State private var isConnecting = false
     @State private var failure: String?
@@ -828,6 +827,7 @@ struct AccountSettingsTab: View {
     ) {
         self.state = state
         _isEnrolled = State(initialValue: enrolled ?? MacEnrolment.isEnrolled)
+        _enrolledName = State(initialValue: state.settings.enrolledDeviceName)
         readsOutbox = enrolled == nil
         self.showsWhereItGoes = showsWhereItGoes
         self.onEnrolmentChange = onEnrolmentChange
@@ -841,7 +841,9 @@ struct AccountSettingsTab: View {
                     SettingsStatus(text: "Connected", systemImage: "checkmark.circle.fill")
                 }
                 SettingsRow("Name") {
-                    Text(verbatim: deviceName)
+                    Text(verbatim: AccountSettingsPresentation.connectedDeviceName(
+                        stored: enrolledName, systemName: Host.current().localizedName
+                    ))
                         .font(PastelType.settingsValue.font)
                         .foregroundStyle(PastelCards.textTertiary)
                         .multilineTextAlignment(.trailing)
@@ -941,6 +943,8 @@ struct AccountSettingsTab: View {
             .confirmationDialog("Disconnect this Mac?", isPresented: $confirmsDisconnect) {
                 Button("Disconnect", role: .destructive) {
                     state.disconnectFromServer()
+                    state.settings.enrolledDeviceName = nil
+                    enrolledName = nil
                     isEnrolled = false
                     onEnrolmentChange(false)
                 }
@@ -949,6 +953,7 @@ struct AccountSettingsTab: View {
             }
         }
         }
+        .onAppear { enrolledName = state.settings.enrolledDeviceName }
         .task { if readsOutbox { await state.refreshWaiting() } }
     }
 
@@ -974,6 +979,8 @@ struct AccountSettingsTab: View {
             defer { isConnecting = false }
             do {
                 try await MacEnrolment.enrol(name: name, bootstrapSecret: secret)
+                state.settings.enrolledDeviceName = name
+                enrolledName = state.settings.enrolledDeviceName
                 // Cleared on success only. A wrong key should leave the field as it was so the
                 // user can correct a typo rather than retype the whole thing.
                 bootstrapSecret = ""
@@ -997,6 +1004,18 @@ enum AccountSettingsPresentation {
         case 1: return "1 class"
         default: return "\(count) classes"
         }
+    }
+
+    /// What the connected `Name` row displays: the name stored on enrolment, falling back to the
+    /// Mac's current system name for older enrolments with no stored name.
+    static func connectedDeviceName(stored: String?, systemName: String?) -> String {
+        if let stored = stored?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+            return stored
+        }
+        if let systemName = systemName?.trimmingCharacters(in: .whitespacesAndNewlines), !systemName.isEmpty {
+            return systemName
+        }
+        return "Mac"
     }
 }
 
