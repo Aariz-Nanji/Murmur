@@ -5,8 +5,9 @@ import Foundation
 // **One activation starts. While recording, the next activation adds a mark. Releasing the
 // button does nothing. Nothing on the Action Button or the Control Center tile stops a
 // recording** (DESIGN.md, "Action Button and recording intents"): a pocket press, or a student
-// reaching for a bookmark, must never end the lecture. Stopping is the app's Stop button, or an
-// explicit "Stop Recording" Shortcut or Siri phrase.
+// reaching for a bookmark, must never end the lecture. Stopping is the app's Stop button. No
+// intent sends `.stop` (anything an intent does can be put on the Action Button); the command
+// and its rules stay here so the decision table is complete and tested.
 //
 // The Action Button's activation *is* the system's press-and-hold: iOS waits for the hold, fires
 // the assigned intent exactly once, and tells the app nothing else — not when the finger lands,

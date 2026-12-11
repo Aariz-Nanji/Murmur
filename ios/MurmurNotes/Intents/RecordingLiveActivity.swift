@@ -79,8 +79,8 @@ final class RecordingLiveActivity {
 
     /// Opening Murmur also settles a leftover: the library adopts the dead process's audio from
     /// disk on its refresh, so the Lock Screen should stop claiming a recording. Only on becoming
-    /// active — a background launch by an explicit Stop Recording must still see the leftover,
-    /// because that command means "save it".
+    /// active — a background launch by the Action Button still sees the leftover, and its start
+    /// replaces it (see `start`).
     private func observeBecomingActive() {
         guard activeObserver == nil else { return }
         activeObserver = NotificationCenter.default.addObserver(

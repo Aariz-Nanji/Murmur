@@ -14,8 +14,7 @@ import Foundation
 /// Murmur is recording is read from the recorder at that moment (`RecordingRemote.activity`),
 /// never from a flag this intent keeps.
 ///
-/// Stopping is the app's Stop button, or the explicit `StopRecordingIntent` ("Stop Recording"),
-/// which someone has to choose by name.
+/// Stopping is the app's Stop button and nothing else: Murmur offers the system no stop intent.
 ///
 /// ## Why it is a `LiveActivityIntent` as well as an `AudioRecordingIntent`
 ///

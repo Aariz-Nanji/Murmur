@@ -440,3 +440,69 @@ private final class FakeRecorder: RecordingControlling {
         held = nil
     }
 }
+
+/// What Murmur offers the system: Shortcuts, Siri, Spotlight and Settings › Action Button.
+/// The intents themselves link AppIntents and the app, which this logic bundle cannot, so these
+/// read the source, as `BackgroundTranscriptionConfigTests` reads the Info.plist.
+///
+/// DESIGN.md: nothing on the Action Button stops a recording. Anything an intent can do, a
+/// person can put on the Action Button, so no intent may stop one; stopping is the app's Stop.
+final class PublishedIntentsTests: XCTestCase {
+
+    private var intentsDirectory: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("MurmurNotes/Intents", isDirectory: true)
+    }
+
+    private func source(_ name: String) throws -> String {
+        try String(contentsOf: intentsDirectory.appendingPathComponent(name), encoding: .utf8)
+    }
+
+    private func allIntentSources() throws -> [String: String] {
+        let names = try FileManager.default.contentsOfDirectory(atPath: intentsDirectory.path)
+            .filter { $0.hasSuffix(".swift") }
+        XCTAssertFalse(names.isEmpty, "found no intent sources at \(intentsDirectory.path)")
+        return try Dictionary(uniqueKeysWithValues: names.map { ($0, try source($0)) })
+    }
+
+    /// The App Shortcuts block: what appears with no setup in Siri, Spotlight and the Action
+    /// Button's Shortcut list.
+    private func appShortcutsBlock() throws -> String {
+        let text = try source("RecordingIntents.swift")
+        let start = try XCTUnwrap(text.range(of: "static var appShortcuts"))
+        return String(text[start.lowerBound...])
+    }
+
+    func testNoIntentStopsARecording() throws {
+        for (name, text) in try allIntentSources() {
+            XCTAssertFalse(text.contains(".run(.stop"), "\(name) has an intent that stops a recording")
+            XCTAssertFalse(text.contains("StopRecordingIntent"), "\(name) still declares or names a Stop intent")
+        }
+    }
+
+    func testOnlyStartAndRecordOrMarkArePublished() throws {
+        let block = try appShortcutsBlock()
+        let published = block.components(separatedBy: "intent: ").dropFirst()
+            .map { String($0.prefix { $0.isLetter }) }
+        XCTAssertEqual(Set(published), ["RecordOrMarkIntent", "StartRecordingIntent"])
+    }
+
+    /// Every phrase says what the intent does when nothing is recording. A phrase that names
+    /// only marking ("Mark this in Murmur") would open the microphone when idle.
+    func testNoPublishedPhraseIsMarkOnlyOrStop() throws {
+        let block = try appShortcutsBlock()
+        let phrases = block.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.hasPrefix("\"") && $0.contains(".applicationName") }
+        XCTAssertFalse(phrases.isEmpty)
+        for phrase in phrases {
+            let words = phrase.lowercased()
+            XCTAssertFalse(words.contains("stop"), "\(phrase) offers to stop a recording")
+            if words.contains("mark") {
+                XCTAssertTrue(words.contains("record"), "\(phrase) is mark-only but starts recording when idle")
+            }
+        }
+    }
+}
