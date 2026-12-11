@@ -16,6 +16,11 @@ struct DriveSettingsGroup: View {
     /// False when shown as its own pushed Settings page, whose `PageHeading` already carries the title.
     var showsGroupLabel = true
 
+    /// How "Folders in Drive" opens: pushed on Settings' `NavigationStack`, or as a sheet where
+    /// there is no stack to push onto (the debug Drive demo hosts this group in a plain sheet).
+    enum PairingsRoute { case pushed, sheet }
+    var pairingsRoute: PairingsRoute = .pushed
+
     @Environment(\.murmurTheme) private var theme
 
     private let center = DriveExportCenter.shared
@@ -54,9 +59,7 @@ struct DriveSettingsGroup: View {
             Text(DriveExportText.disconnectConfirmation)
         }
         .sheet(isPresented: $isChoosingDefault) { DriveDefaultFolderSheet() }
-        .navigationDestination(isPresented: $isShowingPairings) {
-            DriveFolderPairingsSheet(presentation: .pushed)
-        }
+        .modifier(PairingsPresenter(isShowing: $isShowingPairings, route: pairingsRoute))
         .sheet(isPresented: $isShowingExport) { DriveExportSheet() }
     }
 
@@ -188,6 +191,26 @@ struct DriveSettingsGroup: View {
             .accessibilityHint(DriveExportText.opensGoogleHint)
             .padding(.horizontal, theme.metrics.gutter)
             .padding(.top, 4)
+        }
+    }
+}
+
+/// Presents "Folders in Drive" the way `DriveSettingsGroup.PairingsRoute` says. A modifier so the
+/// sheet route never declares a `navigationDestination` outside a `NavigationStack`.
+private struct PairingsPresenter: ViewModifier {
+    @Binding var isShowing: Bool
+    let route: DriveSettingsGroup.PairingsRoute
+
+    func body(content: Content) -> some View {
+        switch route {
+        case .pushed:
+            content.navigationDestination(isPresented: $isShowing) {
+                DriveFolderPairingsSheet(presentation: .pushed)
+            }
+        case .sheet:
+            content.sheet(isPresented: $isShowing) {
+                DriveFolderPairingsSheet(presentation: .sheet)
+            }
         }
     }
 }
