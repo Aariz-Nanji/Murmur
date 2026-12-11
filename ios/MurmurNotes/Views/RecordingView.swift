@@ -381,9 +381,31 @@ struct RecordingView: View {
                 }
             }
         }
-        // One element, read as one sentence — see `MarkListText.accessibilityLabel`.
+        // One element, read as one sentence — includes mark labels and start time so VoiceOver
+        // hears everything visible in this section.
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(MarkListText.accessibilityLabel(bookmarks))
+        .accessibilityLabel(marksAccessibilityLabel(bookmarks: bookmarks, startedAt: startedAt))
+    }
+
+    private func marksAccessibilityLabel(bookmarks: [CaptureBookmark], startedAt: Date?) -> String {
+        var parts: [String] = []
+        if bookmarks.isEmpty {
+            parts.append(MarkListText.accessibilityLabel(bookmarks))
+        } else {
+            let countWord = bookmarks.count == 1 ? "1 mark" : "\(bookmarks.count) marks"
+            let described = bookmarks.map { mark -> String in
+                let time = MarkListText.timestamp(atMs: mark.atMs)
+                if let label = mark.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                    return "\(time), \(label)"
+                }
+                return time
+            }
+            parts.append("\(countWord): \(described.joined(separator: ", "))")
+        }
+        if let startedAt {
+            parts.append("Started \(startedAt.formatted(date: .omitted, time: .shortened))")
+        }
+        return parts.joined(separator: ". ")
     }
 
     // MARK: - The controls
@@ -649,22 +671,22 @@ private struct RecordingWaveform: View {
     @State private var arrived = Date.distantPast
 
     var body: some View {
-        let trace = recorder.waveform
         // False while paused or interrupted — the bars freeze and go monochrome, which is the
         // whole signal that nothing is being captured.
         let isCapturing = recorder.session?.state == .recording
 
-        // Under Reduce Motion the travelling history is replaced by a single level bar. The setting
-        // is about movement, and seventy-two bars marching leftwards for ninety minutes is the
-        // clearest possible case of it — but the *information* must not go, because a live meter is
-        // the only honest proof the microphone is working, and a spinner is not. So the reading
-        // stays and the travel goes. Note this branch builds no `TimelineView` at all: under Reduce
-        // Motion there is no per-frame work on this screen whatsoever.
+        // Under Reduce Motion the travelling history is replaced by a single level bar updated once
+        // a second (DESIGN.md › Motion). Reading `recorder.waveform` only in the else branch keeps
+        // this view from invalidating at 20 Hz under Reduce Motion.
         if reduceMotion {
             ReducedLevelMeter(
-                level: trace.newest, color: isCapturing ? liveColor : frozenColor, track: restColor
+                recorder: recorder,
+                isCapturing: isCapturing,
+                color: isCapturing ? liveColor : frozenColor,
+                track: restColor
             )
         } else {
+            let trace = recorder.waveform
             GeometryReader { proxy in
                 // Built here, in `body`, so it is rebuilt when the trace changes and *not* when the
                 // clock ticks. This is the line that keeps the frame loop allocation-free.
@@ -768,17 +790,19 @@ private struct Comb {
     }
 }
 
-/// What the waveform becomes under Reduce Motion: one bar, no travel.
+/// What the waveform becomes under Reduce Motion: one static bar updated once a second
+/// (DESIGN.md › Motion).
 ///
-/// Still live — it is the current reading, not a decorative shape — because "is the microphone
-/// working?" is the question the waveform exists to answer and turning the answer off would be a
-/// worse accessibility outcome than the motion was. A level bar changing length is a data display
-/// rather than an animation, and there is no implicit animation attached to it.
+/// Reads `recorder.waveform.newest` inside a 1 Hz task rather than in `body` so `@Observable`
+/// does not invalidate the meter at 20 Hz.
 private struct ReducedLevelMeter: View {
 
-    let level: Float
+    let recorder: AudioRecorderService
+    let isCapturing: Bool
     let color: Color
     let track: Color
+
+    @State private var level: Float = 0
 
     var body: some View {
         GeometryReader { proxy in
@@ -792,6 +816,15 @@ private struct ReducedLevelMeter: View {
         .frame(height: 14)
         .frame(maxHeight: .infinity)
         .accessibilityHidden(true)
+        .task(id: isCapturing) {
+            level = recorder.waveform.newest
+            guard isCapturing else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { break }
+                level = recorder.waveform.newest
+            }
+        }
     }
 }
 

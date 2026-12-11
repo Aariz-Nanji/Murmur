@@ -413,20 +413,19 @@ struct FolderEditSheet: View {
         count == 1 ? "1 recording" : "\(count) recordings"
     }
 
-    /// The colour names, for VoiceOver. A swatch is a coloured square with nothing in it to read,
-    /// so without this the picker is six identical unlabelled buttons.
+    /// The visible pastel colour names, for VoiceOver (matching DESIGN.md › Colors).
     static func name(of tint: FolderTint) -> String {
         switch tint {
-        case .sage: return "Sage"
-        case .tan: return "Tan"
-        case .clay: return "Clay"
-        case .slate: return "Slate"
-        case .moss: return "Moss"
-        case .rose: return "Rose"
+        case .sage: return "Teal"
+        case .tan: return "Peach"
+        case .clay: return "Salmon"
+        case .slate: return "Cyan"
+        case .moss: return "Lime"
+        case .rose: return "Pink"
         // Not offered by the picker and not settable on the server. Named rather than
         // force-unwrapped away, because a `switch` that has to stay exhaustive is what makes a
         // seventh tint a compile error here instead of an unlabelled button.
-        case .none: return "No colour"
+        case .none: return "Lilac"
         }
     }
 }
