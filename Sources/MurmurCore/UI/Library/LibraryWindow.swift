@@ -158,7 +158,8 @@ public struct LibraryWindow: View {
             isWritingNotes: model.isWritingNotes,
             regenerationNote: model.regeneration.note,
             fallbackTitle: model.captures.value?.first { $0.id == model.selectedCaptureId }?.title,
-            isReadingExpanded: isReadingExpanded,
+            paneToggleLabel: layout.toggleLabel,
+            usesCompactToolbar: layout.usesCompactToolbar,
             clearsTrafficLights: !layout.showsSidebar && !layout.showsCardColumn,
             onToggleReadingExpanded: { isReadingExpanded.toggle() },
             onShowTranscript: { model.isShowingTranscript = $0 },
@@ -169,7 +170,7 @@ public struct LibraryWindow: View {
                 isReadingExpanded = false
                 Task { await model.select(captureId: nil) }
             },
-            exportControl: { exportControl }
+            exportControl: { exportControl(compact: layout.usesCompactToolbar) }
         )
     }
 
@@ -193,17 +194,26 @@ public struct LibraryWindow: View {
     /// Shown only with a lecture loaded: with none there is nothing for it to export, and
     /// exporting everything is the menu command's and Settings' job.
     @ViewBuilder
-    private var exportControl: some View {
+    private func exportControl(compact: Bool) -> some View {
         if let detail = model.detail.value {
-            LibraryToolbarButton(
-                title: DriveExportText.exportToolbarButton, systemImage: "square.and.arrow.up"
-            ) { showsSingleExport = true }
-                .help(DriveExportText.exportToDriveMenuItem)
-                .popover(isPresented: $showsSingleExport, arrowEdge: .bottom) {
-                    SingleExportPopover(
-                        drive: drive, library: model, captureId: detail.id, title: detail.title
-                    )
+            Group {
+                if compact {
+                    RoundedControl(
+                        systemImage: "square.and.arrow.up",
+                        label: DriveExportText.exportToolbarButton
+                    ) { showsSingleExport = true }
+                } else {
+                    LibraryToolbarButton(
+                        title: DriveExportText.exportToolbarButton, systemImage: "square.and.arrow.up"
+                    ) { showsSingleExport = true }
                 }
+            }
+            .help(DriveExportText.exportToDriveMenuItem)
+            .popover(isPresented: $showsSingleExport, arrowEdge: .bottom) {
+                SingleExportPopover(
+                    drive: drive, library: model, captureId: detail.id, title: detail.title
+                )
+            }
         }
     }
 
@@ -273,13 +283,31 @@ public struct LibraryWindow: View {
 /// Which panes of the Library window are visible for a given window width and reading state.
 struct LibraryPaneLayout: Equatable, Sendable {
     static let minimumSize = CGSize(width: 820, height: 600)
-    /// Below this width, the card column collapses automatically so the reading pane stays
-    /// readable in split-screen beside another window.
-    static let cardColumnAutoCollapseWidth: CGFloat = 1080
+    /// Room needed for the full reading-pane toolbar (toggle, Note | Transcript, Export, the long
+    /// writing-state Regenerate label, and Close) in Google Sans Flex without clipping.
+    static let minReadingPaneWidthForFullToolbar: CGFloat = 620
+    /// Below this width (`232 + 388 + 620 = 1240pt`), the card column collapses automatically so
+    /// the reading pane keeps enough room for its toolbar and text.
+    static let cardColumnAutoCollapseWidth: CGFloat =
+        LibraryMetrics.sidebarWidth + LibraryMetrics.cardColumnWidth + minReadingPaneWidthForFullToolbar
 
     let showsSidebar: Bool
     let showsCardColumn: Bool
     let cardColumnAutoCollapsed: Bool
+    let isReadingExpanded: Bool
+    /// True when the reading pane is narrower than the full toolbar requires (e.g. 820pt with
+    /// the sidebar visible), switching Export to an icon-only 40pt control.
+    let usesCompactToolbar: Bool
+
+    /// Names the panes that the leading toggle will actually hide or bring back.
+    var toggleLabel: String {
+        switch (cardColumnAutoCollapsed, isReadingExpanded) {
+        case (false, false): return "Hide sidebar and lectures"
+        case (false, true): return "Show sidebar and lectures"
+        case (true, false): return "Hide sidebar"
+        case (true, true): return "Show sidebar"
+        }
+    }
 
     static func resolve(
         windowWidth: CGFloat,
@@ -290,21 +318,23 @@ struct LibraryPaneLayout: Equatable, Sendable {
             return LibraryPaneLayout(
                 showsSidebar: true,
                 showsCardColumn: false,
-                cardColumnAutoCollapsed: false
-            )
-        }
-        if isReadingExpanded {
-            return LibraryPaneLayout(
-                showsSidebar: false,
-                showsCardColumn: false,
-                cardColumnAutoCollapsed: windowWidth < cardColumnAutoCollapseWidth
+                cardColumnAutoCollapsed: false,
+                isReadingExpanded: false,
+                usesCompactToolbar: false
             )
         }
         let autoCollapsed = windowWidth < cardColumnAutoCollapseWidth
+        let showsSidebar = !isReadingExpanded
+        let showsCardColumn = !isReadingExpanded && !autoCollapsed
+        let readingWidth = windowWidth
+            - (showsSidebar ? LibraryMetrics.sidebarWidth : 0)
+            - (showsCardColumn ? LibraryMetrics.cardColumnWidth : 0)
         return LibraryPaneLayout(
-            showsSidebar: true,
-            showsCardColumn: !autoCollapsed,
-            cardColumnAutoCollapsed: autoCollapsed
+            showsSidebar: showsSidebar,
+            showsCardColumn: showsCardColumn,
+            cardColumnAutoCollapsed: autoCollapsed,
+            isReadingExpanded: isReadingExpanded,
+            usesCompactToolbar: readingWidth < minReadingPaneWidthForFullToolbar
         )
     }
 }

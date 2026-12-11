@@ -62,7 +62,7 @@ struct CardColumn: View {
     static func subtitleText(count: Int, subject: FolderSubject?) -> String {
         let base = LibraryStateText.lectureCount(count)
         guard let subject else { return base }
-        return "\(base) · notes shaped for \(subject.displayName.lowercased())"
+        return "\(base) · notes shaped for \(ReadingPaneMetadata.inlineSubjectName(subject))"
     }
 
     @ViewBuilder
