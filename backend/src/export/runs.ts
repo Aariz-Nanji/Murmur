@@ -1,9 +1,10 @@
 import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm'
 import type { DbClient } from '@/db/client'
 import {
-  captures, devices, users, exportRuns, googleConnections, folderMappings, ACTIVE_EXPORT_RUN_STATUSES,
+  captures, devices, users, exportRuns, folderMappings, ACTIVE_EXPORT_RUN_STATUSES,
   type ExportRunRow, type GoogleConnectionRow,
 } from '@/db/schema'
+import { withUserFence, type Fenced } from '@/google/fence'
 import { isUuid } from '@/api/ids'
 import type { ExportDeps } from '@/export/deps'
 import { driveFolderByRef, ROOT_REF } from '@/export/destinations'
@@ -125,16 +126,13 @@ export async function createRun(deps: ExportDeps, userId: string, deviceId: stri
   { ok: true; run: ExportRunRow } | { ok: false; status: 404 | 409; error: string; runId?: string }
 > {
   try {
-    // Admission holds the connection row FOR SHARE until the run is inserted, so it is fenced
-    // against a disconnect or a replace (which lock it FOR UPDATE, cancel, then delete it): a
-    // run either exists before they cancel, and is cancelled, or finds no connection at all.
-    return await deps.db.transaction(async (tx) => {
-      const [connection] = await tx.select().from(googleConnections)
-        .where(eq(googleConnections.userId, userId)).limit(1).for('share')
-      return admit(tx, connection, userId, deviceId, req)
-    })
+    // Admission is fenced (`google/fence.ts`): it decides from the connection as it is now and
+    // inserts the run before a disconnect or a replace can run. A run therefore either exists
+    // before they cancel, and is cancelled, or finds no connection at all.
+    return await withUserFence(deps.db, userId, (tx, connection) => admit(tx, connection, userId, deviceId, req))
   } catch (error) {
-    // Two devices pressing "Export all" at once: the partial unique index lets one through.
+    // Two devices pressing "Export all" at once are serial under the fence, and the second is
+    // refused in `admit`. The partial unique index is the backstop behind that.
     if (req.kind === 'bulk' && isUniqueViolation(error)) {
       const active = await activeBulkRun(deps.db, userId)
       return { ok: false, status: 409, error: 'export_in_progress', runId: active?.id }
@@ -144,7 +142,7 @@ export async function createRun(deps: ExportDeps, userId: string, deviceId: stri
 }
 
 async function admit(
-  db: DbClient, connection: GoogleConnectionRow | undefined, userId: string, deviceId: string, req: ExportRequest,
+  db: Fenced, connection: GoogleConnectionRow | null, userId: string, deviceId: string, req: ExportRequest,
 ): Promise<{ ok: true; run: ExportRunRow } | { ok: false; status: 404 | 409; error: string; runId?: string }> {
   if (!connection) return { ok: false, status: 409, error: 'not_connected' }
   if (connection.status === 'needs_reconnect') return { ok: false, status: 409, error: 'needs_reconnect' }

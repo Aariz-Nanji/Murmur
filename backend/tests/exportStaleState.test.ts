@@ -2,13 +2,14 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { exportItems, exportRuns, googleConnections } from '@/db/schema'
 import type { Database } from '@/db/client'
+import { DriveError } from '@/google/drive'
 import type { FakeDriveClient } from '@/google/fakeDrive'
 import type { FakeGoogleOAuth } from '@/google/fakeOAuth'
-import { accessTokenFor, resumePausedRuns } from '@/google/connection'
+import { accessTokenFor, disconnect, resumePausedRuns } from '@/google/connection'
 import type { ExportDeps } from '@/export/deps'
 import { createRun } from '@/export/runs'
 import { prepareRun } from '@/export/plan'
-import { advanceItem, claimNextItem, drainExports } from '@/export/run'
+import { advanceItem, claimNextItem, drainExports, retryRun } from '@/export/run'
 import {
   setupExport, seedDefaultUser, seedConnection, seedLecture, interceptCall, refreshTokenOf, revokeGrant,
   type SeededUser,
@@ -16,7 +17,7 @@ import {
 
 /**
  * Decisions made from a connection or a run as it was read earlier, outside the transaction that
- * acts on them (review round 3, finding 1).
+ * acts on them (review round 3, findings 1 and 2, and the same fault in prepare and the Picker).
  */
 
 let db: Database
@@ -64,6 +65,15 @@ async function reconnectSameAccount() {
   await resumePausedRuns(db, user.userId)
 }
 
+/** A run that failed as a whole (a full Drive), with its one item failed. */
+async function failedRun() {
+  const run = await startPrepared()
+  drive.failNext('createDoc', new DriveError('storage_full', 403, 'full'))
+  await drainExports(deps, user.userId, DRAIN)
+  expect((await runRow(run.id)).status).toBe('failed')
+  return run
+}
+
 describe('decisions from stale connection or run state', () => {
   beforeEach(async () => {
     ;({ db, close, drive, oauth, deps } = await setupExport())
@@ -109,12 +119,64 @@ describe('decisions from stale connection or run state', () => {
       expect((await itemsOf(run.id))[0]).toMatchObject({ status: 'pending', attempts: 0 })
     })
 
+    it('prepare does not pause its run on an account that has been reconnected since', async () => {
+      const r = await createRun(deps, user.userId, user.deviceId, { kind: 'bulk', mode: 'mirror' })
+      if (!r.ok) throw new Error(r.error)
+      // The connection was marked before this drain started, so prepare's token read just says so.
+      await db.update(googleConnections).set({ status: 'needs_reconnect' }).where(eq(googleConnections.id, connectionId))
+      const racing = withBeforeFirstTransaction(reconnectSameAccount)
+      const outcome = await prepareRun({ ...deps, db: racing }, r.run)
+
+      expect(outcome).toBe('pending')
+      expect((await runRow(r.run.id)).status).toBe('pending')
+      await drainExports(deps, user.userId, DRAIN)
+      expect((await runRow(r.run.id)).status).toBe('finished')
+    })
+
     it('a resume does nothing while the connection still needs reconnecting', async () => {
       const run = await startPrepared()
       revokeGrant(oauth, user.userId, connectionId)
       await drainExports(deps, user.userId, DRAIN)
       expect(await resumePausedRuns(db, user.userId)).toBe(0)
       expect((await runRow(run.id)).status).toBe('paused_reconnect')
+    })
+  })
+
+  describe('finding 2: "Try again" after the connection changed', () => {
+    it('does not reopen a run after a disconnect', async () => {
+      const run = await failedRun()
+      await disconnect(deps, user.userId)
+
+      expect(await retryRun(db, user.userId, run.id)).toEqual({ ok: false, status: 409, error: 'not_connected' })
+      expect((await runRow(run.id)).status).toBe('failed')
+      expect((await itemsOf(run.id)).map((i) => i.status)).toEqual(['failed'])
+    })
+
+    it('does not reopen a run started against another Google account', async () => {
+      const run = await failedRun()
+      await disconnect(deps, user.userId)
+      await seedConnection(db, user.userId, { accountId: 'acct-someone-else' })
+
+      expect(await retryRun(db, user.userId, run.id)).toEqual({ ok: false, status: 409, error: 'account_mismatch' })
+      expect((await runRow(run.id)).status).toBe('failed')
+      expect((await itemsOf(run.id)).map((i) => i.status)).toEqual(['failed'])
+    })
+
+    it('does not reopen a run while the connection needs reconnecting', async () => {
+      const run = await failedRun()
+      await db.update(googleConnections).set({ status: 'needs_reconnect' }).where(eq(googleConnections.id, connectionId))
+
+      expect(await retryRun(db, user.userId, run.id)).toEqual({ ok: false, status: 409, error: 'needs_reconnect' })
+      expect((await runRow(run.id)).status).toBe('failed')
+    })
+
+    it('reopens it once the same account is connected again, bound to the new connection', async () => {
+      const run = await failedRun()
+      await disconnect(deps, user.userId)
+      const { connection } = await seedConnection(db, user.userId)
+
+      expect(await retryRun(db, user.userId, run.id)).toMatchObject({ ok: true, run: { status: 'running', counts: { pending: 1 } } })
+      expect(await runRow(run.id)).toMatchObject({ status: 'running', connectionId: connection.id })
     })
   })
 })

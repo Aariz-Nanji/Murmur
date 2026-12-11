@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, lt, lte, ne, or, sql } from 'drizzle-orm'
 import type { Database, DbClient } from '@/db/client'
 import {
   captures, exportItems, exportRuns, folders, notes, transcripts, driveFolders, googleConnections,
@@ -9,6 +9,7 @@ import { docUrl, folderUrl } from '@/google/drive'
 import { isUuid } from '@/api/ids'
 import { AccountMismatchError, ConnectionLostError, type ExportDeps } from '@/export/deps'
 import { settleLostConnection } from '@/google/connection'
+import { withUserFence, lockRun, lockUserRuns } from '@/google/fence'
 import {
   classifyDriveError, driveBackoffMs, exportErrorJson, isExportErrorCode, MAX_ITEM_ATTEMPTS,
   type ExportErrorCode,
@@ -17,15 +18,14 @@ import { contentHash, docName, renderCaptureHtml } from '@/export/render'
 import { exportOne } from '@/export/records'
 import { describeError, prepareRun } from '@/export/plan'
 import { driveFolderRefJson, ROOT_REF } from '@/export/destinations'
-import { userCapture, type ExportRequest } from '@/export/runs'
+import { activeBulkRun, userCapture, type ExportRequest } from '@/export/runs'
 
 /*
- * Lock order (shared with `plan.ts` and `google/connection.ts`): the user's `google_connections`
- * row, then `export_runs` rows (in id order when several), then `export_items` rows. A
- * transaction may skip a level but never take an earlier one after a later one, and none is
- * held across a Drive or OAuth call. Every change of a run's status that decides what happens
- * to its items (cancel, retry, finish, reopening an item) holds that run's row lock while it
- * reads the items, so two of them never act on each other's stale view.
+ * Locking: see `google/fence.ts`. Every change of a run's status, and every write that depends on
+ * one (cancel, retry, finish, settling, handing an item back, failing a run), is a fenced
+ * transaction that locks the run's row and decides from it. The only writes outside the fence are
+ * single-row compare-and-sets on an item's `version` (`claimNextItem`, `fencedItem`), which
+ * record what a worker did and never decide anything about a run.
  */
 
 /**
@@ -52,17 +52,6 @@ class RunStoppedError extends Error {
   constructor(readonly status: ExportRunRow['status'] | null) {
     super(`export run is ${status ?? 'gone'}`)
   }
-}
-
-/**
- * The run's status, read under a `FOR SHARE` lock on its row. Inside a transaction this holds
- * off `cancelRun` (whose run update needs the row) until the transaction ends, so a write made in
- * the same transaction cannot slip between a cancel's run update and its sweep of pending items.
- */
-async function lockedRunStatus(db: DbClient, runId: string, userId: string): Promise<ExportRunRow['status'] | null> {
-  const [run] = await db.select({ status: exportRuns.status }).from(exportRuns)
-    .where(and(eq(exportRuns.id, runId), eq(exportRuns.userId, userId))).limit(1).for('share')
-  return run?.status ?? null
 }
 
 /**
@@ -106,15 +95,15 @@ async function fencedItem(db: DbClient, item: ExportItemRow, set: Partial<Export
 }
 
 /**
- * `fencedItem` for a write that leaves the item open (`pending`): the run's status is re-read
- * under a lock in the same transaction, and if the run has been cancelled (or is gone) the item
- * is closed as `skipped/cancelled` instead. A cancel only sweeps the items that are pending when
- * it runs, so without this an item handed back after the sweep would stay pending for good.
+ * `fencedItem` for a write that leaves the item open (`pending`): the run's row is locked in the
+ * same fenced transaction, and if the run has been cancelled (or is gone) the item is closed as
+ * `skipped/cancelled` instead. A cancel only sweeps the items that are pending when it runs, so
+ * without this an item handed back after the sweep would stay pending for good.
  */
 async function reopenItem(db: DbClient, item: ExportItemRow, set: Partial<ExportItemRow> & { status: 'pending' }): Promise<'open' | 'cancelled'> {
-  return db.transaction(async (tx) => {
-    const status = await lockedRunStatus(tx, item.runId, item.userId)
-    if (status === null || status === 'cancelled') {
+  return withUserFence(db, item.userId, async (tx) => {
+    const run = await lockRun(tx, item.userId, item.runId)
+    if (!run || run.status === 'cancelled') {
       await fencedItem(tx, item, { status: 'skipped', errorCode: 'cancelled' })
       return 'cancelled'
     }
@@ -139,25 +128,35 @@ async function assertStillOwned(db: DbClient, item: ExportItemRow): Promise<void
 }
 
 /**
- * The connection now belongs to another Google account than the run was started against (it was
- * replaced, and the replace's cancel has not reached this run). The run cannot go on in either
- * account: it fails with `account_mismatch`, and the item with it. A cancelled run stays cancelled.
+ * Fails the item and, if it is still active, its run with `code`, in one fenced transaction under
+ * the run's row lock (taken FOR UPDATE at once: the run may be written). A cancelled run stays
+ * cancelled, and its item is closed as `skipped/cancelled` like any other.
  */
-async function failForAccount(db: DbClient, item: ExportItemRow): Promise<ItemOutcome> {
-  return db.transaction(async (tx) => {
-    const status = await lockedRunStatus(tx, item.runId, item.userId)
-    if (status === null || status === 'cancelled') {
+async function failItemAndRun(db: DbClient, item: ExportItemRow, code: ExportErrorCode, lastError: string): Promise<ItemOutcome> {
+  return withUserFence(db, item.userId, async (tx) => {
+    const run = await lockRun(tx, item.userId, item.runId)
+    if (!run || run.status === 'cancelled') {
       await fencedItem(tx, item, { status: 'skipped', errorCode: 'cancelled' })
       return 'skipped'
     }
-    await fencedItem(tx, item, { status: 'failed', errorCode: 'account_mismatch', lastError: 'connected account differs from the run\'s' })
-    await tx.update(exportRuns).set({
-      status: 'failed', errorCode: 'account_mismatch', finishedAt: new Date(), updatedAt: new Date(),
-      version: sql`${exportRuns.version} + 1`,
-    }).where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId),
-      inArray(exportRuns.status, [...POLLED_RUN_STATUSES])))
+    await fencedItem(tx, item, { status: 'failed', errorCode: code, lastError })
+    if ((POLLED_RUN_STATUSES as readonly string[]).includes(run.status)) {
+      await tx.update(exportRuns).set({
+        status: 'failed', errorCode: code, finishedAt: new Date(), updatedAt: new Date(),
+        version: sql`${exportRuns.version} + 1`,
+      }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, item.userId)))
+    }
     return 'failed'
   })
+}
+
+/**
+ * The token is for another Google account than the run was started against. By I1
+ * (`google/fence.ts`) that means the connection was replaced, and the replace cancelled this run;
+ * if the run is somehow still active it cannot go on in either account, and fails.
+ */
+async function failForAccount(db: DbClient, item: ExportItemRow): Promise<ItemOutcome> {
+  return failItemAndRun(db, item, 'account_mismatch', 'connected account differs from the run\'s')
 }
 
 /** The item's run stopped before a write: close the item if it was cancelled, else hand it back. */
@@ -271,16 +270,9 @@ async function recordItemFailure(deps: ExportDeps, item: ExportItemRow, error: u
     }
     const failure = classifyDriveError(error)
     const lastError = describeError(error)
-    if (failure.stopRun) {
-      await fencedItem(db, item, { status: 'failed', errorCode: failure.code, lastError })
-      // Only a run that is still active fails: a cancel that landed during the write stands.
-      await db.update(exportRuns).set({
-        status: 'failed', errorCode: failure.code, finishedAt: new Date(), updatedAt: new Date(),
-        version: sql`${exportRuns.version} + 1`,
-      }).where(and(eq(exportRuns.id, item.runId), eq(exportRuns.userId, item.userId),
-        inArray(exportRuns.status, [...POLLED_RUN_STATUSES])))
-      return 'failed'
-    }
+    // A full Drive stops the run. Only a run that is still active fails: a cancel that landed
+    // during the write stands.
+    if (failure.stopRun) return await failItemAndRun(db, item, failure.code, lastError)
     const attempts = item.attempts + 1
     if (failure.transient && attempts < MAX_ITEM_ATTEMPTS) {
       const reopened = await reopenItem(db, item, {
@@ -309,44 +301,60 @@ async function recordItemFailure(deps: ExportDeps, item: ExportItemRow, error: u
  *
  * An item whose lease is current is left alone: its worker may still be writing, and will record
  * what it did. Called by every drain and by every read of a run (summary, list, items, retry), so
- * what the apps are shown is settled even when no drain comes again. Durable without a scheduler
- * as far as anyone can observe; a cron sweep would be needed only to tidy runs nobody reads.
+ * what the apps are shown is settled even when no drain comes again.
+ *
+ * Reads call this every couple of seconds, so it first looks, without locking, for anything to
+ * settle. Only then does it take the fence, lock the terminal runs and decide again from them: a
+ * `failed` run that "Try again" reopened in between is no longer among them.
  */
 export async function settleStrandedItems(db: DbClient, userId: string, runId?: string): Promise<void> {
   const strandedBefore = new Date(Date.now() - STRANDED_AFTER_MS)
-  const runsIn = (status: 'cancelled' | 'failed') => db.select({ id: exportRuns.id }).from(exportRuns)
-    .where(and(eq(exportRuns.userId, userId), eq(exportRuns.status, status), runId ? eq(exportRuns.id, runId) : undefined))
   const stranded = and(eq(exportItems.status, 'running'), lt(exportItems.updatedAt, strandedBefore))
-  await db.update(exportItems).set({
-    status: 'skipped', errorCode: 'cancelled', updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
-  }).where(and(
-    eq(exportItems.userId, userId),
-    or(eq(exportItems.status, 'pending'), stranded),
-    inArray(exportItems.runId, runsIn('cancelled')),
-  ))
-  await db.update(exportItems).set({
-    status: 'failed', errorCode: 'unknown', lastError: 'the worker stopped before recording this item',
-    updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
-  }).where(and(eq(exportItems.userId, userId), stranded, inArray(exportItems.runId, runsIn('failed'))))
+  const [candidate] = await db.select({ id: exportItems.id }).from(exportItems)
+    .innerJoin(exportRuns, eq(exportItems.runId, exportRuns.id))
+    .where(and(
+      eq(exportItems.userId, userId), eq(exportRuns.userId, userId), runId ? eq(exportRuns.id, runId) : undefined,
+      or(
+        and(eq(exportRuns.status, 'cancelled'), or(eq(exportItems.status, 'pending'), stranded)),
+        and(eq(exportRuns.status, 'failed'), stranded),
+      ),
+    )).limit(1)
+  if (!candidate) return
+
+  await withUserFence(db, userId, async (tx) => {
+    const runs = (await lockUserRuns(tx, userId, ['cancelled', 'failed'])).filter((r) => !runId || r.id === runId)
+    const idsIn = (status: 'cancelled' | 'failed') => runs.filter((r) => r.status === status).map((r) => r.id)
+    const cancelled = idsIn('cancelled')
+    if (cancelled.length > 0) {
+      await tx.update(exportItems).set({
+        status: 'skipped', errorCode: 'cancelled', updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
+      }).where(and(
+        eq(exportItems.userId, userId), or(eq(exportItems.status, 'pending'), stranded), inArray(exportItems.runId, cancelled),
+      ))
+    }
+    const failed = idsIn('failed')
+    if (failed.length > 0) {
+      await tx.update(exportItems).set({
+        status: 'failed', errorCode: 'unknown', lastError: 'the worker stopped before recording this item',
+        updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
+      }).where(and(eq(exportItems.userId, userId), stranded, inArray(exportItems.runId, failed)))
+    }
+  })
 }
 
 /**
- * Runs of this user's with nothing left to do become `finished`. The runs are locked first (in id
- * order) and the items checked in a later statement, so the check sees whatever a `retryRun` or
- * `reopenItem` holding a run's lock committed: a single `update ... where not exists` would
- * re-check the run row after waiting for its lock but read the items from its older snapshot,
- * and could finish a run whose items had just been reopened.
+ * Runs of this user's with nothing left to do become `finished`. Fenced, with the running runs
+ * locked (in id order) before their items are checked in a later statement, so the check sees
+ * whatever a `retryRun` or `reopenItem` committed before this transaction got the fence.
  */
 async function finishIdleRuns(db: DbClient, userId: string): Promise<void> {
-  await db.transaction(async (tx) => {
-    const locked = await tx.select({ id: exportRuns.id }).from(exportRuns)
-      .where(and(eq(exportRuns.userId, userId), eq(exportRuns.status, 'running')))
-      .orderBy(asc(exportRuns.id)).for('update')
-    if (locked.length === 0) return
+  await withUserFence(db, userId, async (tx) => {
+    const ids = (await lockUserRuns(tx, userId, ['running'])).map((r) => r.id)
+    if (ids.length === 0) return
     await tx.update(exportRuns).set({
       status: 'finished', finishedAt: new Date(), updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
     }).where(and(
-      inArray(exportRuns.id, locked.map((r) => r.id)), eq(exportRuns.status, 'running'),
+      eq(exportRuns.userId, userId), inArray(exportRuns.id, ids),
       sql`not exists (select 1 from ${exportItems} where ${exportItems.runId} = ${exportRuns.id}
         and ${exportItems.status} in ('pending', 'running'))`,
     ))
@@ -560,28 +568,48 @@ export async function runItems(
   return out
 }
 
+type Refusal = { ok: false; status: 404 | 409; error: string; runId?: string }
+/** Thrown inside `retryRun`'s transaction to roll it back and answer with `refusal`. */
+class RetryRefused extends Error {
+  constructor(readonly refusal: Refusal) { super(refusal.error) }
+}
+
 /**
  * "Try these again": reset failed items (or the named ones) to `pending` with `attempts = 0`.
  * Idempotency makes it safe; a Doc that did land is found again rather than made twice. A run
  * that failed before it had a plan (a missing destination) prepares again from the top.
+ *
+ * One fenced transaction (`google/fence.ts`), deciding from the connection as it is now and from
+ * the run's locked row; the reset and the reopen commit together or not at all.
+ *
+ * - A cancelled run is final: its failed items stay failed.
+ * - A run that is over (`failed`, `finished`) is reopened only into a connection it can run in,
+ *   the same test `createRun` applies, plus the account: with none it is `409 not_connected`,
+ *   with one that needs reconnecting `409 needs_reconnect`, and with one for another Google
+ *   account than the run was started against `409 account_mismatch`. Otherwise a retry after a
+ *   disconnect would put an active run where nothing can work it. Reopened, the run is bound to
+ *   the current connection.
+ * - Reopening a bulk run while another is active is `409 export_in_progress`, and the reset is
+ *   rolled back, so no item is left pending under a run nothing will work.
  */
 export async function retryRun(db: DbClient, userId: string, runId: string, itemIds?: string[]): Promise<
-  { ok: true; run: ExportRunSummaryJson } | { ok: false; status: 404 | 409; error: string; runId?: string }
+  { ok: true; run: ExportRunSummaryJson } | Refusal
 > {
   const run = await runFor(db, userId, runId)
   if (!run) return { ok: false, status: 404, error: 'not_found' }
   if (itemIds && !itemIds.every(isUuid)) return { ok: false, status: 404, error: 'not_found' }
 
-  // One transaction under the run's row lock: the next status is decided from the run as it is
-  // now, not as it was read above, and the reset and the reopen commit together or not at all.
-  // `finishIdleRuns` takes the same lock, so a drain cannot finish the run in between; a reopen
-  // the one-active-bulk index refuses rolls the reset back, so no item is left pending under a
-  // run nothing will work. A cancelled run is final: its failed items stay failed.
   try {
-    await db.transaction(async (tx) => {
-      const [locked] = await tx.select().from(exportRuns)
-        .where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId))).limit(1).for('update')
+    await withUserFence(db, userId, async (tx, connection) => {
+      const locked = await lockRun(tx, userId, run.id)
       if (!locked || locked.status === 'cancelled') return
+      const over = locked.status === 'failed' || locked.status === 'finished'
+      if (over) {
+        const refusal = !connection ? 'not_connected'
+          : connection.status === 'needs_reconnect' ? 'needs_reconnect'
+            : connection.googleAccountId !== locked.googleAccountId ? 'account_mismatch' : null
+        if (refusal) throw new RetryRefused({ ok: false, status: 409, error: refusal })
+      }
       await tx.update(exportItems).set({
         status: 'pending', attempts: 0, errorCode: null, nextAttemptAt: new Date(), updatedAt: new Date(),
         version: sql`${exportItems.version} + 1`,
@@ -594,20 +622,26 @@ export async function retryRun(db: DbClient, userId: string, runId: string, item
       ))
       let next: ExportRunRow['status'] | null = null
       if (locked.status === 'failed' && !locked.plan) next = 'pending'
-      else if ((locked.status === 'failed' || locked.status === 'finished') && (open?.n ?? 0) > 0) next = 'running'
-      if (next) {
-        await tx.update(exportRuns).set({
-          status: next, errorCode: null, finishedAt: null, updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
-        }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId)))
+      else if (over && (open?.n ?? 0) > 0) next = 'running'
+      if (!next || !connection) return
+      if (locked.kind === 'bulk') {
+        // Under the fence no other bulk run of this user's can start or reopen meanwhile, so this
+        // look is the answer; the one-active-bulk index stays as the backstop behind it.
+        const other = await activeBulkRun(tx, userId)
+        if (other) throw new RetryRefused({ ok: false, status: 409, error: 'export_in_progress', runId: other.id })
       }
+      await tx.update(exportRuns).set({
+        status: next, errorCode: null, finishedAt: null, connectionId: connection.id, updatedAt: new Date(),
+        version: sql`${exportRuns.version} + 1`,
+      }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId)))
     })
   } catch (error) {
-    // Reopening a bulk run while another bulk run is active trips the one-active-bulk index.
+    if (error instanceof RetryRefused) return error.refusal
     const e = error as { code?: string; cause?: { code?: string } }
     if (e?.code === '23505' || e?.cause?.code === '23505') {
       const [other] = await db.select({ id: exportRuns.id }).from(exportRuns).where(and(
         eq(exportRuns.userId, userId), eq(exportRuns.kind, 'bulk'), ne(exportRuns.id, run.id),
-        notInArray(exportRuns.status, ['finished', 'failed', 'cancelled']),
+        inArray(exportRuns.status, [...POLLED_RUN_STATUSES]),
       )).limit(1)
       return { ok: false, status: 409, error: 'export_in_progress', runId: other?.id }
     }
@@ -618,25 +652,26 @@ export async function retryRun(db: DbClient, userId: string, runId: string, item
 }
 
 /**
- * Cancel: the run becomes `cancelled` and its pending items `skipped/cancelled`, in one
- * transaction. Nothing in Drive is deleted. An item already running starts no further Drive
- * write (`advanceItem` checks the run before each one); a write already sent finishes and its item
- * is recorded `done`, since the Doc does exist. An item that would go back to `pending` after this
- * is closed as `skipped/cancelled` instead (`reopenItem`), so none stays pending under the run.
- * Only an active run is cancelled: one that finished or failed meanwhile is left as it is.
+ * Cancel: the run becomes `cancelled` and its pending items `skipped/cancelled`, in one fenced
+ * transaction, decided from the run's locked row. Nothing in Drive is deleted. An item already
+ * running starts no further Drive write (`advanceItem` checks the run before each one); a write
+ * already sent finishes and its item is recorded `done`, since the Doc does exist. An item that
+ * would go back to `pending` after this is closed as `skipped/cancelled` instead (`reopenItem`),
+ * so none stays pending under the run. Only an active run is cancelled: one that finished or
+ * failed meanwhile is left as it is.
  */
 export async function cancelRun(db: DbClient, userId: string, runId: string): Promise<ExportRunSummaryJson | null> {
   const run = await runFor(db, userId, runId)
   if (!run) return null
-  await db.transaction(async (tx) => {
-    const cancelled = await tx.update(exportRuns).set({
-      status: 'cancelled', finishedAt: new Date(), updatedAt: new Date(), version: sql`${exportRuns.version} + 1`,
-    }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId),
-      inArray(exportRuns.status, [...POLLED_RUN_STATUSES])))
-      .returning({ id: exportRuns.id })
-    if (cancelled.length === 0) return
+  await withUserFence(db, userId, async (tx) => {
+    const locked = await lockRun(tx, userId, run.id)
+    if (!locked || !(POLLED_RUN_STATUSES as readonly string[]).includes(locked.status)) return
+    const now = new Date()
+    await tx.update(exportRuns).set({
+      status: 'cancelled', finishedAt: now, updatedAt: now, version: sql`${exportRuns.version} + 1`,
+    }).where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId)))
     await tx.update(exportItems).set({
-      status: 'skipped', errorCode: 'cancelled', updatedAt: new Date(), version: sql`${exportItems.version} + 1`,
+      status: 'skipped', errorCode: 'cancelled', updatedAt: now, version: sql`${exportItems.version} + 1`,
     }).where(and(eq(exportItems.runId, run.id), eq(exportItems.userId, userId), eq(exportItems.status, 'pending')))
   })
   const fresh = await runFor(db, userId, run.id)

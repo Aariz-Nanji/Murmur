@@ -1,11 +1,12 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { DbClient } from '@/db/client'
 import {
-  captures, folders, folderMappings, exportRuns, exportItems, googleConnections,
+  captures, folders, folderMappings, exportRuns, exportItems,
   type ExportRunPlan, type ExportRunRow,
 } from '@/db/schema'
 import { redactSecrets } from '@/google/crypto'
-import { accessTokenFor } from '@/google/connection'
+import { accessTokenFor, settleLostConnection } from '@/google/connection'
+import { withUserFence, lockRun, type Fenced } from '@/google/fence'
 import { ensureChildFolder, resolveFolder, type FolderGuard } from '@/google/folders'
 import { AccountMismatchError, ConnectionLostError, type ExportDeps } from '@/export/deps'
 import { classifyDriveError, type ExportErrorCode } from '@/export/failure'
@@ -13,10 +14,9 @@ import { resolveDefaultFolder, resolvePairing, type ResolvedFolder } from '@/exp
 import { userCapture, userCaptureIds, type ExportRequest } from '@/export/runs'
 
 /*
- * Lock order (the same in every module that takes more than one): the user's
- * `google_connections` row, then `export_runs` rows (in id order when several), then
- * `export_items` rows. A transaction may skip a level but never take an earlier one after a later
- * one. No transaction is held across a Drive or OAuth call.
+ * Locking: see `google/fence.ts`. Prepare's two transactions (the pairing save, and the items with
+ * the move to `running`) are fenced; its other writes to the run are single-row compare-and-sets
+ * on the run's `version`, which every fenced change of a run bumps.
  */
 
 export type PrepareOutcome = 'running' | 'failed' | 'paused_reconnect' | 'pending' | 'lost'
@@ -33,11 +33,10 @@ type RunStatus = ExportRunRow['status']
 class PrepareStoppedError extends Error {}
 
 /**
- * Fenced on the run's `version`, as `note_jobs` writes are fenced: a write that matches no row
- * means another worker has since claimed the run, and this one's view is stale. Also fenced on
- * its status (`from`, by default `preparing`): a disconnect cancels and an `invalid_grant`
- * pauses runs without bumping `version`, and neither may be undone by a prepare that was already
- * under way.
+ * A compare-and-set on the run's `version`, as `note_jobs` writes are: a write that matches no
+ * row means the run has changed since this prepare claimed it (a cancel, a pause, a resume and a
+ * re-claim all bump `version`), and this one's view is stale. Also on its status (`from`, by
+ * default `preparing`).
  */
 async function fencedRun(
   db: DbClient, run: ExportRunRow, set: Partial<ExportRunRow>, from: readonly RunStatus[] = ['preparing'],
@@ -52,16 +51,21 @@ async function fencedRun(
 
 /**
  * Whether this prepare still owns the run: same `version`, still `preparing`. A cancel (or a
- * pause) changes one or the other, and prepare then stops before its next Drive write or
- * database write. With `lock`, the row is locked `FOR UPDATE` for the rest of the transaction.
+ * pause) changes both, and prepare then stops before its next Drive write. An unlocked look, for
+ * use before a Drive call; a database write decides with `ownedRun` instead.
  */
-async function stillPreparing(db: DbClient, run: ExportRunRow, lock = false): Promise<boolean> {
-  const query = db.select({ id: exportRuns.id }).from(exportRuns).where(and(
+async function stillPreparing(db: DbClient, run: ExportRunRow): Promise<boolean> {
+  const [row] = await db.select({ id: exportRuns.id }).from(exportRuns).where(and(
     eq(exportRuns.id, run.id), eq(exportRuns.userId, run.userId), eq(exportRuns.version, run.version),
     eq(exportRuns.status, 'preparing'),
   )).limit(1)
-  const [row] = lock ? await query.for('update') : await query
   return Boolean(row)
+}
+
+/** The same question inside the fence, answered from the run's row locked FOR UPDATE. */
+async function ownedRun(tx: Fenced, run: ExportRunRow): Promise<boolean> {
+  const locked = await lockRun(tx, run.userId, run.id)
+  return Boolean(locked && locked.version === run.version && locked.status === 'preparing')
 }
 
 async function failRun(deps: ExportDeps, run: ExportRunRow, code: ExportErrorCode, detail: string): Promise<PrepareOutcome> {
@@ -175,13 +179,10 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
           plan.folders[folder.id] = child.driveFolderId
           // Saved as the pairing, so the next export reuses it; not once the run is cancelled.
           // (The folder itself is recorded in `drive_folders`, so a later export finds it.)
-          // Check and insert in one transaction, holding the connection then the run (the lock
-          // order above), so a cancel or a disconnect cannot land between them.
-          const saved = await deps.db.transaction(async (tx) => {
-            const [conn] = await tx.select({ id: googleConnections.id }).from(googleConnections)
-              .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
-              .limit(1).for('share')
-            if (!conn || !await stillPreparing(tx, run, true)) return false
+          // Check and insert in one fenced transaction, so a cancel or a disconnect cannot land
+          // between them, and the pairing is saved only on the connection the folder was made in.
+          const saved = await withUserFence(deps.db, userId, async (tx, current) => {
+            if (!current || current.id !== connection.id || !await ownedRun(tx, run)) return false
             await tx.insert(folderMappings).values({
               userId, connectionId: connection.id, folderId: folder.id, driveFolderRef: child.id,
             }).onConflictDoUpdate({
@@ -207,11 +208,11 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
         ? { runId: run.id, userId, captureId, parentDriveFolderId: null, status: 'skipped' as const, errorCode: 'folder_not_exported' }
         : { runId: run.id, userId, captureId, parentDriveFolderId: parent }
     })
-    // 4. Items and the move to `running` together, under the run's row lock: a cancel either
-    //    lands first (nothing is inserted) or waits and then sweeps these items as it would any
-    //    pending ones. Either way no item is left pending under a cancelled run.
-    return await deps.db.transaction(async (tx): Promise<PrepareOutcome> => {
-      if (!await stillPreparing(tx, run, true)) return 'lost'
+    // 4. Items and the move to `running` together, fenced and under the run's row lock: a cancel
+    //    either lands first (nothing is inserted) or waits and then sweeps these items as it
+    //    would any pending ones. Either way no item is left pending under a cancelled run.
+    return await withUserFence(deps.db, userId, async (tx): Promise<PrepareOutcome> => {
+      if (!await ownedRun(tx, run)) return 'lost'
       if (values.length) await tx.insert(exportItems).values(values).onConflictDoNothing()
       const done = await fencedRun(tx, run, { status: 'running', plan, errorCode: null })
       return done ? 'running' : 'lost'
@@ -222,12 +223,18 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
       return failRun(deps, run, 'account_mismatch', 'connected account differs from the run\'s')
     }
     if (error instanceof ConnectionLostError) {
-      if (error.code === 'not_connected') return failRun(deps, run, 'not_connected', error.message)
-      // `accessTokenFor` has already paused the user's runs; this fenced write is for the case
-      // where the connection was already marked before this drain started.
-      const row = await fencedRun(deps.db, run, { status: 'paused_reconnect', lastError: error.message },
-        ['preparing', 'paused_reconnect'])
-      return row ? 'paused_reconnect' : 'lost'
+      // What this means is decided from the connection as it is now, under the fence, not from
+      // what the token read saw: needing a reconnect pauses the user's runs (this one with them);
+      // none fails them; and one that has been reconnected since changes nothing, so the run goes
+      // back to `pending` and the next drain prepares it.
+      const now = await settleLostConnection(deps.db, userId)
+      if (now === 'active') {
+        const row = await fencedRun(deps.db, run, { status: 'pending', lastError: error.message })
+        return row ? 'pending' : 'lost'
+      }
+      const [after] = await deps.db.select({ status: exportRuns.status }).from(exportRuns)
+        .where(and(eq(exportRuns.id, run.id), eq(exportRuns.userId, userId))).limit(1)
+      return after?.status === 'paused_reconnect' || after?.status === 'failed' ? after.status : 'lost'
     }
     const failure = classifyDriveError(error)
     if (failure.transient) {
