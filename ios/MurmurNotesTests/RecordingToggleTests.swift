@@ -330,6 +330,30 @@ final class RecordingToggleTests: XCTestCase {
     }
 }
 
+/// The Dynamic Island and Lock Screen timer while paused or interrupted. Running, the system's
+/// `Text(timerInterval:)` reads "4:07" under an hour and "1:05:12" past it; the frozen text must
+/// read the same, and lectures run 50 to 90 minutes.
+final class RecordingActivityTimerTests: XCTestCase {
+
+    private func frozen(_ seconds: TimeInterval) -> String {
+        RecordingActivityAttributes.ContentState(
+            status: .paused, elapsedSeconds: seconds, capturedAt: Date(), marks: 0
+        ).frozenTimerText
+    }
+
+    func testUnderAnHourIsMinutesAndSeconds() {
+        XCTAssertEqual(frozen(0), "0:00")
+        XCTAssertEqual(frozen(247), "4:07")
+        XCTAssertEqual(frozen(59 * 60 + 59.9), "59:59")
+    }
+
+    func testAnHourOrMoreShowsHours() {
+        XCTAssertEqual(frozen(3600), "1:00:00")
+        XCTAssertEqual(frozen(3600 + 5 * 60 + 12), "1:05:12")
+        XCTAssertEqual(frozen(90 * 60), "1:30:00")
+    }
+}
+
 /// A recorder with a hand-driven clock, folding its state through the same
 /// `RecordingToggle.activity` the real `RecordingRemote` uses.
 @MainActor
