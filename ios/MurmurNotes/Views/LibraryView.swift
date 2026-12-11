@@ -298,6 +298,14 @@ struct LibraryView: View {
         .task {
             guard !isPreview else { return }
             for await _ in await SyncActivity.shared.events() {
+                // Moves and deletes made on the lecture screen, with the row and destination, so
+                // the offline cache is corrected as for the Library's own (`file`, `delete`).
+                for mutation in CaptureMutations.shared.take() {
+                    loads.commit(
+                        mutation, id: \.id,
+                        filter: { $0.map(FolderFilter.folder) ?? .unfiled }, wider: .all
+                    )
+                }
                 loads.commit(.edited)
                 if !isLoading {
                     Task { await reload() }

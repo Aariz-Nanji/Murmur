@@ -1702,6 +1702,7 @@ struct CaptureDetailView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.updateCapture(id: summary.id, .file(into: folderId))
+            CaptureMutations.shared.post(.moved(captureId: summary.id, toFolderId: folderId))
             await SyncActivity.shared.publish(.capturesChanged)
             await reload()
         } catch {
@@ -1728,6 +1729,7 @@ struct CaptureDetailView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.deleteCapture(id: summary.id)
+            CaptureMutations.shared.post(.removed(captureId: summary.id))
             await SyncActivity.shared.publish(.capturesChanged)
             dismiss()
         } catch {

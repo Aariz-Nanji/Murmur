@@ -219,6 +219,55 @@ struct LibraryLoads<Filter: Hashable, Row> {
     }
 }
 
+// MARK: - Moves and deletes confirmed on the lecture screen
+
+/// A move or delete the server confirmed somewhere other than the Library — the lecture screen —
+/// with what the Library needs to correct its offline cache. `SyncActivity`'s `.capturesChanged`
+/// only says "look again", and is lossy by design; on its own the Library could record it only as
+/// `.edited`, which keeps the moved or deleted row in every cached filter.
+enum CaptureMutation: Equatable, Sendable {
+    /// Filed into `toFolderId`, or unfiled when nil.
+    case moved(captureId: String, toFolderId: String?)
+    case removed(captureId: String)
+}
+
+/// Where the lecture screen leaves its confirmed mutations for the Library, which takes them all
+/// on its next `SyncActivity` event. Not lossy: every mutation is kept until taken.
+@MainActor
+final class CaptureMutations {
+    static let shared = CaptureMutations()
+
+    private var pending: [CaptureMutation] = []
+
+    init() {}
+
+    func post(_ mutation: CaptureMutation) {
+        pending.append(mutation)
+    }
+
+    /// Every mutation posted since the last call, oldest first.
+    func take() -> [CaptureMutation] {
+        defer { pending = [] }
+        return pending
+    }
+}
+
+extension LibraryLoads {
+    /// A mutation from another screen, through the same `.moved` / `.removed` policy the
+    /// Library's own moves and deletes use.
+    mutating func commit(
+        _ mutation: CaptureMutation, id: @escaping (Row) -> String,
+        filter: (String?) -> Filter, wider: Filter
+    ) {
+        switch mutation {
+        case .moved(let captureId, let folderId):
+            commit(.moved(where: { id($0) == captureId }, to: filter(folderId), wider: wider))
+        case .removed(let captureId):
+            commit(.removed(where: { id($0) == captureId }))
+        }
+    }
+}
+
 // MARK: - Offline errors
 
 /// Whether a failure means "this phone has no network" — the Offline bar's job, never an alert.

@@ -172,6 +172,62 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertEqual(cached(loads, .all), [p2, c1])
     }
 
+    // MARK: - Moves and deletes made on the lecture screen
+
+    private func commit(_ mutation: CaptureMutation, to loads: inout Loads) {
+        loads.commit(mutation, id: \.id, filter: { $0.map(Filter.folder) ?? .unfiled }, wider: .all)
+    }
+
+    /// p1 moved to Chemistry from its lecture screen: offline, no cached filter shows it in
+    /// Physics, and a reload begun before the move cannot publish.
+    func testAMoveFromTheLectureScreenLeavesNoPreMoveRowCached() {
+        var loads = Loads()
+        loads.publish([p1, p2], for: loads.begin(for: .folder("physics")), filter: .folder("physics"))
+        loads.publish([p1, p2, c1], for: loads.begin(for: .all), filter: .all)
+        let preMove = loads.begin(for: .all)
+
+        commit(.moved(captureId: "p1", toFolderId: "chemistry"), to: &loads)
+
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+        XCTAssertFalse(cached(loads, .all).contains(p1))
+        XCTAssertFalse(loads.mayPublish(preMove, filter: .all))
+    }
+
+    /// Unfiled from the lecture screen: the destination is the Unfiled filter.
+    func testAnUnfileFromTheLectureScreenIsAMoveToUnfiled() {
+        var loads = Loads()
+        loads.publish([p1, p2], for: loads.begin(for: .folder("physics")), filter: .folder("physics"))
+        loads.publish([], for: loads.begin(for: .unfiled), filter: .unfiled)
+
+        commit(.moved(captureId: "p1", toFolderId: nil), to: &loads)
+
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+        XCTAssertFalse(cached(loads, .unfiled).contains(p1))
+    }
+
+    /// Deleted from the lecture screen: gone from every cached filter.
+    func testADeleteFromTheLectureScreenDropsTheRowEverywhere() {
+        var loads = Loads()
+        loads.publish([p1, p2], for: loads.begin(for: .folder("physics")), filter: .folder("physics"))
+        loads.publish([p1, p2, c1], for: loads.begin(for: .all), filter: .all)
+
+        commit(.removed(captureId: "p1"), to: &loads)
+
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+        XCTAssertEqual(cached(loads, .all), [p2, c1])
+    }
+
+    /// Nothing posted is lost, however many arrive before the Library's next event, and each is
+    /// taken once.
+    @MainActor
+    func testPostedMutationsAreTakenOnceInOrder() {
+        let box = CaptureMutations()
+        box.post(.moved(captureId: "p1", toFolderId: "chemistry"))
+        box.post(.removed(captureId: "p2"))
+        XCTAssertEqual(box.take(), [.moved(captureId: "p1", toFolderId: "chemistry"), .removed(captureId: "p2")])
+        XCTAssertEqual(box.take(), [])
+    }
+
     /// A rename, new notes, an upload, a folder edit: the cache keeps its rows, but an answer
     /// read before the change is not published over it.
     func testAReloadBegunBeforeAnEditCannotPublishAfterIt() {
