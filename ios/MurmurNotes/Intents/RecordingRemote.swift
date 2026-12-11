@@ -268,6 +268,13 @@ final class RecordingRemote: RecordingControlling {
         }
         if let clientId = recorder.session?.clientId {
             headlessPlan = (clientId, plan)
+            // `headlessPlan` holds it in memory whatever the disk says; a failed write only
+            // matters to a later process, which falls back to the suggested name.
+            do {
+                try CaptureCoordinator.plans.save(plan, for: clientId)
+            } catch {
+                Self.log.error("could not save a headless recording's plan: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -278,14 +285,19 @@ final class RecordingRemote: RecordingControlling {
         let url = recorder.stop()
         guard let url, let session = recorder.session else { return }
 
-        // A recording the library started and then lost (its scene was torn down mid-lecture)
-        // has no plan here; it gets the name the library would have suggested at its start, so
+        // The plan store first: this process's newest choice (held in memory even if writing it
+        // to disk failed), else the one a previous process saved, so a recording the library started and then lost (its scene was torn down
+        // mid-lecture) keeps the folder the student switched to. A recording started before plans
+        // were stored has none; it gets the name the library would have suggested at its start, so
         // the audio is saved and named rather than left as an orphan.
-        let plan = headlessPlan.flatMap { $0.clientId == session.clientId ? $0.plan : nil }
-            ?? CapturePlan(
-                title: CaptureNaming.suggestedTitle(folderName: nil, at: session.startedAt),
-                filing: .unchanged
-            )
+        let plan = CaptureCoordinator.plans.plan(
+            for: session.clientId,
+            otherwise: headlessPlan.flatMap { $0.clientId == session.clientId ? $0.plan : nil }
+                ?? CapturePlan(
+                    title: CaptureNaming.suggestedTitle(folderName: nil, at: session.startedAt),
+                    filing: .unchanged
+                )
+        )
         headlessPlan = nil
 
         // The same Stop the library runs: outbox first, then a background run if iOS will take
@@ -330,10 +342,13 @@ final class RecordingRemote: RecordingControlling {
     }
 
     private func adoptablePlan() -> CapturePlan? {
-        guard let headlessPlan, recorder.session?.clientId == headlessPlan.clientId,
-              recorder.isCapturing else { return nil }
+        // Any live recording, not only a headless one: a library rebuilt mid-lecture (its scene
+        // was torn down) takes up the latest stored plan rather than starting with none.
+        guard recorder.isCapturing, let id = recorder.session?.clientId else { return nil }
         // Kept as well as handed over: if the library goes away again mid-lecture, a headless
-        // stop still knows the name.
+        // stop still knows the name and folder.
+        if let stored = CaptureCoordinator.plans.plan(for: id) { return stored }
+        guard let headlessPlan, headlessPlan.clientId == id else { return nil }
         return headlessPlan.plan
     }
 

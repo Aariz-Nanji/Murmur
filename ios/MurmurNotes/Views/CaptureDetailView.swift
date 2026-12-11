@@ -241,7 +241,9 @@ struct CaptureDetailView: View {
             RoundIconControl(systemImage: "chevron.left", accessibilityLabel: "Back") { dismiss() }
             Spacer(minLength: 8)
             if isLoading && detail != nil {
-                ProgressView().tint(palette.inkMuted)
+                ProgressView()
+                    .tint(palette.inkMuted)
+                    .accessibilityLabel("Refreshing lecture")
             }
             if let detail, detail.latestNotes != nil || canExport(detail) || !driveLocations.isEmpty {
                 shareMenu(detail)
@@ -557,7 +559,7 @@ struct CaptureDetailView: View {
             .padding(.vertical, 16)
             .padding(.horizontal, 18)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(palette.ground))
+            .background(shape.fill(palette.groundRaised))
             .overlay(shape.strokeBorder(palette.fill(for: tint), lineWidth: PastelMetrics.rimWidth))
             .accessibilityElement(children: .combine)
 
@@ -718,14 +720,30 @@ struct CaptureDetailView: View {
                 message: "Your current notes stay until it arrives. The transcript stays as it is."
             )
         } else if let failure = detail.noteFailure, !failure.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                DarkChip(text: "New version failed", showsAlertGlyph: true)
-                Text("\(failure) These notes are the earlier version.")
-                    .murmurText(.captionMuted)
-                    .foregroundStyle(palette.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            let shape = RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    DarkChip(text: "New version failed", showsAlertGlyph: true)
+                    Text("\(failure) These notes are the earlier version.")
+                        .murmurText(.captionMuted)
+                        .foregroundStyle(palette.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+
+                PastelButton(
+                    title: isRegenerating ? "Requesting…" : "Try again",
+                    systemImage: "arrow.clockwise", kind: .secondary
+                ) {
+                    Task { await regenerate() }
+                }
+                .disabled(isRegenerating || isOffline || isGenerating(detail))
             }
-            .accessibilityElement(children: .combine)
+            .padding(.vertical, 16)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(shape.fill(palette.groundRaised))
+            .overlay(shape.strokeBorder(palette.fill(for: tint), lineWidth: PastelMetrics.rimWidth))
         }
     }
 
@@ -1013,15 +1031,15 @@ struct CaptureDetailView: View {
     private func emptyStateDescription(for detail: CaptureDetail) -> String {
         switch detail.status {
         case "transcript_only":
-            return "Note generation did not succeed for this recording. The transcript is complete, and you can try again on a stronger model."
+            return "Note generation did not succeed for this lecture. The transcript is complete, and you can try again on a stronger model."
         case "failed":
-            return "This recording did not finish processing. The transcript has whatever arrived; you can still ask for notes."
+            return "This lecture did not finish processing. The transcript has whatever arrived; you can still ask for notes."
         case "generating":
             return "Notes are being written now. This takes a few minutes for a long lecture."
         case "transcribing", "syncing":
-            return "This recording is still on its way. Notes are written once its transcript reaches Murmur’s server."
+            return "This lecture is still on its way. Notes are written once its transcript reaches Murmur’s server."
         default:
-            return "No notes have been written for this recording yet."
+            return "No notes have been written for this lecture yet."
         }
     }
 
@@ -1145,7 +1163,7 @@ struct CaptureDetailView: View {
             }
             .padding(.horizontal, PastelMetrics.screenMargin)
         } else {
-            Text("No transcript yet. This recording has not finished syncing.")
+            Text("No transcript yet. This lecture has not finished syncing.")
                 .murmurText(.captionMuted)
                 .foregroundStyle(palette.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1463,7 +1481,7 @@ struct CaptureDetailView: View {
         if let detail, let note = detail.latestNotes {
             DriveSheetBody(title: "This version") {
                 VStack(alignment: .leading, spacing: 12) {
-                    versionRow("Generated by", note.model)
+                    versionRow("Generated by", Self.friendlyModelName(note.model))
                     versionRow("Generated", note.generatedAt.formatted(date: .abbreviated, time: .shortened))
                     if detail.notes.count > 1 {
                         Text("\(detail.notes.count) versions kept. This is the newest.")
@@ -1628,7 +1646,7 @@ struct CaptureDetailView: View {
             Button(role: .destructive) {
                 isConfirmingDelete = true
             } label: {
-                Label("Delete recording", systemImage: "trash")
+                Label("Delete lecture", systemImage: "trash")
             }
         } label: {
             Image(systemName: "ellipsis").pastelControl()
@@ -1709,12 +1727,14 @@ struct CaptureDetailView: View {
             await reload()
         } catch {
             guard fence.holds else { return }
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
     }
 
-    private func file(into folderId: String?) async {
-        guard let client = makeClient() else { return }
+    private func file(into folderId: String?, turn: CaptureMoveFence.Turn? = nil) async {
+        // The app's one move fence: a later move of this lecture, from here or the Library, wins.
+        let turn = turn ?? CaptureMoveFence.shared.begin(summary.id)
+        guard let client = makeClient(), CaptureMoveFence.shared.isCurrent(turn) else { return }
         do {
             try await client.updateCapture(id: summary.id, .file(into: folderId))
             guard fence.holds else { return }
@@ -1723,11 +1743,12 @@ struct CaptureDetailView: View {
             await reload()
         } catch {
             guard fence.holds else { return }
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
     }
 
     private func createFolderAndMove(_ intent: FolderEditIntent) async {
+        let turn = CaptureMoveFence.shared.begin(summary.id)
         guard let client = makeClient() else { return }
         do {
             let created = try await client.createFolder(
@@ -1737,10 +1758,10 @@ struct CaptureDetailView: View {
             // The folder exists whether or not the move below succeeds.
             await SyncActivity.shared.publish(.capturesChanged)
             await loadFolders()
-            await file(into: created.id)
+            await file(into: created.id, turn: turn)
         } catch {
             guard fence.holds else { return }
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
     }
 
@@ -1757,7 +1778,7 @@ struct CaptureDetailView: View {
             dismiss()
         } catch {
             guard fence.holds else { return }
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
     }
 
@@ -1792,7 +1813,7 @@ struct CaptureDetailView: View {
             }
         } catch {
             guard fence.holds else { return }
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
     }
 
@@ -1815,8 +1836,62 @@ struct CaptureDetailView: View {
             await reload()
         } catch {
             guard fence.holds else { return }
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
+    }
+
+    private static func plainError(for error: Error) -> String {
+        if case .transport(let detail)? = error as? APIError,
+           OfflineErrors.isOffline(transportDetail: detail) {
+            return "You’re offline. Check your connection and try again."
+        }
+        if OfflineErrors.isOffline(error) {
+            return "You’re offline. Check your connection and try again."
+        }
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .unauthorized:
+                return "This iPhone isn’t authorised with Murmur. Connect it again in Settings."
+            case .forbidden:
+                return "Murmur didn’t accept that request. Check your connection in Settings."
+            case .transport:
+                return "Can’t reach Murmur. Check your connection and try again."
+            case .server:
+                return "Murmur is having trouble right now. Try again in a moment."
+            case .notConfigured:
+                return "Murmur isn’t set up for that yet."
+            case .rejected:
+                return "Murmur couldn’t complete that request. Try again in a moment."
+            }
+        }
+        if error is URLError {
+            return "Can’t reach Murmur. Check your connection and try again."
+        }
+        return "Try again in a moment."
+    }
+
+    /// Turn a raw backend model ID (such as `gemini-2.5-flash-001` or `claude-sonnet-4-5-20250929`)
+    /// into a readable name without exposing internal version stamps.
+    private static func friendlyModelName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Standard" }
+        // Strip provider prefix like "google/" or "anthropic/".
+        let bare = trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+        let parts = bare.split(separator: "-").map(String.init)
+        // Drop trailing date or build stamps (e.g. 20250929, 001, preview, latest).
+        let cleaned = parts.filter { part in
+            if part.count == 8 && part.allSatisfy(\.isNumber) { return false }
+            if part.count == 3 && part.allSatisfy(\.isNumber) { return false }
+            let lower = part.lowercased()
+            return lower != "preview" && lower != "latest" && lower != "exp"
+        }
+        let formatted = cleaned.map { token -> String in
+            let lower = token.lowercased()
+            if lower == "gpt" { return "GPT" }
+            if lower == "o1" || lower == "o3" || lower == "o4" { return lower }
+            return lower.prefix(1).uppercased() + lower.dropFirst()
+        }
+        return formatted.isEmpty ? trimmed : formatted.joined(separator: " ")
     }
 }
 
@@ -1921,21 +1996,19 @@ private struct DetailPresentations: ViewModifier {
                     onCreateFolderAndMove(intent)
                 }
             }
-            .alert("Rename recording", isPresented: $isRenaming) {
+            .alert("Rename lecture", isPresented: $isRenaming) {
                 TextField("Name", text: $renamedTitle)
                 Button("Cancel", role: .cancel) { }
                 Button("Save", action: onRename)
                     // A courtesy. `CaptureUpdate.rename(to:)` is the check that actually holds.
                     .disabled(renamedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            } message: {
-                Text("A blank name makes a lecture you cannot tell from its neighbours.")
             }
             .confirmationDialog(
                 "Delete “\(title)”?",
                 isPresented: $isConfirmingDelete,
                 titleVisibility: .visible
             ) {
-                Button("Delete recording", role: .destructive, action: onDelete)
+                Button("Delete lecture", role: .destructive, action: onDelete)
                 Button("Keep it", role: .cancel) { }
             } message: {
                 Text(deletionWarning)
@@ -1943,7 +2016,7 @@ private struct DetailPresentations: ViewModifier {
             // Once the lecture is on screen a failure from a refresh or a regeneration needs
             // somewhere to go. A real binding, not `.constant`, so a dismissal clears it.
             .alert(
-                "Something went wrong",
+                "Couldn’t finish that",
                 isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
             ) {
                 Button("OK") { error = nil }

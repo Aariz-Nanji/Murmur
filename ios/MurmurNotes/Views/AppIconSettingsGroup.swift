@@ -80,7 +80,9 @@ struct AppIconSettingsGroup: View {
     #endif
 
     private var footnote: String {
-        supportsAlternateIcons ? AppIconText.iOSFootnote : AppIconText.iOSUnsupported
+        // Not `AppIconText.iOSFootnote`, which opens with "Default is Original." — the name of a
+        // decision, not something a student needs. That shared string is the Mac's too.
+        supportsAlternateIcons ? "iOS confirms the change with a short message." : AppIconText.iOSUnsupported
     }
 
     private func choose(_ variant: AppIconVariant) {

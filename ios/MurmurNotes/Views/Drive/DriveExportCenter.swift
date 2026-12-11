@@ -38,8 +38,10 @@ final class DriveExportCenter {
     private(set) var runs: [String: ExportRunSummary] = [:]
     /// The bulk run that is still active, if there is one. There can be at most one per user.
     private(set) var activeBulkRunId: String?
-    /// True while a browser trip or a connection change is in flight, so buttons can't double-fire.
-    private(set) var isBusy = false
+    /// True while a browser trip or a connection or pairing change is in flight, so buttons can't
+    /// double-fire. Held from before a change's first request until its reload has landed.
+    var isBusy: Bool { gate.isHeld }
+    @ObservationIgnored private let gate = DriveMutationGate()
 
     /// Runs this phone has asked the server to stop and is still reconciling (re-reading until
     /// nothing is being written), so every screen showing the run says "Stopping…" together.
@@ -79,7 +81,9 @@ final class DriveExportCenter {
         // Only lectures and meetings are exported (the server's prepare step); dictation is not.
         let captures = try? await client.listCaptures(in: .all)
         let lectures = captures?.filter { $0.type != .dictation }.count
-        return DriveLibrarySnapshot(folders: (try? await folders) ?? [], lectureCount: lectures)
+        // Thrown, not answered as no folders: "Folders in Drive" shows a failed load with Retry
+        // rather than "No folders yet", and the export sheet keeps what it had.
+        return DriveLibrarySnapshot(folders: try await folders, lectureCount: lectures)
     }
 
     // MARK: - The API and its driver
@@ -125,12 +129,20 @@ final class DriveExportCenter {
     // MARK: - Connection
 
     /// Read the connection and any active runs.
+    ///
+    /// Fenced like `loadDriveFolders`: if a change (connect, disconnect, a new default folder)
+    /// started while this read was in flight, its answer and its error are both dropped, because
+    /// the change has already published the newer connection.
     func refresh() async {
         guard let api else { return }
+        let token = gate.readToken()
         do {
-            connection = try await api.googleConnection()
+            let read = try await api.googleConnection()
+            guard let read = gate.admit(token, read) else { return }
+            connection = read
             availability = .ready
         } catch {
+            guard gate.admit(token, DriveReadFailure(DriveErrorText.describe(error))) != nil else { return }
             availability = DriveErrorText.isNotConfigured(error)
                 ? .notConfigured : .unreachable(DriveErrorText.describe(error))
             return
@@ -141,22 +153,25 @@ final class DriveExportCenter {
     /// Connect a Google account. Answers an error sentence, or nil when it worked or the person
     /// closed the sheet (which is not an error, and says nothing).
     func connect() async -> String? {
-        guard !isBusy, let api else { return nil }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let start = try await api.startGoogleConnect()
-            return await finishTrip(start, api: api).error
-        } catch {
-            return note(error)
-        }
+        guard let api else { return nil }
+        return await gate.run { () -> String? in
+            do {
+                let start = try await api.startGoogleConnect()
+                return await finishTrip(start, api: api).error
+            } catch {
+                return note(error)
+            }
+        } ?? nil
     }
 
     /// Open Google's picker. Answers the folders picked (empty if none) or an error sentence.
     func pick(_ target: PickTarget) async -> (folders: [DriveFolderRef], error: String?) {
-        guard !isBusy, let api else { return ([], nil) }
-        isBusy = true
-        defer { isBusy = false }
+        await gate.run { await pickTrip(target) } ?? ([], nil)
+    }
+
+    /// The picker trip itself, for a caller already holding the gate.
+    private func pickTrip(_ target: PickTarget) async -> (folders: [DriveFolderRef], error: String?) {
+        guard let api else { return ([], nil) }
         do {
             let start = try await api.startPicker(target: target)
             return await finishTrip(start, api: api)
@@ -189,30 +204,32 @@ final class DriveExportCenter {
     }
 
     func disconnect() async -> String? {
-        guard !isBusy, let api else { return nil }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            _ = try await api.disconnectGoogle()
-            connection = nil
-            mappings = []
-            knownFolders = []
-            // Disconnecting cancels the user's runs on the server.
-            await stopFollowingAll()
-            return nil
-        } catch {
-            return note(error)
-        }
+        guard let api else { return nil }
+        return await gate.run { () -> String? in
+            do {
+                _ = try await api.disconnectGoogle()
+                connection = nil
+                mappings = []
+                knownFolders = []
+                // Disconnecting cancels the user's runs on the server.
+                await stopFollowingAll()
+                return nil
+            } catch {
+                return note(error)
+            }
+        } ?? nil
     }
 
     func setDefaultFolder(_ folder: DriveFolderRef) async -> String? {
         guard let api else { return nil }
-        do {
-            connection = try await api.setDefaultFolder(ref: folder.id)
-            return nil
-        } catch {
-            return note(error)
-        }
+        return await gate.run { () -> String? in
+            do {
+                connection = try await api.setDefaultFolder(ref: folder.id)
+                return nil
+            } catch {
+                return note(error)
+            }
+        } ?? nil
     }
 
     /// "Make a “Murmur” folder in My Drive", then make it the default.
@@ -220,83 +237,105 @@ final class DriveExportCenter {
     /// `requestId` is the caller's, held for as long as its screen is up: a second tap after a
     /// timeout is the same request, and the server answers it with the same folder.
     func makeMurmurFolder(requestId: UUID) async -> String? {
-        guard !isBusy, let api else { return nil }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let folder = try await api.createDriveFolder(
-                name: DriveExportText.murmurFolderName, parent: DriveFolderRef.myDriveParent,
-                requestId: requestId, mapFolderId: nil
-            )
-            connection = try await api.setDefaultFolder(ref: folder.id)
-            return nil
-        } catch {
-            return note(error)
-        }
+        guard let api else { return nil }
+        return await gate.run { () -> String? in
+            do {
+                let folder = try await api.createDriveFolder(
+                    name: DriveExportText.murmurFolderName, parent: DriveFolderRef.myDriveParent,
+                    requestId: requestId, mapFolderId: nil
+                )
+                connection = try await api.setDefaultFolder(ref: folder.id)
+                return nil
+            } catch {
+                return note(error)
+            }
+        } ?? nil
     }
 
     // MARK: - Drive folders and pairings
 
+    /// A screen's own reload. Its answer is dropped if a change started meanwhile (or is still in
+    /// flight): that change's reload brings the newer pairings, and this one would put the old
+    /// ones back.
     func loadDriveFolders() async -> String? {
+        guard api != nil else { return nil }
+        let token = gate.readToken()
+        return await fetchDriveFolders(apply: { [gate] in gate.mayApply(token) })
+    }
+
+    /// The reload at the end of a change, made while the change still holds the gate. Its error
+    /// is the change's to report.
+    private func reloadDriveFolders() async -> String? {
+        await fetchDriveFolders(apply: { true })
+    }
+
+    /// `apply` fences both the answer and the error: a stale failure says nothing.
+    private func fetchDriveFolders(apply: () -> Bool) async -> String? {
         guard let api else { return nil }
         do {
             async let pairs = api.mappings()
             async let folders = api.driveFolders()
-            mappings = try await pairs
-            knownFolders = try await folders
+            let (newMappings, newFolders) = try await (pairs, folders)
+            guard apply() else { return nil }
+            mappings = newMappings
+            knownFolders = newFolders
             return nil
         } catch {
+            guard apply() else { return nil }
             return note(error)
         }
     }
 
     /// Pair a Murmur folder with a folder chosen in Google's picker.
     func pairWithPicker(folderId: String) async -> String? {
-        let picked = await pick(.mapping(folderId: folderId))
-        if picked.error == nil { _ = await loadDriveFolders() }
-        return picked.error
+        await gate.run { () -> String? in
+            let picked = await pickTrip(.mapping(folderId: folderId))
+            guard picked.error == nil else { return picked.error }
+            return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
+        } ?? nil
     }
 
     /// Pair a Murmur folder with one Murmur already knows about.
     func pair(folderId: String, with driveFolder: DriveFolderRef) async -> String? {
         guard let api else { return nil }
-        do {
-            _ = try await api.setMapping(folderId: folderId, ref: driveFolder.id)
-            _ = await loadDriveFolders()
-            return nil
-        } catch {
-            return note(error)
-        }
+        return await gate.run { () -> String? in
+            do {
+                _ = try await api.setMapping(folderId: folderId, ref: driveFolder.id)
+                return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
+            } catch {
+                return note(error)
+            }
+        } ?? nil
     }
 
     /// "Create “Math” in Murmur Notes": a new Drive folder named after the Murmur one, under
     /// `parent` (My Drive when nil), saved as its pairing in the same request.
     func createAndPair(folder: Folder, in parent: DriveFolderRef?, requestId: UUID) async -> String? {
-        guard !isBusy, let api else { return nil }
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            _ = try await api.createDriveFolder(
-                name: folder.name, parent: parent?.id ?? DriveFolderRef.myDriveParent,
-                requestId: requestId, mapFolderId: folder.id
-            )
-            _ = await loadDriveFolders()
-            return nil
-        } catch {
-            return note(error)
-        }
+        guard let api else { return nil }
+        return await gate.run { () -> String? in
+            do {
+                _ = try await api.createDriveFolder(
+                    name: folder.name, parent: parent?.id ?? DriveFolderRef.myDriveParent,
+                    requestId: requestId, mapFolderId: folder.id
+                )
+                return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
+            } catch {
+                return note(error)
+            }
+        } ?? nil
     }
 
     /// "Put in Murmur Notes": remove the pairing, so the folder's lectures go to the destination.
     func unpair(folderId: String) async -> String? {
         guard let api else { return nil }
-        do {
-            _ = try await api.removeMapping(folderId: folderId)
-            _ = await loadDriveFolders()
-            return nil
-        } catch {
-            return note(error)
-        }
+        return await gate.run { () -> String? in
+            do {
+                _ = try await api.removeMapping(folderId: folderId)
+                return DriveMutationGate.outcome(write: nil, reload: await reloadDriveFolders())
+            } catch {
+                return note(error)
+            }
+        } ?? nil
     }
 
     /// Record what an error says about the server as a whole, and answer its sentence.
@@ -437,9 +476,12 @@ final class DriveExportCenter {
         }
     }
 
+    /// Fenced like the connection read: Disconnect cancels the user's runs and stops following
+    /// them, so a list of active runs that was requested before it (or while it was in flight)
+    /// must not publish those runs again or start following them.
     private func followActiveRuns() async {
         guard let api else { return }
-        guard let active = try? await api.activeExports() else { return }
+        guard let active = await gate.read({ try await api.activeExports() }) else { return }
         for run in active where run.isActive {
             publish(run)
             follow(runId: run.id)

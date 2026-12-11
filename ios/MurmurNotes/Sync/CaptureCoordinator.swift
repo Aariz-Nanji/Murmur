@@ -27,6 +27,19 @@ final class CaptureCoordinator {
 
     private var cachedQueue: SyncQueue?
 
+    /// The latest name and folder for each recording still being made. Beside the outbox, not in
+    /// the recordings directory. See `RecordingPlanStore`.
+    static let plans = RecordingPlanStore(
+        directory: URL.documentsDirectory.appendingPathComponent("RecordingPlans", isDirectory: true)
+    )
+
+    /// Recordings the student discarded from the recording screen, marked before the discard is
+    /// acknowledged so adoption never brings one back. The markers sit in the recordings directory, beside the audio they
+    /// condemn. See `DiscardedRecordings`.
+    static let discards = DiscardedRecordings(
+        recordingsDirectory: AudioRecorderService.recordingsDirectory
+    )
+
     /// Nil until the device has been enrolled.
     ///
     /// Built on demand and cached rather than `lazy`, and the difference is load-bearing: a
@@ -56,6 +69,8 @@ final class CaptureCoordinator {
             queue: queue,
             pipeline: SpeechPipeline(),
             recordingsDirectory: AudioRecorderService.recordingsDirectory,
+            plans: Self.plans,
+            discards: Self.discards,
             // Screen-off transcription: iOS 26's continued-processing task when the system will
             // run one, inline otherwise. See `BackgroundTranscription`.
             host: ContinuedTaskHost(),
@@ -296,7 +311,10 @@ final class CaptureCoordinator {
     /// change — the record button coming back where the "return to recording" button was — is
     /// `recorder.isCapturing`, which is `@Observable` and updates itself.
     func discardInProgress(_ clientId: UUID) async {
-        Self.discardAudio(for: [clientId])
+        Self.plans.remove(for: clientId)
+        // Through the marker written before the discard was acknowledged: it goes only once no
+        // file of this recording is left, and orphan adoption retries the deletion until then.
+        Self.discards.finish(clientId)
     }
 
     /// Delete the audio for captures that no longer need it.

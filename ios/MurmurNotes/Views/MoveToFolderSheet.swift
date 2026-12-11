@@ -15,11 +15,14 @@ struct MoveToFolderSheet: View {
     let captureTitle: String
     let currentFolderId: String?
     let folders: [Folder]
+    var headingTitle: String = "Move to folder"
+    var unfiledHint: String = "Removes this lecture from its folder"
 
     let onPick: (CaptureUpdate.Filing) -> Void
     /// Asked for once this sheet has gone; the library opens the folder editor from its
     /// `onDismiss`, because presenting a second sheet while this one animates out is dropped.
-    let onNewFolder: () -> Void
+    /// Nil hides the "New folder…" row (for example, while recording).
+    var onNewFolder: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.murmurTheme) private var theme
@@ -46,12 +49,14 @@ struct MoveToFolderSheet: View {
                             choose(.unfiled)
                         }
                         .accessibilityLabel("No folder")
-                        .accessibilityHint("Removes this recording from its folder")
+                        .accessibilityHint(unfiledHint)
                     }
 
-                    actionRow(title: "New folder…", systemImage: "plus", outline: nil) {
-                        onNewFolder()
-                        dismiss()
+                    if let onNewFolder {
+                        actionRow(title: "New folder…", systemImage: "plus", outline: nil) {
+                            onNewFolder()
+                            dismiss()
+                        }
                     }
                 }
                 .padding(.bottom, 16)
@@ -70,7 +75,7 @@ struct MoveToFolderSheet: View {
     private var heading: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Move to folder")
+                Text(headingTitle)
                     .murmurText(.sheetTitle)
                     .foregroundStyle(theme.palette.ink)
                     .accessibilityAddTraits(.isHeader)
@@ -90,7 +95,12 @@ struct MoveToFolderSheet: View {
     }
 
     private var emptyState: some View {
-        Text("No folders yet. Make one below, then move this recording into it.")
+        // Neutral: the list can be empty while the lecture is in a folder (the list has not loaded),
+        // so this says nothing about where it is filed. It points at "New folder…" only when that
+        // row is offered; while recording it is hidden.
+        Text(onNewFolder == nil
+             ? "No folders to show."
+             : "No folders to show. You can make one below.")
             .murmurText(.body)
             .foregroundStyle(theme.palette.inkSecondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -192,6 +202,6 @@ struct MoveToFolderSheet: View {
     }
 
     private static func countText(_ count: Int) -> String {
-        count == 1 ? "1 recording" : "\(count) recordings"
+        count == 1 ? "1 lecture" : "\(count) lectures"
     }
 }

@@ -163,21 +163,29 @@ struct MarkQuoteCard: View {
 
     @Environment(\.murmurTheme) private var theme
     @Environment(\.noteTint) private var tint
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let palette = theme.palette
         let pastel = palette.fill(for: tint)
+        // Stacked at accessibility sizes, like `TranscriptLine`: side by side, the heading and the
+        // word badge squeeze each other to a word per line.
+        let header = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
 
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "bookmark.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(pastel)
-                    .accessibilityHidden(true)
-                Text("You marked this · \(time)")
-                    .murmurText(.markHeading)
-                    .foregroundStyle(pastel)
-                    .fixedSize(horizontal: false, vertical: true)
+            header {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: "bookmark.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(pastel)
+                        .accessibilityHidden(true)
+                    Text("You marked this · \(time)")
+                        .murmurText(.markHeading)
+                        .foregroundStyle(pastel)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let word, !word.isEmpty {
                     Text(word)
                         .murmurText(.stateChip)

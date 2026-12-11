@@ -266,7 +266,7 @@ struct SearchView: View {
                     .frame(minHeight: 52)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(RowPress())
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(theme.palette.hairline).frame(height: 1)
                 }
@@ -362,7 +362,7 @@ struct SearchView: View {
                         .frame(minHeight: 52)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowPress())
                     .accessibilityLabel("Folder \(folder.name), \(folder.captureCount) lectures. Show its lectures")
                 }
             }
@@ -387,7 +387,7 @@ struct SearchView: View {
                     } label: {
                         snippetResult(capture)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(RowPress())
                 }
             }
 

@@ -40,6 +40,12 @@ struct RecordingView: View {
     /// large.
     let folderName: String?
     let folderTint: FolderTint
+    var folders: [Folder] = []
+    var currentFolderId: String? = nil
+    var onPickFolder: ((CaptureUpdate.Filing) -> Void)? = nil
+    /// Set by the parent when a confirmed discard could not be made safe (its marker could not be
+    /// written), so nothing was discarded and the recording carries on.
+    var discardFailed: Binding<Bool> = .constant(false)
 
     /// Whether to ask what this lecture is called — **over the top of a recording that is
     /// already running.** The microphone opened before this screen was drawn; the field can only
@@ -54,6 +60,7 @@ struct RecordingView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var isConfirmingDiscard = false
+    @State private var isChoosingFolder = false
 
     /// The wall-clock moment the recording started, read from the session rather than from a
     /// `Date()` here: this view is created after the microphone opens, and more than once if the
@@ -98,6 +105,25 @@ struct RecordingView: View {
             elapsed: recorder.elapsed,
             confirm: onDiscard
         ))
+        .alert("Couldn’t discard", isPresented: discardFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Murmur is still recording. Try again in a moment.")
+        }
+        .sheet(isPresented: $isChoosingFolder) {
+            MoveToFolderSheet(
+                captureTitle: "The recording keeps going while you choose.",
+                currentFolderId: currentFolderId,
+                folders: folders,
+                headingTitle: "Record into",
+                unfiledHint: "Records without a folder",
+                onPick: { filing in
+                    onPickFolder?(filing)
+                },
+                onNewFolder: nil
+            )
+            .environment(\.murmurTheme, theme)
+        }
     }
 
     private var middle: some View {
@@ -147,29 +173,39 @@ struct RecordingView: View {
     /// that says it will ask, and a dialog whose default keeps recording: three deliberate taps,
     /// none on a path to anything else. Never in the bottom row, a thumb-slip from Mark or Stop.
     private var topRow: some View {
-        HStack(spacing: 10) {
-            Button(action: onMinimise) {
-                Image(systemName: "chevron.down").pastelControl()
-            }
-            .buttonStyle(PressedFill())
-            // Says what it does *and* what it does not do.
-            .accessibilityLabel("Back to library")
-            .accessibilityHint("The recording keeps going. Return from the library to stop it.")
-
-            Spacer(minLength: 8)
-
-            RecordingChip(text: chipText, isLive: isLive)
-                .accessibilityLabel(chipText)
-
-            Menu {
-                Button(role: .destructive) { isConfirmingDiscard = true } label: {
-                    Label(DiscardRecordingText.menuItem, systemImage: "trash")
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button(action: onMinimise) {
+                    Image(systemName: "chevron.down").pastelControl()
                 }
-            } label: {
-                Image(systemName: "ellipsis").pastelControl()
+                .buttonStyle(PressedFill())
+                // Says what it does *and* what it does not do.
+                .accessibilityLabel("Back to library")
+                .accessibilityHint("The recording keeps going. Return from the library to stop it.")
+
+                Spacer(minLength: 8)
+
+                if !typeSize.isAccessibilitySize {
+                    RecordingChip(text: chipText, isLive: isLive)
+                        .accessibilityLabel(chipText)
+                }
+
+                Menu {
+                    Button(role: .destructive) { isConfirmingDiscard = true } label: {
+                        Label(DiscardRecordingText.menuItem, systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").pastelControl()
+                }
+                .accessibilityLabel("More")
+                .accessibilityHint("Holds the option to discard this recording")
             }
-            .accessibilityLabel("More")
-            .accessibilityHint("Holds the option to discard this recording")
+
+            if typeSize.isAccessibilitySize {
+                RecordingChip(text: chipText, isLive: isLive)
+                    .accessibilityLabel(chipText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -199,12 +235,36 @@ struct RecordingView: View {
                 .foregroundStyle(ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text(folderName ?? "No folder")
-                .murmurText(.cardMeta)
-                .foregroundStyle(quiet)
-                .lineLimit(1)
-                .frame(minHeight: 32, alignment: .center)
+            if onPickFolder != nil {
+                Button {
+                    isChoosingFolder = true
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // Wraps rather than truncating: at the largest text sizes a folder name
+                        // cut to "Organic Che…" is not a name the student can check.
+                        Text(folderName ?? "No folder")
+                            .murmurText(.cardMeta)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(quiet)
+                    .frame(minHeight: 44, alignment: .center)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .accessibilityLabel(folderName.map { "Recording into \($0)" } ?? "Not in a folder")
+                .accessibilityHint("Choose a folder for this recording")
+            } else {
+                Text(folderName ?? "No folder")
+                    .murmurText(.cardMeta)
+                    .foregroundStyle(quiet)
+                    .lineLimit(1)
+                    .frame(minHeight: 32, alignment: .center)
+                    .accessibilityLabel(folderName.map { "Recording into \($0)" } ?? "Not in a folder")
+            }
 
             Text(Self.timeString(recorder.elapsed))
                 .murmurText(.timer)
@@ -260,7 +320,7 @@ struct RecordingView: View {
         case .paused:
             // Said before it happens, not apologised for afterwards: a paused recorder can be shut
             // down by iOS, so the pause does not survive leaving the app.
-            return "Paused. Recording restarts by itself if you leave the app or lock the phone — a paused recorder can be shut down by iOS, and that would cost the whole lecture."
+            return "Paused. Resumes automatically if you leave Murmur or lock the phone."
         case .interrupted:
             return "Something else is using the microphone. Recording starts again by itself when it is free."
         default:
@@ -294,16 +354,24 @@ struct RecordingView: View {
         let bookmarks = recorder.session?.bookmarks ?? []
         let shown = MarkListText.visible(bookmarks)
 
+        let headerLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+            headerLayout {
                 Text(bookmarks.isEmpty ? "No marks yet" : "\(bookmarks.count) \(bookmarks.count == 1 ? "mark" : "marks")")
                     .murmurText(.cardTitleGrid)
                     .foregroundStyle(palette.ink)
-                Spacer(minLength: 8)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 8)
+                }
                 if let startedAt {
                     Text("Started " + startedAt.formatted(date: .omitted, time: .shortened))
                         .murmurText(.timerFooter)
                         .foregroundStyle(palette.inkFaint)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -324,9 +392,31 @@ struct RecordingView: View {
                 }
             }
         }
-        // One element, read as one sentence — see `MarkListText.accessibilityLabel`.
+        // One element, read as one sentence — includes mark labels and start time so VoiceOver
+        // hears everything visible in this section.
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(MarkListText.accessibilityLabel(bookmarks))
+        .accessibilityLabel(marksAccessibilityLabel(bookmarks: bookmarks, startedAt: startedAt))
+    }
+
+    private func marksAccessibilityLabel(bookmarks: [CaptureBookmark], startedAt: Date?) -> String {
+        var parts: [String] = []
+        if bookmarks.isEmpty {
+            parts.append(MarkListText.accessibilityLabel(bookmarks))
+        } else {
+            let countWord = bookmarks.count == 1 ? "1 mark" : "\(bookmarks.count) marks"
+            let described = bookmarks.map { mark -> String in
+                let time = MarkListText.timestamp(atMs: mark.atMs)
+                if let label = mark.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                    return "\(time), \(label)"
+                }
+                return time
+            }
+            parts.append("\(countWord): \(described.joined(separator: ", "))")
+        }
+        if let startedAt {
+            parts.append("Started \(startedAt.formatted(date: .omitted, time: .shortened))")
+        }
+        return parts.joined(separator: ". ")
     }
 
     // MARK: - The controls
@@ -515,7 +605,6 @@ private struct MarkButton: View {
                         isEnabled ? palette.accent : palette.control,
                         in: RoundedRectangle(cornerRadius: 24, style: .continuous)
                     )
-                    .shadow(color: isEnabled ? palette.shadow.opacity(0.75) : .clear, radius: 12, x: 0, y: 8)
 
                 Text("Mark")
                     .murmurText(.fabLabel)
@@ -592,22 +681,22 @@ private struct RecordingWaveform: View {
     @State private var arrived = Date.distantPast
 
     var body: some View {
-        let trace = recorder.waveform
         // False while paused or interrupted — the bars freeze and go monochrome, which is the
         // whole signal that nothing is being captured.
         let isCapturing = recorder.session?.state == .recording
 
-        // Under Reduce Motion the travelling history is replaced by a single level bar. The setting
-        // is about movement, and seventy-two bars marching leftwards for ninety minutes is the
-        // clearest possible case of it — but the *information* must not go, because a live meter is
-        // the only honest proof the microphone is working, and a spinner is not. So the reading
-        // stays and the travel goes. Note this branch builds no `TimelineView` at all: under Reduce
-        // Motion there is no per-frame work on this screen whatsoever.
+        // Under Reduce Motion the travelling history is replaced by a single level bar updated once
+        // a second (DESIGN.md › Motion). Reading `recorder.waveform` only in the else branch keeps
+        // this view from invalidating at 20 Hz under Reduce Motion.
         if reduceMotion {
             ReducedLevelMeter(
-                level: trace.newest, color: isCapturing ? liveColor : frozenColor, track: restColor
+                recorder: recorder,
+                isCapturing: isCapturing,
+                color: isCapturing ? liveColor : frozenColor,
+                track: restColor
             )
         } else {
+            let trace = recorder.waveform
             GeometryReader { proxy in
                 // Built here, in `body`, so it is rebuilt when the trace changes and *not* when the
                 // clock ticks. This is the line that keeps the frame loop allocation-free.
@@ -711,17 +800,19 @@ private struct Comb {
     }
 }
 
-/// What the waveform becomes under Reduce Motion: one bar, no travel.
+/// What the waveform becomes under Reduce Motion: one static bar updated once a second
+/// (DESIGN.md › Motion).
 ///
-/// Still live — it is the current reading, not a decorative shape — because "is the microphone
-/// working?" is the question the waveform exists to answer and turning the answer off would be a
-/// worse accessibility outcome than the motion was. A level bar changing length is a data display
-/// rather than an animation, and there is no implicit animation attached to it.
+/// Reads `recorder.waveform.newest` inside a 1 Hz task rather than in `body` so `@Observable`
+/// does not invalidate the meter at 20 Hz.
 private struct ReducedLevelMeter: View {
 
-    let level: Float
+    let recorder: AudioRecorderService
+    let isCapturing: Bool
     let color: Color
     let track: Color
+
+    @State private var level: Float = 0
 
     var body: some View {
         GeometryReader { proxy in
@@ -735,6 +826,15 @@ private struct ReducedLevelMeter: View {
         .frame(height: 14)
         .frame(maxHeight: .infinity)
         .accessibilityHidden(true)
+        .task(id: isCapturing) {
+            level = recorder.waveform.newest
+            guard isCapturing else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled else { break }
+                level = recorder.waveform.newest
+            }
+        }
     }
 }
 
@@ -750,6 +850,7 @@ private struct NamePrompt: View {
     let dismiss: () -> Void
 
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var isBlank: Bool {
         name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -757,6 +858,9 @@ private struct NamePrompt: View {
 
     var body: some View {
         let palette = theme.palette
+        let buttonLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
 
         VStack(alignment: .leading, spacing: 12) {
             // Says the thing the user most needs to know at this exact moment. Without it, a
@@ -774,11 +878,11 @@ private struct NamePrompt: View {
                 guard !isBlank else { return }
                 commit(name)
             }
-            .frame(height: 24)
+            .frame(minHeight: 24)
             .padding(14)
             .background(palette.control, in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous))
 
-            HStack {
+            buttonLayout {
                 // "Keep" rather than "Cancel": nothing is cancelled, the suggestion simply
                 // stands. A Cancel here would imply it stops the recording.
                 Button("Keep suggestion", action: dismiss)
@@ -786,7 +890,9 @@ private struct NamePrompt: View {
                     .foregroundStyle(palette.inkSecondary)
                     .frame(minHeight: 44)
 
-                Spacer(minLength: 12)
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 12)
+                }
 
                 Button("Done") { commit(name) }
                     .murmurText(.button)
@@ -852,7 +958,8 @@ private struct DiscardRecordingDialog: ViewModifier {
             // Named for what it does rather than for the dialog it closes — see the token.
             Button(DiscardRecordingText.cancel, role: .cancel) { isPresented = false }
         } message: {
-            Text(DiscardRecordingText.message)
+            // A plain confirmation. What happens to the audio, and when, is the owner's wording.
+            Text("You can’t undo this.")
         }
     }
 }
@@ -909,6 +1016,7 @@ private struct SelectedTextField: UIViewRepresentable {
     /// which on this dark ground would be near-black on near-black. A `UITextField` has no access
     /// to `\.murmurTheme`, so the two colours it needs are handed in.
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func makeUIView(context: Context) -> SelectingTextField {
         let field = SelectingTextField()
@@ -917,9 +1025,9 @@ private struct SelectedTextField: UIViewRepresentable {
         field.returnKeyType = .done
         field.clearButtonMode = .whileEditing
         field.autocapitalizationType = .sentences
-        field.font = .preferredFont(forTextStyle: .body)
-        field.adjustsFontForContentSizeCategory = true
+        field.font = scaledFont
         field.borderStyle = .none
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.addTarget(
             context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged
         )
@@ -932,7 +1040,22 @@ private struct SelectedTextField: UIViewRepresentable {
         // sits inside a screen that redraws on every tick of the timer — would move the caret to
         // the end after every single keystroke.
         if field.text != text { field.text = text }
+        let targetFont = scaledFont
+        if field.font != targetFont {
+            field.font = targetFont
+            field.invalidateIntrinsicContentSize()
+        }
         apply(placeholder: placeholder, to: field)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: SelectingTextField, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.intrinsicContentSize.width
+        let fitted = uiView.sizeThatFits(CGSize(width: max(width, 0), height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: max(24, ceil(fitted.height)))
+    }
+
+    private var scaledFont: UIFont {
+        MurmurTextStyle.body.face.uiFont(fixedSize: MurmurTextStyle.body.scaledSize(for: typeSize))
     }
 
     private func apply(placeholder: String, to field: SelectingTextField) {

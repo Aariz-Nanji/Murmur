@@ -130,7 +130,19 @@ struct LibraryView: View {
     @State private var moving: CaptureSummary?
     /// Set by the move sheet's "New folder…" row, acted on once that sheet has actually gone. See
     /// the `onDismiss` on its presentation.
-    @State private var wantsNewFolder = false
+    @State private var pendingNewFolderMove: CaptureSummary?
+    /// Presented after the move sheet dismisses when the user tapped "New folder…", so the lecture
+    /// is filed into the new folder as soon as it is created.
+    @State private var creatingFolderForMove: CaptureSummary?
+    /// A confirmed discard whose marker could not be written, so nothing was discarded.
+    @State private var discardFailed = false
+    /// A "New folder" whose folder was made but whose move failed: kept, so "Try again" only
+    /// moves (a second create would make a second folder).
+    @State private var unfinishedMove: (capture: CaptureSummary, flow: FolderCreateMove)?
+    /// The latest move asked for each lecture, so a create-and-move still waiting on its folder
+    /// reload cannot file a lecture the student has since moved elsewhere. The app's one fence,
+    /// shared with the lecture's own screen. See `CaptureMoveFence`.
+    private var moves: CaptureMoveFence { .shared }
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
@@ -178,12 +190,16 @@ struct LibraryView: View {
                 // folder actually wears — including one the user chose. Deriving here would show a
                 // different colour from the card the same recording lands on ten seconds later.
                 folderTint: theme.tint(forFolder: recordingFolderId, in: folders),
+                folders: folders,
+                currentFolderId: recordingFolderId,
+                onPickFolder: { filing in applyRecordingFolder(filing) },
+                discardFailed: $discardFailed,
                 isNaming: $isNamingRecording,
                 proposedName: $proposedName,
                 onName: { name in applyName(name) }
             )
         }
-        // `onDismiss` rather than opening the folder manager from inside the sheet's own callback.
+        // `onDismiss` rather than opening the folder editor from inside the sheet's own callback.
         //
         // Dismissing one sheet and presenting another in the same turn is the case SwiftUI
         // reliably drops on the floor: the first is still animating out when the second is asked
@@ -193,23 +209,26 @@ struct LibraryView: View {
         // rather than a timed hop, because a `Task.sleep` long enough to be safe is also long
         // enough to feel broken, and one short enough to feel right is not safe.
         .sheet(item: $moving, onDismiss: {
-            guard wantsNewFolder else { return }
-            wantsNewFolder = false
-            // Straight into the name field, because that row is the user saying what they want.
-            // Cleared again when the folders screen closes, or the *next* time they open it from
-            // the chip row it would jump into a create sheet they did not ask for.
-            foldersOpenToCreate = true
-            isManagingFolders = true
+            guard let target = pendingNewFolderMove else { return }
+            pendingNewFolderMove = nil
+            creatingFolderForMove = target
         }) { capture in
             MoveToFolderSheet(
                 captureTitle: capture.title,
                 currentFolderId: capture.folderId,
                 folders: folders,
                 onPick: { filing in
-                    Task { await file(capture, as: filing) }
+                    let turn = moves.begin(capture.id)
+                    Task { await file(capture, as: filing, turn: turn) }
                 },
-                onNewFolder: { wantsNewFolder = true }
+                onNewFolder: { pendingNewFolderMove = capture }
             )
+        }
+        .sheet(item: $creatingFolderForMove) { capture in
+            FolderEditSheet(folder: nil, usedTints: folders.map(\.displayTint)) { intent in
+                let turn = moves.begin(capture.id)
+                Task { await createFolderAndMove(capture, intent: intent, turn: turn) }
+            }
         }
         .sheet(isPresented: $isManagingFolders, onDismiss: { foldersOpenToCreate = false }) {
             // `settle(after:)` handed down rather than the sheet publishing for itself. It is the
@@ -260,6 +279,13 @@ struct LibraryView: View {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }
                 Button("Not now", role: .cancel) { error = nil }
+            } else if error?.retriesMove == true, let pending = unfinishedMove {
+                Button("Try again") {
+                    error = nil
+                    let turn = moves.begin(pending.capture.id)
+                    Task { await runCreateAndMove(pending.capture, flow: pending.flow, intent: nil, turn: turn) }
+                }
+                Button("Cancel", role: .cancel) { error = nil; unfinishedMove = nil }
             } else {
                 Button("OK") { error = nil }
             }
@@ -423,7 +449,9 @@ struct LibraryView: View {
             // Only once something has been shown. On a cold launch the grid area is a spinner
             // already, and a second one up here reads as two things loading.
             if isLoading && hasLoadedOnce {
-                ProgressView().tint(theme.palette.inkMuted)
+                ProgressView()
+                    .tint(theme.palette.inkMuted)
+                    .accessibilityLabel("Loading lectures")
             }
 
             RoundIconControl(systemImage: "magnifyingglass", accessibilityLabel: "Search") {
@@ -708,6 +736,7 @@ struct LibraryView: View {
                 .tint(theme.palette.inkMuted)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 60)
+                .accessibilityLabel("Loading lectures")
         }
     }
 
@@ -1228,8 +1257,13 @@ struct LibraryView: View {
     /// slice is on screen, which is exactly the sort of thing not to work out locally — so
     /// `settle(after:)` publishes and the single subscriber turns that into one `show(_:)`. See
     /// `LibraryContents`.
-    private func file(_ capture: CaptureSummary, as filing: CaptureUpdate.Filing) async {
-        guard let client = makeClient() else { return }
+    ///
+    /// `turn` was taken when the student picked the folder. A move that has been superseded by a
+    /// later one for the same lecture before it could be sent is not sent.
+    private func file(
+        _ capture: CaptureSummary, as filing: CaptureUpdate.Filing, turn: CaptureMoveFence.Turn
+    ) async {
+        guard let client = makeClient(), moves.isCurrent(turn) else { return }
         do {
             try await client.updateCapture(id: capture.id, CaptureUpdate.file(filing))
             // Every cached filter that held the lecture before the move is now wrong about it.
@@ -1245,6 +1279,58 @@ struct LibraryView: View {
         } catch {
             guard fence.holds else { return }
             self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
+        }
+    }
+
+    /// Create a new folder from "Move to folder" and file the waiting lecture into it straight away.
+    private func createFolderAndMove(
+        _ capture: CaptureSummary, intent: FolderEditIntent, turn: CaptureMoveFence.Turn
+    ) async {
+        await runCreateAndMove(capture, flow: FolderCreateMove(), intent: intent, turn: turn)
+    }
+
+    /// The create (skipped once the folder exists), recorded as soon as it succeeds, then the move.
+    /// A failed move keeps the folder and offers "Try again" for the move alone.
+    ///
+    /// The row stays usable while the folder reload inside `recordCreated` is awaited. If the
+    /// student moves this lecture somewhere else in that time, `turn` is no longer the latest and
+    /// the move here is not sent: the folder is kept, and the lecture stays where they put it.
+    private func runCreateAndMove(
+        _ capture: CaptureSummary, flow: FolderCreateMove, intent: FolderEditIntent?,
+        turn: CaptureMoveFence.Turn
+    ) async {
+        guard let client = makeClient() else { return }
+        unfinishedMove = nil
+        do throws(FolderCreateMove.Failure) {
+            try await flow.run(
+                create: {
+                    guard let intent else { throw CancellationError() }
+                    return try await client.createFolder(
+                        name: intent.name, tint: intent.tint.tint, subject: intent.subject
+                    ).id
+                },
+                recordCreated: { _ in await settle(after: .createFolder) },
+                mayMove: { moves.isCurrent(turn) },
+                move: { folderId in
+                    try await client.updateCapture(id: capture.id, CaptureUpdate.file(.folder(folderId)))
+                    await settle(
+                        after: .fileCapture,
+                        mutation: .moved(captureId: capture.id, toFolderId: folderId)
+                    )
+                }
+            )
+        } catch {
+            guard fence.holds else { return }
+            switch error {
+            case .create(let failure):
+                self.error = Self.plainError(for: failure, title: "Couldn’t create folder")
+            case .move(let failure):
+                // The folder exists and the library already shows it; only the move is retried.
+                unfinishedMove = (capture, flow)
+                var shown = Self.plainError(for: failure, title: "Couldn’t move lecture")
+                shown.retriesMove = true
+                self.error = shown
+            }
         }
     }
 
@@ -1378,6 +1464,7 @@ struct LibraryView: View {
         }
 
         self.plan = plan
+        if let id = recorder.session?.clientId { Self.persist(plan, for: id) }
         isRecording = true
 
         if let target {
@@ -1410,7 +1497,42 @@ struct LibraryView: View {
     /// an alert over a lecture in progress is worse than quietly keeping it.
     private func applyName(_ typed: String) {
         guard let current = plan else { return }
-        plan = (try? current.named(typed)) ?? current
+        rememberPlan((try? current.named(typed)) ?? current)
+    }
+
+    /// The plan for the live recording, in state and on disk, so a Stop from the Lock Screen or
+    /// Action Button after this screen has gone, or orphan recovery after the process has gone,
+    /// files it the same way. See `RecordingPlanStore`.
+    private func rememberPlan(_ next: CapturePlan) {
+        plan = next
+        if let id = recorder.session?.clientId { Self.persist(next, for: id) }
+    }
+
+    /// Saved for a Stop or recovery after this screen or process has gone. A failed write is
+    /// logged: this process still files the recording under `next` (the store and `plan` both hold
+    /// it), and only a stop after the process has died could fall back to the suggested name.
+    private static func persist(_ next: CapturePlan, for id: UUID) {
+        do {
+            try CaptureCoordinator.plans.save(next, for: id)
+        } catch {
+            murmurLog(.error, Log.app, "app",
+                      "could not save this recording's folder and name: \(error.localizedDescription)")
+        }
+    }
+
+    /// Switch the folder a live recording will be filed into when it finishes.
+    private func applyRecordingFolder(_ filing: CaptureUpdate.Filing) {
+        guard let current = plan else { return }
+        let normalized: CaptureUpdate.Filing
+        switch filing {
+        case .folder(let id):
+            normalized = .folder(id)
+            MurmurPreferences.noteFolderUsed(id, in: .standard)
+            if !folders.isEmpty { QuickActions.publish(folders: folders) }
+        case .unfiled, .unchanged:
+            normalized = .unchanged
+        }
+        rememberPlan(CapturePlan(title: current.title, filing: normalized))
     }
 
     /// Throw away the recording in progress. Confirmed already; this is the irreversible half.
@@ -1438,6 +1560,19 @@ struct LibraryView: View {
     /// session is already `.discarded`, so nothing can enqueue it whether the bytes have gone yet
     /// or not.
     private func discardRecording() {
+        // The marker first, before anything is acknowledged or deleted: a crash, or an unlink that
+        // fails, must never let orphan adoption bring this recording back. If it cannot be
+        // written, nothing is discarded and the recording carries on. See `DiscardedRecordings`.
+        if let live = recorder.session?.clientId, recorder.isCapturing {
+            do {
+                try CaptureCoordinator.discards.mark(live)
+            } catch {
+                murmurLog(.error, Log.app, "app",
+                          "could not record a discard, so the recording continues: \(error.localizedDescription)")
+                discardFailed = true
+                return
+            }
+        }
         let clientId = recorder.discard()
 
         // Unconditionally, and *before* the guard. `discard()` answers nil when there is nothing
@@ -1464,12 +1599,21 @@ struct LibraryView: View {
         // Taken before the state is cleared. The plan was decided when Record was tapped — see
         // `startRecording` — and reading it here rather than rebuilding a title from `Date()` is
         // what stops a ninety-minute lecture being named for the moment it ended.
-        let finished = plan
+        // This session's plan first: it is the newest choice, even if writing it to disk failed.
+        // Then the store (this screen was rebuilt mid-lecture and lost its state). A recording with
+        // neither still saves, under the suggested name.
+        let remembered = plan
         isRecording = false
         isNamingRecording = false
         plan = nil
 
-        guard let url, let session, let finished else { return }
+        guard let url, let session else { return }
+        let finished = remembered ?? CaptureCoordinator.plans.plan(
+            for: session.clientId,
+            otherwise: CapturePlan(
+                title: CaptureNaming.suggestedTitle(folderName: nil, at: session.startedAt)
+            )
+        )
 
         // Outbox first, then a background run (iOS 26: the system's progress UI, screen off) or an
         // inline pass. See `BackgroundTranscription.finish`.
@@ -1578,6 +1722,8 @@ private struct LibraryError: Equatable {
     let message: String
     /// The alert offers to open Murmur's page in the Settings app (the microphone is off).
     var opensSettings = false
+    /// The alert offers "Try again" for a move into a folder that was just made.
+    var retriesMove = false
 }
 
 /// The app's one "New" dot state: a `NewNotesTracker` kept between launches.
@@ -1660,7 +1806,7 @@ private struct RenameAlert: ViewModifier {
 
     func body(content: Content) -> some View {
         content.alert(
-            "Rename recording",
+            "Rename lecture",
             isPresented: Binding(get: { capture != nil }, set: { if !$0 { capture = nil } })
         ) {
             TextField("Name", text: $title)
@@ -1669,8 +1815,6 @@ private struct RenameAlert: ViewModifier {
                 // A courtesy, not the check — `CaptureUpdate.rename(to:)` refuses a blank name
                 // whatever this button does, and the server refuses it after that.
                 .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        } message: {
-            Text("A blank name makes a row you cannot tell from its neighbours.")
         }
     }
 }
@@ -1691,7 +1835,7 @@ private struct DeleteCaptureDialog: ViewModifier {
             titleVisibility: .visible,
             presenting: capture
         ) { target in
-            Button("Delete recording", role: .destructive) {
+            Button("Delete lecture", role: .destructive) {
                 Task { await confirm(target) }
             }
             // Named rather than "Cancel", because at the moment of reading it the question is
@@ -1703,7 +1847,7 @@ private struct DeleteCaptureDialog: ViewModifier {
     }
 
     private var title: String {
-        guard let capture else { return "Delete this recording?" }
+        guard let capture else { return "Delete this lecture?" }
         return "Delete “\(capture.title)”?"
     }
 
@@ -1740,7 +1884,7 @@ private struct DiscardWaitingDialog: ViewModifier {
             titleVisibility: .visible,
             presenting: item
         ) { target in
-            Button("Discard recording", role: .destructive) {
+            Button("Discard lecture", role: .destructive) {
                 Task { await confirm(target) }
             }
             // "Keep trying" rather than "Keep it": the honest alternative to discarding a parked
@@ -1755,7 +1899,7 @@ private struct DiscardWaitingDialog: ViewModifier {
     }
 
     private var title: String {
-        guard let item else { return "Discard this recording?" }
+        guard let item else { return "Discard this lecture?" }
         return "Discard “\(item.payload.title)”?"
     }
 }

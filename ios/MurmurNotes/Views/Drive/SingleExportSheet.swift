@@ -47,7 +47,7 @@ struct SingleExportSheet: View {
     }
 
     var body: some View {
-        DriveSheetBody(title: DriveExportText.exportToDriveMenuItem) {
+        DriveSheetBody(title: "Export to Google Drive") {
             DriveConnectionGate {
                 form
             }
@@ -66,14 +66,14 @@ struct SingleExportSheet: View {
     private var form: some View {
         GroupSurface {
             DriveRow(
-                title: DriveExportText.intoLine(destination?.name ?? DriveExportText.chooseDriveFolder),
-                value: DriveExportText.changeEllipsis,
+                title: destination.map { DriveExportText.intoLine($0.name) } ?? "Choose a Drive folder",
+                value: destination != nil ? "Change" : nil,
                 showsChevron: true
             ) { isChoosingDestination = true }
             if !transcriptOnly {
                 DriveRowDivider()
                 Toggle(isOn: $includeTranscript) {
-                    Text(DriveExportText.includeTranscripts)
+                    Text("Include transcript")
                         .murmurText(.row)
                         .foregroundStyle(theme.palette.ink)
                         .fixedSize(horizontal: false, vertical: true)

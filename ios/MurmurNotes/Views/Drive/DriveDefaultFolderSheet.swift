@@ -41,13 +41,20 @@ struct DriveDefaultFolderSheet: View {
             }
             .padding(.horizontal, theme.metrics.gutter)
 
+            if center.isBusy {
+                ProgressView()
+                    .tint(theme.palette.inkMuted)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .accessibilityLabel("Updating Google Drive folder")
+            }
+
             if let error {
                 DriveErrorNote(text: error)
             }
 
             if !center.knownFolders.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
+                    GroupLabel(DriveExportText.knownFoldersHeading)
                     GroupSurface {
                         ForEach(Array(center.knownFolders.enumerated()), id: \.element.id) { index, folder in
                             if index > 0 { DriveRowDivider() }
@@ -60,6 +67,7 @@ struct DriveDefaultFolderSheet: View {
                             }
                         }
                     }
+                    .disabled(center.isBusy)
                 }
             }
 
@@ -84,6 +92,7 @@ struct DriveDefaultFolderSheet: View {
     }
 
     private func choose(_ folder: DriveFolderRef) async {
+        guard !center.isBusy else { return }
         error = await center.setDefaultFolder(folder)
         if error == nil { dismiss() }
     }

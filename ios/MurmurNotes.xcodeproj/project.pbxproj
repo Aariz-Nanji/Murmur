@@ -69,6 +69,11 @@
 		DS000024 /* DetailSearchLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000004 /* DetailSearchLogicTests.swift */; };
 		DS000025 /* SearchFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000005 /* SearchFlowTests.swift */; };
 		DS000026 /* DriveStopLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000006 /* DriveStopLogicTests.swift */; };
+		PN000011 /* DriveMutationGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = PN000001 /* DriveMutationGate.swift */; };
+		PN000012 /* FolderCreateMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = PN000002 /* FolderCreateMove.swift */; };
+		PN000021 /* DriveMutationGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = PN000001 /* DriveMutationGate.swift */; };
+		PN000022 /* FolderCreateMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = PN000002 /* FolderCreateMove.swift */; };
+		PN000023 /* PolishFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = PN000003 /* PolishFlowTests.swift */; };
 		A10D0014 /* SingleExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0013 /* SingleExportSheet.swift */; };
 		A10D0016 /* DriveDemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0015 /* DriveDemo.swift */; };
 		AB000101 /* RecordingToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000001 /* RecordingToggle.swift */; };
@@ -169,6 +174,9 @@
 		DS000004 /* DetailSearchLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailSearchLogicTests.swift; sourceTree = "<group>"; };
 		DS000005 /* SearchFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFlowTests.swift; sourceTree = "<group>"; };
 		DS000006 /* DriveStopLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveStopLogicTests.swift; sourceTree = "<group>"; };
+		PN000001 /* DriveMutationGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveMutationGate.swift; sourceTree = "<group>"; };
+		PN000002 /* FolderCreateMove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderCreateMove.swift; sourceTree = "<group>"; };
+		PN000003 /* PolishFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PolishFlowTests.swift; sourceTree = "<group>"; };
 		A10D0013 /* SingleExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleExportSheet.swift; sourceTree = "<group>"; };
 		A10D0015 /* DriveDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveDemo.swift; sourceTree = "<group>"; };
 		AB000001 /* RecordingToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingToggle.swift; sourceTree = "<group>"; };
@@ -288,6 +296,7 @@
 				A1C04001 /* AppIconSettingsGroup.swift */,
 				A1001017 /* LibraryCards.swift */,
 				A100101D /* MoveToFolderSheet.swift */,
+				PN000002 /* FolderCreateMove.swift */,
 				A1001032 /* FoldersView.swift */,
 				A10FF600 /* SubjectSectionView.swift */,
 				A1001034 /* FolderEditSheet.swift */,
@@ -351,6 +360,7 @@
 				A10D000F /* DriveExportSheet.swift */,
 				A10D0011 /* DriveExportProgressView.swift */,
 				DS000001 /* DriveStopLogic.swift */,
+				PN000001 /* DriveMutationGate.swift */,
 				A10D0013 /* SingleExportSheet.swift */,
 				A10D0015 /* DriveDemo.swift */,
 			);
@@ -390,6 +400,7 @@
 				DS000004 /* DetailSearchLogicTests.swift */,
 				DS000005 /* SearchFlowTests.swift */,
 				DS000006 /* DriveStopLogicTests.swift */,
+				PN000003 /* PolishFlowTests.swift */,
 			);
 			path = MurmurNotesTests;
 			sourceTree = "<group>";
@@ -576,6 +587,8 @@
 				DS000011 /* DriveStopLogic.swift in Sources */,
 				DS000012 /* DetailSearchLogic.swift in Sources */,
 				DS000013 /* SearchFlow.swift in Sources */,
+				PN000011 /* DriveMutationGate.swift in Sources */,
+				PN000012 /* FolderCreateMove.swift in Sources */,
 				A10D0014 /* SingleExportSheet.swift in Sources */,
 				A10D0016 /* DriveDemo.swift in Sources */,
 				AB000101 /* RecordingToggle.swift in Sources */,
@@ -616,6 +629,9 @@
 				DS000024 /* DetailSearchLogicTests.swift in Sources */,
 				DS000025 /* SearchFlowTests.swift in Sources */,
 				DS000026 /* DriveStopLogicTests.swift in Sources */,
+				PN000021 /* DriveMutationGate.swift in Sources */,
+				PN000022 /* FolderCreateMove.swift in Sources */,
+				PN000023 /* PolishFlowTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -77,18 +77,12 @@ struct DriveExportSheet: View {
 
     @ViewBuilder
     private var setupContent: some View {
-        Picker(DriveExportText.exportAllLectures, selection: $mode) {
-            Text(DriveExportText.modeMirror).tag(ExportRequest.BulkMode.mirror)
-            Text(DriveExportText.modeMap).tag(ExportRequest.BulkMode.map)
-        }
-        .pickerStyle(.segmented)
-        .frame(minHeight: 44)
-        .padding(.horizontal, theme.metrics.gutter)
+        DriveModePicker(selection: $mode)
 
         if mode == .mirror || destinationFolder == nil || library.folders.isEmpty {
             GroupSurface {
                 DriveRow(
-                    title: DriveExportText.intoLine(destinationFolder?.name ?? DriveExportText.chooseDriveFolder)
+                    title: destinationFolder.map { DriveExportText.intoLine($0.name) } ?? "Choose a Drive folder"
                 ) {
                     if center.connection?.defaultFolder == nil && destination == nil {
                         isChoosingDefault = true
@@ -167,7 +161,7 @@ struct DriveExportSheet: View {
             }
 
             if hasUnpairedFolders {
-                GroupLabel(DriveExportText.unpairedFoldersHeading.uppercased())
+                GroupLabel(DriveExportText.unpairedFoldersHeading)
                 GroupSurface {
                     unmappedChoice(.default, title: DriveExportText.putInChoice(defaultFolderName: into))
                     DriveRowDivider()
@@ -338,7 +332,7 @@ struct DriveDestinationSheet: View {
     @State private var error: String?
 
     var body: some View {
-        DriveSheetBody(title: DriveExportText.changeEllipsis) {
+        DriveSheetBody(title: "Choose Drive folder") {
             WideAccentButton(
                 title: DriveExportText.chooseDriveFolder, systemImage: "folder",
                 isDisabled: center.isBusy
@@ -362,7 +356,7 @@ struct DriveDestinationSheet: View {
 
             if !center.knownFolders.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    GroupLabel(DriveExportText.knownFoldersHeading.uppercased())
+                    GroupLabel(DriveExportText.knownFoldersHeading)
                     GroupSurface {
                         ForEach(Array(center.knownFolders.enumerated()), id: \.element.id) { index, folder in
                             if index > 0 { DriveRowDivider() }
@@ -379,5 +373,69 @@ struct DriveDestinationSheet: View {
             }
         }
         .task { _ = await center.loadDriveFolders() }
+    }
+}
+
+/// Bulk export mode selector in Google Sans Flex: a two-segment bar when both labels fit on one
+/// line, falling back to two selectable rows at larger Dynamic Type sizes so neither label clips.
+private struct DriveModePicker: View {
+
+    @Binding var selection: ExportRequest.BulkMode
+
+    @Environment(\.murmurTheme) private var theme
+
+    private let modes: [(mode: ExportRequest.BulkMode, title: String)] = [
+        (.mirror, DriveExportText.modeMirror),
+        (.map, DriveExportText.modeMap),
+    ]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            horizontalBar
+            verticalRows
+        }
+    }
+
+    private var horizontalBar: some View {
+        HStack(spacing: 4) {
+            ForEach(modes, id: \.mode) { item in
+                let isSelected = selection == item.mode
+                Button {
+                    selection = item.mode
+                } label: {
+                    Text(item.title)
+                        .murmurText(isSelected ? .segmentSelected : .segment)
+                        .foregroundStyle(isSelected ? theme.palette.onAccent : theme.palette.ink)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .background(
+                            isSelected ? theme.palette.accent : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .padding(4)
+        .background(
+            theme.palette.groundRaised,
+            in: RoundedRectangle(cornerRadius: PastelMetrics.cardRadius, style: .continuous)
+        )
+        .padding(.horizontal, theme.metrics.gutter)
+    }
+
+    private var verticalRows: some View {
+        GroupSurface {
+            ForEach(Array(modes.enumerated()), id: \.element.mode) { index, item in
+                if index > 0 { DriveRowDivider() }
+                DriveRow(title: item.title, showsChevron: false, isSelected: selection == item.mode) {
+                    selection = item.mode
+                }
+            }
+        }
     }
 }

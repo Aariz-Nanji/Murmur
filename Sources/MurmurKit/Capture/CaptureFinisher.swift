@@ -154,6 +154,12 @@ public actor CaptureFinisher {
     private let pipeline: any TranscriptionPipeline
     private let recordingsDirectory: URL
     private let adoption: Adoption
+    /// The latest name and folder chosen for each recording still being made. Nil on the Mac and
+    /// in tests that predate it: adoption then invents a plan, as it always did.
+    private let plans: RecordingPlanStore?
+    /// Recordings the student discarded from the recording screen. Never adopted; their deletion
+    /// is retried here. Consulted nowhere else: the outbox knows nothing about markers.
+    private let discards: DiscardedRecordings?
     private let host: (any ContinuedTranscriptionHost)?
     private let betweenChunks: @Sendable () async throws -> Void
     private let now: @Sendable () -> Date
@@ -200,6 +206,8 @@ public actor CaptureFinisher {
         pipeline: any TranscriptionPipeline,
         recordingsDirectory: URL,
         adopting adoption: Adoption = .lecture,
+        plans: RecordingPlanStore? = nil,
+        discards: DiscardedRecordings? = nil,
         host: (any ContinuedTranscriptionHost)? = nil,
         betweenChunks: @escaping @Sendable () async throws -> Void = {},
         stopSignal: TranscriptionStopSignal = TranscriptionStopSignal(),
@@ -209,6 +217,8 @@ public actor CaptureFinisher {
         self.pipeline = pipeline
         self.recordingsDirectory = recordingsDirectory
         self.adoption = adoption
+        self.plans = plans
+        self.discards = discards
         self.host = host
         self.betweenChunks = betweenChunks
         self.stopSignal = stopSignal
@@ -272,6 +282,8 @@ public actor CaptureFinisher {
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> FinishRoute {
         try await queue.enqueueAwaitingTranscription(payload, filing: filing)
+        // The outbox entry carries the name and folder from here on.
+        plans?.remove(for: payload.clientId)
 
         if runActive || submissionPending {
             lookAgain = true
@@ -576,9 +588,9 @@ public actor CaptureFinisher {
     /// 3. it is being transcribed by this process → not an orphan, its entry already exists and
     ///    a pass is filling it in.
     ///
-    /// A discarded recording is excluded by the first rule of all — it has no audio, because
-    /// discarding deletes it — so it can never be adopted. That is the guarantee the discard
-    /// button makes, and it survives this unchanged: nothing here ever recreates a file.
+    /// A discarded recording is never adopted: its marker is in the same directory listing as its
+    /// audio, and a marked id is excluded whether or not the audio could be removed yet. See
+    /// `DiscardedRecordings`.
     ///
     /// The one case this cannot distinguish is a recording that synced successfully and whose
     /// audio deletion then failed — a failed `unlink`, which is close to unheard of. Re-adopting
@@ -590,32 +602,49 @@ public actor CaptureFinisher {
     /// Returns what it adopted, so a caller can say something and a test can assert on it.
     @discardableResult
     public func adoptOrphans(excluding busy: Set<UUID> = []) async -> [UUID] {
-        let names = (try? FileManager.default.contentsOfDirectory(
-            atPath: recordingsDirectory.path
-        )) ?? []
+        // Listed first, before anything suspends, as it always was: `busy` was read by the caller
+        // just before this call, and only audio that already existed at this point is considered.
+        // One listing for the audio and the discard markers together. If it cannot be listed
+        // nothing is known to exist, so nothing is adopted and nothing is removed.
+        guard let names = recordingNames() else { return [] }
+        // A recording discarded from the recording screen is never adopted, whether or not its
+        // audio could be removed yet. Its deletion is retried on every pass; the marker goes only
+        // once the audio is confirmed gone.
+        let discarded = discards == nil ? [] : DiscardedRecordings.marked(in: names)
+        for id in discarded {
+            plans?.remove(for: id)
+            discards?.finish(id)
+        }
         let queued = Set(await queue.pending().map(\.payload.clientId))
         let candidates = OrphanedRecordings.identify(
-            fileNames: names, queued: queued, busy: busy.union(inFlight)
+            fileNames: names, queued: queued, busy: busy.union(inFlight).union(discarded)
         )
 
         var adopted: [UUID] = []
         for id in candidates {
-            guard let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory) else {
-                continue
-            }
+            // Asked again immediately before the write, because the awaits above and each enqueue
+            // below suspend: a recording discarded meanwhile is not adopted. Only a marker that is
+            // confirmed present stops the adoption. One that cannot be looked at does not: the
+            // audio is there, and never losing a recording wins.
+            guard discards?.state(of: id) != .marked,
+                  let audio = RecordingFile.existingURL(for: id, in: recordingsDirectory)
+            else { continue }
             // The file's creation date, because it is the only record of when the lecture
             // happened that survived: the session that knew `startedAt` died with the process.
             // It is right to within the time it took the recorder to create the file.
             let startedAt = (try? audio.resourceValues(forKeys: [.creationDateKey]).creationDate)
                 ?? Date()
+            // The plan the student last chose (a folder switched mid-lecture, a name typed), if
+            // the recording's process saved one before it died. Without one there is no folder:
+            // inventing one would file a lecture somewhere the user did not ask for.
+            let stored = plans?.plan(for: id)
             let payload = CapturePayload(
                 clientId: id,
                 type: adoption.type,
                 // The same function that names a recording nobody typed a name for, so an adopted
-                // lecture is called what it would have been called had nothing gone wrong. No
-                // folder: whatever folder was chosen at the tap died with the process, and
-                // inventing one would file a lecture somewhere the user did not ask for.
-                title: adoption.title(startedAt),
+                // lecture is called what it would have been called had nothing gone wrong —
+                // unless a stored plan says what the student called it.
+                title: stored?.title ?? adoption.title(startedAt),
                 startedAt: startedAt,
                 // Unknown until the audio is decoded; filled in from the sample count when the
                 // transcript lands. Zero is what "not measured" is spelled as here, and
@@ -625,7 +654,10 @@ public actor CaptureFinisher {
                 transcript: .notYetTranscribed
             )
             do {
-                try await queue.enqueueAwaitingTranscription(payload)
+                try await queue.enqueueAwaitingTranscription(
+                    payload, filing: stored?.filing ?? .unchanged
+                )
+                plans?.remove(for: id)
                 adopted.append(id)
             } catch {
                 // A single unwritable entry must not stop the others being adopted. It stays an
@@ -633,7 +665,19 @@ public actor CaptureFinisher {
                 continue
             }
         }
+        // A plan an earlier process left for a recording with no audio creates nothing and goes.
+        // Checked per plan at the moment of removal, never from the listings above.
+        let directory = recordingsDirectory
+        plans?.prune(whereAudioIsConfirmedAbsent: { id in
+            RecordingFile.possibleURLs(for: id, in: directory)
+                .allSatisfy(ConfirmedAbsence.isConfirmed(of:))
+        })
         return adopted
+    }
+
+    /// The recordings directory as it is now, or nil when it cannot be listed.
+    private func recordingNames() -> [String]? {
+        try? FileManager.default.contentsOfDirectory(atPath: recordingsDirectory.path)
     }
 }
 

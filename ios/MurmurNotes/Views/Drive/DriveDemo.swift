@@ -75,7 +75,7 @@ struct DriveDemoRoot: View {
     private var sheet: some View {
         switch screen {
         case .settings, .connect, .reconnect, .notconfigured:
-            DriveSheetBody(title: "Settings") { DriveSettingsGroup() }
+            DriveSheetBody(title: "Settings") { DriveSettingsGroup(pairingsRoute: .sheet) }
         case .export:
             DriveExportSheet()
         case .map:

@@ -47,6 +47,13 @@ struct FoldersView: View {
     @State private var isCreating = false
     /// Which folder's Drive pairing is open. Pairings live on the server, not on the folder.
     @State private var pairing: Folder?
+    /// Action requested from inside `FolderEditSheet`, run once the edit sheet finishes dismissing.
+    @State private var pendingEditFollowUp: PendingEditFollowUp?
+
+    private enum PendingEditFollowUp {
+        case drivePairing(Folder)
+        case delete(Folder)
+    }
 
     @State private var notice: String?
     @State private var error: String?
@@ -65,13 +72,25 @@ struct FoldersView: View {
                 content.murmurSheet()
             }
         }
-        .sheet(item: $editing) { folder in
-            FolderEditSheet(folder: folder) { intent in
-                Task { await commit(intent) }
+        .sheet(item: $editing, onDismiss: {
+            guard let followUp = pendingEditFollowUp else { return }
+            pendingEditFollowUp = nil
+            switch followUp {
+            case .drivePairing(let folder): pairing = folder
+            case .delete(let folder): deleting = folder
             }
+        }) { folder in
+            FolderEditSheet(
+                folder: folder,
+                onCommit: { intent in
+                    Task { await commit(intent) }
+                },
+                onDrivePairing: { pendingEditFollowUp = .drivePairing(folder) },
+                onDelete: { pendingEditFollowUp = .delete(folder) }
+            )
         }
         .sheet(isPresented: $isCreating) {
-            FolderEditSheet(folder: nil) { intent in
+            FolderEditSheet(folder: nil, usedTints: folders.map(\.displayTint)) { intent in
                 Task { await commit(intent) }
             }
         }
@@ -93,7 +112,7 @@ struct FoldersView: View {
         }
         // A real binding, not `.constant`, so a dismissal clears it.
         .alert(
-            "Something went wrong",
+            "Couldn’t finish that",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
         ) {
             Button("OK") { error = nil }
@@ -147,8 +166,6 @@ struct FoldersView: View {
 
                 GroupFootnote(Self.subjectNote)
                     .padding(.top, notice == nil ? 14 : 8)
-                GroupFootnote(Self.deletionNote)
-                    .padding(.top, 8)
 
                 Color.clear.frame(height: 40)
             }
@@ -316,10 +333,6 @@ struct FoldersView: View {
     private static let subjectNote =
         "To change a lecture's subject, move it to another folder. Notes already written keep their shape until you regenerate them."
 
-    /// The promise the delete dialog makes, kept on screen.
-    private static let deletionNote =
-        "Touch and hold a folder to delete it or choose its Drive folder. Deleting a folder keeps its lectures; they move to No folder."
-
     /// What deleting this folder will do, said **before** it happens — built on `captureCount`,
     /// because a warning that arrives with the result is not a warning.
     private static func folderDeletionWarning(for folder: Folder) -> String {
@@ -368,7 +381,7 @@ struct FoldersView: View {
             notice = nil
             await settle(.editFolder)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
     }
 
@@ -385,8 +398,38 @@ struct FoldersView: View {
                 : "Deleted “\(folder.name)”. \(Self.countText(result.unfiled)) moved to No folder."
             await settle(.deleteFolder)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error)
         }
+    }
+
+    private static func plainError(for error: Error) -> String {
+        if case .transport(let detail)? = error as? APIError,
+           OfflineErrors.isOffline(transportDetail: detail) {
+            return "You’re offline. Check your connection and try again."
+        }
+        if OfflineErrors.isOffline(error) {
+            return "You’re offline. Check your connection and try again."
+        }
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .unauthorized:
+                return "This iPhone isn’t authorised with Murmur. Connect it again in Settings."
+            case .forbidden:
+                return "Murmur didn’t accept that request. Check your connection in Settings."
+            case .transport:
+                return "Can’t reach Murmur. Check your connection and try again."
+            case .server:
+                return "Murmur is having trouble right now. Try again in a moment."
+            case .notConfigured:
+                return "Murmur isn’t set up for that yet."
+            case .rejected:
+                return "Murmur couldn’t complete that request. Try again in a moment."
+            }
+        }
+        if error is URLError {
+            return "Can’t reach Murmur. Check your connection and try again."
+        }
+        return "Try again in a moment."
     }
 }
 
