@@ -473,17 +473,14 @@ struct OnboardingView: View {
             case .downloading(let progress):
                 PastelChip(text: "Downloading", systemImage: "arrow.down")
                 PastelPanel {
-                    HStack {
-                        Text(progress.description).font(PastelCards.body)
-                        Spacer()
-                        // A download may show percent; transcription and notes never do.
-                        Text("\(Int((progress.fraction * 100).rounded()))%")
-                            .font(PastelCards.body.monospacedDigit())
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(verbatim: progress.description)
+                            .font(PastelCards.body)
                             .foregroundStyle(PastelCards.textSecondary)
+                        DownloadBar(fraction: progress.fraction)
                     }
-                    ProgressView(value: progress.fraction)
-                        .tint(PastelCards.textPrimary)
-                        .accessibilityLabel("Speech model download")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(progress.description)
                 }
                 bodyText("About 600 MB, downloaded once. You can carry on with setup while it downloads.")
 
@@ -534,10 +531,11 @@ struct OnboardingView: View {
                 Text("Try it here:").font(PastelCards.detail).foregroundStyle(PastelCards.textQuiet)
                 TextEditor(text: $testFieldText)
                     .font(PastelCards.body)
+                    .foregroundStyle(PastelCards.textBody)
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .frame(height: 72)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(PastelCards.control))
+                    .modifier(PastelFieldSurface())
                     .accessibilityLabel("Practice field")
             }
 

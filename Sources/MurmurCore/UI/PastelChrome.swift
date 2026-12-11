@@ -172,7 +172,8 @@ struct StageStripView: View {
                                 strip.activeStage == stage ? PastelCards.textPrimary : PastelCards.textQuiet
                             )
                             .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .minimumScaleFactor(0.8)
+                            .padding(.trailing, 2)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -518,6 +519,24 @@ struct PastelFieldSurface: ViewModifier {
             )
             .focused($isFocused)
             .focusEffectDisabled()
+    }
+}
+
+/// How far a speech-model download has got, as a 5pt bar with no percentage beside it.
+/// Shared by Settings › Dictation › Speech model and Onboarding.
+struct DownloadBar: View {
+    let fraction: Double
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3, style: .continuous).fill(PastelChrome.stagePending)
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(PastelCards.textPrimary)
+                    .frame(width: geometry.size.width * min(1, max(0, fraction)))
+            }
+        }
+        .frame(height: 5)
     }
 }
 

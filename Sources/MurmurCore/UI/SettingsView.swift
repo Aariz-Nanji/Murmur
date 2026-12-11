@@ -762,23 +762,6 @@ private struct ModelSettingsSection: View {
     }
 }
 
-/// How far a download has got, as a bar with no number beside it.
-private struct DownloadBar: View {
-    let fraction: Double
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 3, style: .continuous).fill(PastelChrome.stagePending)
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(PastelCards.textPrimary)
-                    .frame(width: geometry.size.width * min(1, max(0, fraction)))
-            }
-        }
-        .frame(height: 5)
-    }
-}
-
 // MARK: - Sync & Drive
 
 /// "Connect this Mac" and Drive on one tab. The Drive section stays mounted while the Mac is
