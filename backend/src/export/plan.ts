@@ -1,16 +1,23 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { DbClient } from '@/db/client'
 import {
-  captures, folders, folderMappings, exportRuns, exportItems,
+  captures, folders, folderMappings, exportRuns, exportItems, googleConnections,
   type ExportRunPlan, type ExportRunRow,
 } from '@/db/schema'
 import { redactSecrets } from '@/google/crypto'
 import { accessTokenFor } from '@/google/connection'
-import { ensureChildFolder, resolveFolder } from '@/google/folders'
-import { ConnectionLostError, type ExportDeps } from '@/export/deps'
+import { ensureChildFolder, resolveFolder, type FolderGuard } from '@/google/folders'
+import { AccountMismatchError, ConnectionLostError, type ExportDeps } from '@/export/deps'
 import { classifyDriveError, type ExportErrorCode } from '@/export/failure'
 import { resolveDefaultFolder, resolvePairing, type ResolvedFolder } from '@/export/destinations'
 import { userCapture, userCaptureIds, type ExportRequest } from '@/export/runs'
+
+/*
+ * Lock order (the same in every module that takes more than one): the user's
+ * `google_connections` row, then `export_runs` rows (in id order when several), then
+ * `export_items` rows. A transaction may skip a level but never take an earlier one after a later
+ * one. No transaction is held across a Drive or OAuth call.
+ */
 
 export type PrepareOutcome = 'running' | 'failed' | 'paused_reconnect' | 'pending' | 'lost'
 
@@ -21,6 +28,9 @@ export function describeError(error: unknown): string {
 }
 
 type RunStatus = ExportRunRow['status']
+
+/** A folder write found that this prepare no longer owns the run (cancelled, paused, re-claimed). */
+class PrepareStoppedError extends Error {}
 
 /**
  * Fenced on the run's `version`, as `note_jobs` writes are fenced: a write that matches no row
@@ -82,9 +92,17 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
     if (!token.ok) throw new ConnectionLostError(token.code)
     const connection = token.connection
     // The run writes to the account it was started against. A different account connected since
-    // must not receive it.
+    // must not receive it: checked here, and again on every Drive call (`account`).
     if (connection.googleAccountId !== run.googleAccountId) {
       return failRun(deps, run, 'account_mismatch', 'connected account differs from the run\'s')
+    }
+    const account = run.googleAccountId
+    const claimedRun = run
+    // Each folder write (rename, create) checks, inside its token callback, that this prepare
+    // still owns the run; a cancel stops the next one.
+    const folderGuard: FolderGuard = {
+      account,
+      beforeWrite: async () => { if (!await stillPreparing(deps.db, claimedRun)) throw new PrepareStoppedError() },
     }
 
     // 1. The root: the request's destination; for a single lecture, then its folder's pairing;
@@ -96,17 +114,17 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
       if (!capture) return failRun(deps, run, 'capture_deleted', 'capture is gone')
       ids = [capture.id]
       if (req.destination) {
-        root = await resolveFolder(deps, userId, req.destination)
+        root = await resolveFolder(deps, userId, req.destination, { account })
       } else {
-        const paired = capture.folderId ? await resolvePairing(deps, userId, connection, capture.folderId) : null
+        const paired = capture.folderId ? await resolvePairing(deps, userId, connection, capture.folderId, account) : null
         root = paired?.mapped && paired.resolved.ok
           ? paired.resolved
-          : await resolveDefaultFolder(deps, userId, connection)
+          : await resolveDefaultFolder(deps, userId, connection, account)
       }
     } else {
       root = req.destination
-        ? await resolveFolder(deps, userId, req.destination)
-        : await resolveDefaultFolder(deps, userId, connection)
+        ? await resolveFolder(deps, userId, req.destination, { account })
+        : await resolveDefaultFolder(deps, userId, connection, account)
       ids = await userCaptureIds(deps.db, userId)
     }
     if (!root) return failRun(deps, run, 'no_default_folder', 'no destination and no default folder')
@@ -135,11 +153,11 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
         if (req.mode === 'mirror') {
           const child = await ensureChildFolder(deps, userId, {
             parentDriveFolderId: rootId, name: folder.name, murmurFolderId: folder.id,
-          })
+          }, folderGuard)
           plan.folders[folder.id] = child.driveFolderId
           continue
         }
-        const paired = await resolvePairing(deps, userId, connection, folder.id)
+        const paired = await resolvePairing(deps, userId, connection, folder.id, account)
         if (paired.mapped && paired.resolved.ok) {
           // Directly into the paired folder: no subfolder.
           plan.folders[folder.id] = paired.resolved.driveFolderId
@@ -153,17 +171,26 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
         } else if (unmapped === 'create') {
           const child = await ensureChildFolder(deps, userId, {
             parentDriveFolderId: rootId, name: folder.name, murmurFolderId: folder.id,
-          })
+          }, folderGuard)
           plan.folders[folder.id] = child.driveFolderId
           // Saved as the pairing, so the next export reuses it; not once the run is cancelled.
           // (The folder itself is recorded in `drive_folders`, so a later export finds it.)
-          if (!await stillPreparing(deps.db, run)) return 'lost'
-          await deps.db.insert(folderMappings).values({
-            userId, connectionId: connection.id, folderId: folder.id, driveFolderRef: child.id,
-          }).onConflictDoUpdate({
-            target: [folderMappings.connectionId, folderMappings.folderId],
-            set: { driveFolderRef: child.id, updatedAt: sql`now()` },
+          // Check and insert in one transaction, holding the connection then the run (the lock
+          // order above), so a cancel or a disconnect cannot land between them.
+          const saved = await deps.db.transaction(async (tx) => {
+            const [conn] = await tx.select({ id: googleConnections.id }).from(googleConnections)
+              .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
+              .limit(1).for('share')
+            if (!conn || !await stillPreparing(tx, run, true)) return false
+            await tx.insert(folderMappings).values({
+              userId, connectionId: connection.id, folderId: folder.id, driveFolderRef: child.id,
+            }).onConflictDoUpdate({
+              target: [folderMappings.connectionId, folderMappings.folderId],
+              set: { driveFolderRef: child.id, updatedAt: sql`now()` },
+            })
+            return true
           })
+          if (!saved) return 'lost'
         } else {
           plan.folders[folder.id] = rootId
         }
@@ -190,6 +217,10 @@ export async function prepareRun(deps: ExportDeps, run: ExportRunRow): Promise<P
       return done ? 'running' : 'lost'
     })
   } catch (error) {
+    if (error instanceof PrepareStoppedError) return 'lost'
+    if (error instanceof AccountMismatchError) {
+      return failRun(deps, run, 'account_mismatch', 'connected account differs from the run\'s')
+    }
     if (error instanceof ConnectionLostError) {
       if (error.code === 'not_connected') return failRun(deps, run, 'not_connected', error.message)
       // `accessTokenFor` has already paused the user's runs; this fenced write is for the case

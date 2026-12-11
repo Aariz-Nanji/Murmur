@@ -3,7 +3,14 @@ import type { DbClient } from '@/db/client'
 import { driveFolders, folderMappings, folders, type DriveFolderRow } from '@/db/schema'
 import { isUuid } from '@/api/ids'
 import { DriveError, FOLDER_MIME, type DriveFile } from '@/google/drive'
-import { getConnection, withDriveRetryOn401, type GoogleDeps } from '@/google/connection'
+import { getConnection, withDriveRetryOn401, type DriveCallGuard, type GoogleDeps } from '@/google/connection'
+
+/**
+ * What a caller binds a folder operation's Drive calls to: every call to `account`, and each
+ * write (rename, create) also to `beforeWrite`, run inside the write's token callback. See
+ * `DriveCallGuard`.
+ */
+export type FolderGuard = { account?: string; beforeWrite?: () => Promise<void> }
 
 export { driveFolderJson, type DriveFolderRefJson } from '@/google/json'
 
@@ -64,7 +71,7 @@ export async function recordPickedFolder(deps: GoogleDeps, userId: string, file:
  *
  * Throws `ConnectionUnavailableError` when there is no usable connection.
  */
-export async function resolveFolder(deps: GoogleDeps, userId: string, ref: string): Promise<
+export async function resolveFolder(deps: GoogleDeps, userId: string, ref: string, guard: FolderGuard = {}): Promise<
   | { ok: true; row: DriveFolderRow | null; driveFolderId: string; name: string }
   | { ok: false; code: 'not_found' | 'destination_missing' | 'destination_no_access' }
 > {
@@ -80,7 +87,8 @@ export async function resolveFolder(deps: GoogleDeps, userId: string, ref: strin
   let file: DriveFile
   try {
     // UNVERIFIED until W1-0: that `files.get('root')` answers under `drive.file`.
-    file = await withDriveRetryOn401(deps, userId, (token) => deps.drive.getFile(token, driveFolderId))
+    file = await withDriveRetryOn401(deps, userId, (token) => deps.drive.getFile(token, driveFolderId),
+      { account: guard.account })
   } catch (e) {
     if (e instanceof DriveError && e.kind === 'not_found') return { ok: false, code: 'destination_missing' }
     if (e instanceof DriveError && e.kind === 'no_access') return { ok: false, code: 'destination_no_access' }
@@ -122,14 +130,16 @@ export async function resolveFolder(deps: GoogleDeps, userId: string, ref: strin
  */
 export async function ensureChildFolder(deps: GoogleDeps, userId: string, a: {
   parentDriveFolderId: string; name: string; murmurFolderId?: string; requestId?: string
-}): Promise<DriveFolderRow> {
-  return (await ensureChildFolderDetailed(deps, userId, a)).row
+}, guard: FolderGuard = {}): Promise<DriveFolderRow> {
+  return (await ensureChildFolderDetailed(deps, userId, a, guard)).row
 }
 
 /** `ensureChildFolder`, also saying whether this call recorded the folder (`POST` answers 201). */
 export async function ensureChildFolderDetailed(deps: GoogleDeps, userId: string, a: {
   parentDriveFolderId: string; name: string; murmurFolderId?: string; requestId?: string
-}): Promise<{ row: DriveFolderRow; created: boolean }> {
+}, guard: FolderGuard = {}): Promise<{ row: DriveFolderRow; created: boolean }> {
+  const read: DriveCallGuard = { account: guard.account }
+  const write: DriveCallGuard = { account: guard.account, beforeCall: guard.beforeWrite }
   const connection = await getConnection(deps.db, userId)
   if (!connection) throw new Error('ensureChildFolder: user has no Google connection')
   const { parentDriveFolderId: parent, name } = a
@@ -152,13 +162,13 @@ export async function ensureChildFolderDetailed(deps: GoogleDeps, userId: string
   if (recorded) {
     let live: DriveFile | null = null
     try {
-      live = await withDriveRetryOn401(deps, userId, (t) => deps.drive.getFile(t, recorded.driveFolderId))
+      live = await withDriveRetryOn401(deps, userId, (t) => deps.drive.getFile(t, recorded.driveFolderId), read)
     } catch (e) {
       if (!(e instanceof DriveError && e.kind === 'not_found')) throw e
     }
     if (live && !live.trashed) {
       if (live.name === name && recorded.name === name) return { row: recorded, created: false }
-      if (live.name !== name) await withDriveRetryOn401(deps, userId, (t) => deps.drive.renameFile(t, recorded.driveFolderId, name))
+      if (live.name !== name) await withDriveRetryOn401(deps, userId, (t) => deps.drive.renameFile(t, recorded.driveFolderId, name), write)
       const [renamed] = await deps.db.update(driveFolders).set({ name, updatedAt: new Date() })
         .where(and(eq(driveFolders.id, recorded.id), eq(driveFolders.userId, userId))).returning()
       return { row: renamed, created: false }
@@ -176,16 +186,16 @@ export async function ensureChildFolderDetailed(deps: GoogleDeps, userId: string
   let file: DriveFile | undefined
   if (hasKey) {
     const matches = await withDriveRetryOn401(deps, userId,
-      (t) => deps.drive.findByAppProperties(t, appProperties, { mimeType: FOLDER_MIME }))
+      (t) => deps.drive.findByAppProperties(t, appProperties, { mimeType: FOLDER_MIME }), read)
     file = matches.find((m) => m.parents.includes(parent)) ?? matches[0]
     if (file && file.name !== name) {
-      file = await withDriveRetryOn401(deps, userId, (t) => deps.drive.renameFile(t, file!.id, name))
+      file = await withDriveRetryOn401(deps, userId, (t) => deps.drive.renameFile(t, file!.id, name), write)
     }
   }
 
   // 3. Create.
   file ??= await withDriveRetryOn401(deps, userId,
-    (t) => deps.drive.createFolder(t, { name, parentId: parent, appProperties }))
+    (t) => deps.drive.createFolder(t, { name, parentId: parent, appProperties }), write)
 
   // 4. Record, straight away.
   const [inserted] = await deps.db.insert(driveFolders).values({
