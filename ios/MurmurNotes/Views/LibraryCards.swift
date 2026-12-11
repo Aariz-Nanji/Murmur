@@ -30,6 +30,8 @@ struct CaptureCard: View {
     /// Notes arrived or failed since this lecture was last opened.
     var isChanged = false
 
+    /// Called when the lecture screen this card opens appears — however it was opened (tap,
+    /// VoiceOver activate, keyboard), which a tap gesture on the card would not all catch.
     var onOpen: () -> Void = {}
     let onRename: () -> Void
     /// Raise the move-to-folder sheet for this recording.
@@ -39,6 +41,7 @@ struct CaptureCard: View {
     var body: some View {
         NavigationLink {
             CaptureDetailView(summary: capture)
+                .onAppear { onOpen() }
         } label: {
             LectureCard(
                 title: capture.title,
@@ -47,10 +50,10 @@ struct CaptureCard: View {
                 tint: tint,
                 treatment: CardTreatment.of(capture, queueNote: queueNote, subject: subject),
                 size: size,
-                isChanged: isChanged
+                isChanged: isChanged,
+                metaLineLimit: 1
             )
         }
-        .simultaneousGesture(TapGesture().onEnded { onOpen() })
         .buttonStyle(PressedFill())
         // The board draws no `⋯` on a card, so the three actions live behind a long press — the
         // gesture an iOS user reaches for first — and are named for VoiceOver as actions on the
@@ -71,10 +74,11 @@ struct CaptureCard: View {
         }
     }
 
-    /// Wide cards carry "Today, 09:00 · 52 min · Physics" on one line; settled grid cards omit
-    /// duration so meta stays 1–2 crisp lines without orphaned middots.
+    /// Wide cards carry "Today, 09:00 · 52 min · Physics" on one line; grid cards omit duration
+    /// and give the date and folder one line each. Every line truncates rather than wraps (see
+    /// `metaLineLimit`), so a long folder name cannot push a card to three lines.
     private var meta: [String] {
-        let stamp = CardMetaText.stamp(for: capture.startedAt)
+        let stamp = CardMetaText.libraryStamp(for: capture.startedAt)
         if size == .wide {
             let footer = CaptureCardText.footer(seconds: capture.durationSeconds, folderName: folderName)
             let lines = [stamp, footer].filter { !$0.isEmpty }

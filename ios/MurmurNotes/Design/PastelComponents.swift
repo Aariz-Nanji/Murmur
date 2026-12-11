@@ -504,6 +504,9 @@ struct LectureCard: View {
     var size: Size = .grid
     /// Notes arrived or failed since this lecture was last opened.
     var isChanged = false
+    /// When set, each meta line is held to this many lines and truncates rather than wraps. The
+    /// Library sets 1 so a half-width card's date and folder stay one line each.
+    var metaLineLimit: Int? = nil
 
     @Environment(\.murmurTheme) private var theme
 
@@ -595,7 +598,9 @@ struct LectureCard: View {
                     Text(line)
                         .murmurText(.cardMeta)
                         .foregroundStyle(metaColor)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(metaLineLimit)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: metaLineLimit == nil)
                 }
             }
         }

@@ -40,6 +40,9 @@ struct LibraryView: View {
     /// row-removal animation aborts the process, and holding the two halves apart made that
     /// happen on an ordinary reload as well as on delete.
     @State private var contents = LibraryContents()
+    /// Every recording still on this phone, whatever folder is on screen. `contents.waiting` is
+    /// only the current filter's share; Search looks through all of them.
+    @State private var allWaiting: [QueuedCapture] = []
     @State private var isLoading = false
     /// Distinguishes "we have not looked yet" from "we looked and there is nothing", so a fresh
     /// launch does not flash an empty-library message before the first request returns.
@@ -71,6 +74,7 @@ struct LibraryView: View {
             _contents = State(initialValue: LibraryContents(
                 waiting: preview.waiting, captures: preview.captures
             ))
+            _allWaiting = State(initialValue: preview.waiting)
             _folders = State(initialValue: preview.folders)
             _hasLoadedOnce = State(initialValue: true)
             _filter = State(initialValue: preview.filter)
@@ -210,7 +214,7 @@ struct LibraryView: View {
             SearchView(
                 folders: folders,
                 localCaptures: contents.captures,
-                waiting: contents.waiting,
+                waiting: allWaiting,
                 isOffline: isOffline,
                 loadAll: { await loadEverythingForSearch() }
             )
@@ -388,8 +392,8 @@ struct LibraryView: View {
         .padding(.top, 14)
     }
 
-    /// "One lecture is still being written up." — `HomePaneText`, so the Mac and the phone say
-    /// the same sentence. In `faint` on charcoal (4.93:1).
+    /// "One lecture needs attention.", and nothing at all when nothing does. In `faint` on
+    /// charcoal (4.93:1).
     @ViewBuilder
     private var subtitle: some View {
         if let line = subtitleLine {
@@ -402,15 +406,15 @@ struct LibraryView: View {
         }
     }
 
+    /// Only when something needs the user: a failed lecture, or one the note queue cannot move.
+    /// Lectures on their way already say so on their own dashed cards, directly below, so a
+    /// "still being written up" line here would be the same news twice.
     private var subtitleLine: String? {
         guard hasLoadedOnce else { return nil }
-        // The phone's outbox counts too: a lecture still on this phone is still being written up.
-        let workingCount = contents.waiting.count + HomePaneText.working(contents.captures).count
-        if workingCount > 0 {
-            if workingCount == 1 { return "One lecture is still being written up." }
-            return "\(Self.spelledCount(workingCount)) lectures are still being written up."
-        }
-        let failedCount = contents.captures.filter { CaptureBadge.of($0)?.mark == .attention }.count
+        let queueNote = NoteQueueStatus.shared.alert?.rowNote
+        let failedCount = contents.captures.filter {
+            CaptureBadge.of($0, queueNote: queueNote)?.mark == .attention
+        }.count
         if failedCount > 0 {
             if failedCount == 1 { return "One lecture needs attention." }
             return "\(Self.spelledCount(failedCount)) lectures need attention."
@@ -755,9 +759,11 @@ struct LibraryView: View {
             Spacer(minLength: 0)
 
             // A stop that appears to do nothing for two minutes reads as a crash, so the work after
-            // Stop is shown — as its stage, in words, never as a percentage (user decision). When
-            // a waiting card is already at the top of the library it carries this status on its own.
-            if transcribingProgress != nil && contents.waiting.isEmpty {
+            // Stop is shown — as its stage, in words, never as a percentage (user decision). When a
+            // waiting card on screen is itself showing "transcribing" it carries this status on its
+            // own; a queued row that only needs uploading does not, so it must not hide it.
+            if transcribingProgress != nil
+                && !contents.waiting.contains(where: { $0.needsTranscription }) {
                 transcribingNotice
             }
 
