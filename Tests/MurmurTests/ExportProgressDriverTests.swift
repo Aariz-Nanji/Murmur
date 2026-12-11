@@ -416,4 +416,47 @@ final class ExportProgressDriverTests: XCTestCase {
         let active = await api.activeCalls
         XCTAssertEqual(active, 1)
     }
+
+    // MARK: - The account going away
+
+    /// `invalidate()` is how the driver's owner says the client's account has gone. Nothing is
+    /// asked after it returns: not by a loop that was waiting, not by a later `follow`, not by
+    /// `resumeActive`. Streams end, so their followers do.
+    func testAnInvalidatedDriverAsksNothingMore() async throws {
+        let api = FakeExporter()
+        await api.script("A", [running()])
+        await api.scriptRuns(Array(repeating: report(steps: 0, active: 1, runs: [summary("A", .running, nextPollMs: 2_000)]), count: 50))
+        await api.setActive([summary("B", .running, nextPollMs: 2_000)])
+        let sleeper = Sleeper(gated: true)
+        let driver = makeDriver(api, sleeper)
+
+        let stream = await driver.follow(runId: "A")
+        // Both loops have asked once and are waiting.
+        await eventually("both loops to wait") { await sleeper.pendingCount == 2 }
+        let exportsBefore = await api.exportCalls
+        let runsBefore = await api.runCalls
+
+        driver.invalidate()
+        // Wake the loops straight away: whichever gets there first, the check or the teardown,
+        // no request follows.
+        await sleeper.release()
+        _ = try await finishValues(stream)
+
+        let late = await driver.follow(runId: "A")
+        let lateValues = try await finishValues(late)
+        XCTAssertEqual(lateValues, [])
+        await driver.resumeActive()
+        for _ in 0..<200 { await Task.yield() }
+
+        let exportsAfter = await api.exportCalls
+        let runsAfter = await api.runCalls
+        let activeCalls = await api.activeCalls
+        XCTAssertEqual(exportsAfter, exportsBefore)
+        XCTAssertEqual(runsAfter, runsBefore)
+        XCTAssertEqual(activeCalls, 0)
+        let followed = await driver.followedRunIds
+        let draining = await driver.isDraining
+        XCTAssertTrue(followed.isEmpty)
+        XCTAssertFalse(draining)
+    }
 }

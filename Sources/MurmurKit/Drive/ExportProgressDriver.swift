@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Keeps Drive exports moving while the app is open, and reports their progress.
 ///
@@ -53,6 +54,9 @@ public actor ExportProgressDriver {
     /// reconnected, and the server moved the run back to `running`) starts the drain again, so
     /// no caller has to remember to `follow` a second time.
     private var drainAwaitsResume = false
+    /// False once `invalidate()` has been called. Outside the actor's isolation so that it is
+    /// set the moment the owner asks, not when the actor next gets to it.
+    private let validity = OSAllocatedUnfairLock(initialState: true)
 
     public init(
         api: any DriveExporting,
@@ -77,6 +81,10 @@ public actor ExportProgressDriver {
         let (stream, continuation) = AsyncStream<ExportRunSummary>.makeStream(
             bufferingPolicy: .bufferingNewest(16)
         )
+        guard isValid else {
+            continuation.finish()
+            return stream
+        }
         let id = UUID()
         followers[runId, default: [:]][id] = continuation
         continuation.onTermination = { [weak self] _ in
@@ -94,9 +102,11 @@ public actor ExportProgressDriver {
 
     /// At launch and on foreground: follow every run the server still has active.
     public func resumeActive() async {
+        guard isValid else { return }
         let runs: [ExportRunSummary]
         do {
             runs = try await api.activeExports()
+            guard isValid else { return }
         } catch {
             // Quiet: the next foreground tries again, and a progress screen opened meanwhile
             // calls `follow` itself.
@@ -111,6 +121,20 @@ public actor ExportProgressDriver {
             startDraining()
         }
     }
+
+    /// The account this driver's client belongs to has gone: never ask anything again.
+    ///
+    /// `stopAll()` is an actor call, so from the main actor it lands a hop later, and a loop
+    /// waking in between would send one more request with the old key. This is synchronous: a
+    /// loop checks it before each request, so none starts after it returns (one already on the
+    /// wire is dropped when it answers). The loops and streams are then torn down as `stopAll()`
+    /// does. There is no way back; the owner builds a new driver for the next account.
+    public nonisolated func invalidate() {
+        validity.withLock { $0 = false }
+        Task { await self.stopAll() }
+    }
+
+    private nonisolated var isValid: Bool { validity.withLock { $0 } }
 
     /// Stop following one run and finish its streams. The run itself carries on on the server.
     public func stop(runId: String) {
@@ -129,7 +153,7 @@ public actor ExportProgressDriver {
     // MARK: - Poll loops
 
     private func startLoop(runId: String) {
-        guard loops[runId] == nil else { return }
+        guard loops[runId] == nil, isValid else { return }
         let token = UUID()
         let task = Task { await self.poll(runId: runId, token: token) }
         loops[runId] = Loop(token: token, task: task)
@@ -137,11 +161,11 @@ public actor ExportProgressDriver {
 
     private func poll(runId: String, token: UUID) async {
         var failures = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled, isValid {
             let wait: Duration
             do {
                 let run = try await api.export(id: runId, items: .failed).run
-                guard loops[runId]?.token == token else { return }
+                guard loops[runId]?.token == token, isValid else { return }
                 failures = 0
                 publish(run)
                 guard let ms = run.nextPollMs else {
@@ -191,7 +215,7 @@ public actor ExportProgressDriver {
     // MARK: - The drain loop
 
     private func startDraining() {
-        guard drain == nil else { return }
+        guard drain == nil, isValid else { return }
         drainAwaitsResume = false
         let token = UUID()
         let task = Task { await self.drainLoop(token: token) }
@@ -211,11 +235,11 @@ public actor ExportProgressDriver {
 
     private func drainLoop(token: UUID) async {
         var failures = 0
-        while !Task.isCancelled {
+        while !Task.isCancelled, isValid {
             let wait: Duration?
             do {
                 let report = try await api.runExports()
-                guard drain?.token == token else { return }
+                guard drain?.token == token, isValid else { return }
                 failures = 0
                 for run in report.runs where loops[run.id] != nil { publish(run) }
 
