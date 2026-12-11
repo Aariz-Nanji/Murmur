@@ -129,6 +129,9 @@ struct LibraryView: View {
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
+    /// Settled capture states the user has already seen, backing the 10pt "New" dot.
+    @State private var seenStates: [String: String] = SeenCaptureStore.load()
+    @State private var hasSeededSeenStates: Bool = SeenCaptureStore.isSeeded()
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -336,7 +339,9 @@ struct LibraryView: View {
                         .padding(.top, 14)
                 }
 
-                chipRow
+                if !folders.isEmpty {
+                    chipRow
+                }
 
                 if contents.isEmpty && hasLoadedOnce && !isLoading {
                     emptyState
@@ -400,16 +405,22 @@ struct LibraryView: View {
     private var subtitleLine: String? {
         guard hasLoadedOnce else { return nil }
         // The phone's outbox counts too: a lecture still on this phone is still being written up.
-        let count = contents.waiting.count + HomePaneText.working(contents.captures).count
-        switch count {
-        case 0: return HomePaneText.headline(contents.captures)
-        case 1: return "One lecture is still being written up."
-        default:
-            // Spelled out to ten, as `HomePaneText.headline` does on the Mac.
-            let words = ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
-            let number = count <= 10 ? words[count - 2] : "\(count)"
-            return "\(number) lectures are still being written up."
+        let workingCount = contents.waiting.count + HomePaneText.working(contents.captures).count
+        if workingCount > 0 {
+            if workingCount == 1 { return "One lecture is still being written up." }
+            return "\(Self.spelledCount(workingCount)) lectures are still being written up."
         }
+        let failedCount = contents.captures.filter { CaptureBadge.of($0)?.mark == .attention }.count
+        if failedCount > 0 {
+            if failedCount == 1 { return "One lecture needs attention." }
+            return "\(Self.spelledCount(failedCount)) lectures need attention."
+        }
+        return nil
+    }
+
+    private static func spelledCount(_ count: Int) -> String {
+        let words = ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+        return (2...10).contains(count) ? words[count - 2] : "\(count)"
     }
 
     /// Empty library: a dashed slot saying where the first lecture will come from and the four
@@ -452,10 +463,6 @@ struct LibraryView: View {
                         .murmurText(.captionMuted)
                         .foregroundStyle(theme.palette.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    PastelButton(title: "Record into this folder", systemImage: "mic") {
-                        startRecording()
-                    }
-                    .padding(.top, 4)
                 }
             }
         }
@@ -623,10 +630,15 @@ struct LibraryView: View {
     @ViewBuilder
     private var gridSection: some View {
         let queueNote = NoteQueueStatus.shared.alert?.rowNote
+        let hasInProgress = !contents.waiting.isEmpty || contents.captures.contains {
+            CardTreatment.of($0, queueNote: queueNote).isInProgress
+        }
         let settled = contents.captures.filter {
             !CardTreatment.of($0, queueNote: queueNote).isInProgress
         }
-        let featured = CardTreatment.featuredIndex(in: settled)
+        // Never stack a second full-width card beneath an in-progress card: keep settled cards
+        // in the two-column grid so the coloured cards sit immediately above the fold.
+        let featured = hasInProgress ? nil : CardTreatment.featuredIndex(in: settled)
 
         if !settled.isEmpty {
             MasonryLayout(columns: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
@@ -662,7 +674,10 @@ struct LibraryView: View {
             folderName: filter.folderId == nil
                 ? (capture.folderId == nil ? "No folder" : folderName(capture.folderId))
                 : nil,
+            subject: folderSubject(capture.folderId),
             queueNote: queueNote,
+            isChanged: isChanged(capture),
+            onOpen: { markSeen(capture) },
             onRename: { beginRename(capture) },
             onMove: { moving = capture },
             onDelete: { deleting = capture }
@@ -701,6 +716,37 @@ struct LibraryView: View {
         return folders.first { $0.id == id }?.name
     }
 
+    private func folderSubject(_ id: String?) -> FolderSubject? {
+        guard let id else { return nil }
+        return folders.first { $0.id == id }?.subject
+    }
+
+    private func isChanged(_ capture: CaptureSummary) -> Bool {
+        guard !isPreview, hasSeededSeenStates else { return false }
+        guard let tag = SeenCaptureStore.stateTag(for: capture) else { return false }
+        return seenStates[capture.id] != tag
+    }
+
+    private func markSeen(_ capture: CaptureSummary) {
+        guard !isPreview, let tag = SeenCaptureStore.stateTag(for: capture) else { return }
+        guard seenStates[capture.id] != tag else { return }
+        seenStates[capture.id] = tag
+        SeenCaptureStore.save(seenStates)
+    }
+
+    private func seedSeenStatesIfNeeded(from captures: [CaptureSummary]) {
+        guard !isPreview, !hasSeededSeenStates else { return }
+        var initial = seenStates
+        for capture in captures {
+            if let tag = SeenCaptureStore.stateTag(for: capture) {
+                initial[capture.id] = tag
+            }
+        }
+        seenStates = initial
+        hasSeededSeenStates = true
+        SeenCaptureStore.save(initial, seeded: true)
+    }
+
     /// The Record pill, and what is happening on this phone after Stop.
     ///
     /// Outside the scroll and pinned 20pt from the trailing edge, 42pt above the bottom.
@@ -709,8 +755,9 @@ struct LibraryView: View {
             Spacer(minLength: 0)
 
             // A stop that appears to do nothing for two minutes reads as a crash, so the work after
-            // Stop is shown — as its stage, in words, never as a percentage (user decision).
-            if transcribingProgress != nil {
+            // Stop is shown — as its stage, in words, never as a percentage (user decision). When
+            // a waiting card is already at the top of the library it carries this status on its own.
+            if transcribingProgress != nil && contents.waiting.isEmpty {
                 transcribingNotice
             }
 
@@ -881,6 +928,7 @@ struct LibraryView: View {
             // but keeping it in the same turn as the rows means there is one redraw rather than
             // two, and no window between them where a row names a folder the list no longer has.
             folders = loadedFolders
+            seedSeenStatesIfNeeded(from: loadedCaptures)
             show(LibraryContents(waiting: pending, captures: loadedCaptures))
 
             // A capture still `generating` means the server has queued work it has not finished,
@@ -1327,6 +1375,41 @@ struct LibraryView: View {
 private struct LibraryError: Equatable {
     let title: String
     let message: String
+}
+
+/// Tracks which settled lecture states have been opened so newly finished or failed notes show
+/// the 10pt "New" dot without lighting up every existing lecture on first launch.
+private enum SeenCaptureStore {
+    private static let statesKey = "murmur.library.seenCaptureStates"
+    private static let seededKey = "murmur.library.seenCaptureStatesSeeded"
+
+    static func load() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: statesKey) as? [String: String] ?? [:]
+    }
+
+    static func isSeeded() -> Bool {
+        UserDefaults.standard.bool(forKey: seededKey)
+    }
+
+    static func save(_ states: [String: String], seeded: Bool? = nil) {
+        UserDefaults.standard.set(states, forKey: statesKey)
+        if let seeded {
+            UserDefaults.standard.set(seeded, forKey: seededKey)
+        }
+    }
+
+    /// Nil while a lecture is still in progress; a stable tag once notes arrive or fail.
+    static func stateTag(for capture: CaptureSummary) -> String? {
+        if let failure = capture.noteFailure, !failure.isEmpty {
+            return capture.hasNotes ? "newVersionFailed" : "notesFailed"
+        }
+        if capture.hasNotes { return "ready" }
+        switch capture.status {
+        case "transcript_only": return "transcriptOnly"
+        case "failed": return "failed"
+        default: return nil
+        }
+    }
 }
 
 /// The rename alert, as a modifier so the two screens that offer renaming word it identically.
