@@ -161,7 +161,7 @@ public enum LibraryStateText {
     public static let retryAction = "Try again"
     /// The short form the boards use on a panel that names the failure itself.
     public static let retryShort = "Retry"
-    public static let openSettingsAction = "Open Settings › This Mac"
+    public static let openSettingsAction = "Open Settings › Sync & Drive"
 
     /// The lecture list (or the folder list) did not load.
     ///

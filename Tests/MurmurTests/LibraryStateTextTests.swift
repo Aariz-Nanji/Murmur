@@ -83,7 +83,7 @@ final class LibraryStateTextTests: XCTestCase {
         XCTAssertEqual(failure.title, "Can't reach Murmur")
         XCTAssertEqual(failure.body, "The server had a problem (HTTP 503). It will retry.")
         XCTAssertEqual(failure.action, "Retry")
-        XCTAssertEqual(failure.secondaryAction, "Open Settings › This Mac")
+        XCTAssertEqual(failure.secondaryAction, "Open Settings › Sync & Drive")
         XCTAssertTrue(failure.detail?.contains("Recording and dictation still work") ?? false)
     }
 

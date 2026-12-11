@@ -224,8 +224,9 @@ public struct LibraryWindow: View {
             message: failure, isNotConnected: LibraryModel.isNotConnected(failure)).kind
     }
 
-    /// "Connect this Mac…" goes to Settings, where this Mac is registered.
+    /// "Connect this Mac…" goes to Settings › Sync & Drive, where this Mac is registered.
     private func connect() {
+        SettingsNavigation.shared.tab = .syncAndDrive
         WindowPresenter.settings.show()
     }
 
