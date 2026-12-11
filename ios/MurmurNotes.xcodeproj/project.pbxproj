@@ -57,6 +57,15 @@
 		A10D000E /* DriveFolderMappingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D000D /* DriveFolderMappingView.swift */; };
 		A10D0010 /* DriveExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D000F /* DriveExportSheet.swift */; };
 		A10D0012 /* DriveExportProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0011 /* DriveExportProgressView.swift */; };
+		DS000011 /* DriveStopLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000001 /* DriveStopLogic.swift */; };
+		DS000012 /* DetailSearchLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000002 /* DetailSearchLogic.swift */; };
+		DS000013 /* SearchFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000003 /* SearchFlow.swift */; };
+		DS000021 /* DriveStopLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000001 /* DriveStopLogic.swift */; };
+		DS000022 /* DetailSearchLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000002 /* DetailSearchLogic.swift */; };
+		DS000023 /* SearchFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000003 /* SearchFlow.swift */; };
+		DS000024 /* DetailSearchLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000004 /* DetailSearchLogicTests.swift */; };
+		DS000025 /* SearchFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000005 /* SearchFlowTests.swift */; };
+		DS000026 /* DriveStopLogicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DS000006 /* DriveStopLogicTests.swift */; };
 		A10D0014 /* SingleExportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0013 /* SingleExportSheet.swift */; };
 		A10D0016 /* DriveDemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10D0015 /* DriveDemo.swift */; };
 		AB000101 /* RecordingToggle.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB000001 /* RecordingToggle.swift */; };
@@ -149,6 +158,12 @@
 		A10D000D /* DriveFolderMappingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveFolderMappingView.swift; sourceTree = "<group>"; };
 		A10D000F /* DriveExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveExportSheet.swift; sourceTree = "<group>"; };
 		A10D0011 /* DriveExportProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveExportProgressView.swift; sourceTree = "<group>"; };
+		DS000001 /* DriveStopLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveStopLogic.swift; sourceTree = "<group>"; };
+		DS000002 /* DetailSearchLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailSearchLogic.swift; sourceTree = "<group>"; };
+		DS000003 /* SearchFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFlow.swift; sourceTree = "<group>"; };
+		DS000004 /* DetailSearchLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailSearchLogicTests.swift; sourceTree = "<group>"; };
+		DS000005 /* SearchFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchFlowTests.swift; sourceTree = "<group>"; };
+		DS000006 /* DriveStopLogicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveStopLogicTests.swift; sourceTree = "<group>"; };
 		A10D0013 /* SingleExportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SingleExportSheet.swift; sourceTree = "<group>"; };
 		A10D0015 /* DriveDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveDemo.swift; sourceTree = "<group>"; };
 		AB000001 /* RecordingToggle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingToggle.swift; sourceTree = "<group>"; };
@@ -257,6 +272,8 @@
 			isa = PBXGroup;
 			children = (
 				DD00000D /* SearchView.swift */,
+				DS000002 /* DetailSearchLogic.swift */,
+				DS000003 /* SearchFlow.swift */,
 				A1000101 /* LibraryView.swift */,
 				A1000103 /* RecordingView.swift */,
 				A1000105 /* CaptureDetailView.swift */,
@@ -327,6 +344,7 @@
 				A10D000D /* DriveFolderMappingView.swift */,
 				A10D000F /* DriveExportSheet.swift */,
 				A10D0011 /* DriveExportProgressView.swift */,
+				DS000001 /* DriveStopLogic.swift */,
 				A10D0013 /* SingleExportSheet.swift */,
 				A10D0015 /* DriveDemo.swift */,
 			);
@@ -362,6 +380,9 @@
 			children = (
 				AB000020 /* RecordingToggleTests.swift */,
 				BT000007 /* BackgroundTranscriptionConfigTests.swift */,
+				DS000004 /* DetailSearchLogicTests.swift */,
+				DS000005 /* SearchFlowTests.swift */,
+				DS000006 /* DriveStopLogicTests.swift */,
 			);
 			path = MurmurNotesTests;
 			sourceTree = "<group>";
@@ -544,6 +565,9 @@
 				A10D000E /* DriveFolderMappingView.swift in Sources */,
 				A10D0010 /* DriveExportSheet.swift in Sources */,
 				A10D0012 /* DriveExportProgressView.swift in Sources */,
+				DS000011 /* DriveStopLogic.swift in Sources */,
+				DS000012 /* DetailSearchLogic.swift in Sources */,
+				DS000013 /* SearchFlow.swift in Sources */,
 				A10D0014 /* SingleExportSheet.swift in Sources */,
 				A10D0016 /* DriveDemo.swift in Sources */,
 				AB000101 /* RecordingToggle.swift in Sources */,
@@ -576,6 +600,12 @@
 				BT000005 /* TranscriptionTaskID.swift in Sources */,
 				BT000006 /* RecordingActivityAttributes.swift in Sources */,
 				BT000008 /* BackgroundTranscriptionConfigTests.swift in Sources */,
+				DS000021 /* DriveStopLogic.swift in Sources */,
+				DS000022 /* DetailSearchLogic.swift in Sources */,
+				DS000023 /* SearchFlow.swift in Sources */,
+				DS000024 /* DetailSearchLogicTests.swift in Sources */,
+				DS000025 /* SearchFlowTests.swift in Sources */,
+				DS000026 /* DriveStopLogicTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

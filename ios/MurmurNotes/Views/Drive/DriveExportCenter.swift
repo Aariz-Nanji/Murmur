@@ -41,6 +41,12 @@ final class DriveExportCenter {
     /// True while a browser trip or a connection change is in flight, so buttons can't double-fire.
     private(set) var isBusy = false
 
+    /// Runs this phone has asked the server to stop and is still reconciling (re-reading until
+    /// nothing is being written), so every screen showing the run says "Stopping…" together.
+    private(set) var stopping: Set<String> = []
+    /// How each run stopped here settled, once it has. Read by the progress sheet.
+    private(set) var stopOutcomes: [String: DriveStopLogic.Settlement] = [:]
+
     /// This user's pairings, and the Drive folders Murmur may write to. Read by `loadDriveFolders`.
     private(set) var mappings: [FolderMapping] = []
     private(set) var knownFolders: [DriveFolderRef] = []
@@ -110,6 +116,8 @@ final class DriveExportCenter {
         connection = nil
         runs = [:]
         activeBulkRunId = nil
+        stopping = []
+        stopOutcomes = [:]
         mappings = []
         knownFolders = []
     }
@@ -329,12 +337,53 @@ final class DriveExportCenter {
     func retry(runId: String) async -> String? {
         guard let api else { return nil }
         do {
-            publish(try await api.retryExport(id: runId))
+            let run = try await api.retryExport(id: runId)
+            // A retry makes a stopped run active again on purpose.
+            stopOutcomes[runId] = nil
+            publish(run)
             follow(runId: runId)
             return nil
         } catch {
             return note(error)
         }
+    }
+
+    /// Stop a run: any status that holds it open, a paused one included. Answers an error sentence
+    /// or nil.
+    ///
+    /// The cancel is published at once, so the bulk slot and every screen showing the run move
+    /// together. The server can still be writing one lecture when it answers (it finishes that
+    /// Drive call and records it as done afterwards), so the run is re-read until nothing is being
+    /// written before the outcome is set; until then `stopping` holds the run.
+    func cancel(runId: String) async -> String? {
+        guard let api, !stopping.contains(runId) else { return nil }
+        stopping.insert(runId)
+        stopOutcomes[runId] = nil
+        defer { stopping.remove(runId) }
+        do {
+            let answered = try await api.cancelExport(id: runId)
+            publish(answered)
+            let result = try await DriveStopLogic.reconcile(
+                first: answered,
+                snapshot: Self.stopSnapshot,
+                maxReads: 8,
+                read: { try await api.export(id: runId, items: .failed).run },
+                wait: { try await Task.sleep(for: .milliseconds(1_500)) }
+            )
+            publish(result.run)
+            stopOutcomes[runId] = result.settlement
+            return nil
+        } catch {
+            // What the server last said stays on screen; the run is read again on the next poll.
+            if let last = runs[runId] {
+                stopOutcomes[runId] = DriveStopLogic.settlement(of: Self.stopSnapshot(last))
+            }
+            return note(error)
+        }
+    }
+
+    static func stopSnapshot(_ run: ExportRunSummary) -> DriveStopLogic.Snapshot {
+        DriveStopLogic.Snapshot(status: run.status.rawValue, isActive: run.isActive, running: run.counts.running)
     }
 
     /// One read of the run and the items under `filter`. Also publishes the summary.
@@ -360,6 +409,9 @@ final class DriveExportCenter {
     }
 
     private func publish(_ run: ExportRunSummary) {
+        // A poll that left before the cancel can answer after it, still "running".
+        let stoppedHere = stopping.contains(run.id) || stopOutcomes[run.id] != nil
+        guard DriveStopLogic.accepts(incomingIsActive: run.isActive, stoppedHere: stoppedHere) else { return }
         runs[run.id] = run
         if run.kind == .bulk {
             if run.isActive {

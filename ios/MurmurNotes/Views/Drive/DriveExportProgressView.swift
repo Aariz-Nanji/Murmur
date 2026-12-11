@@ -25,30 +25,29 @@ struct DriveExportProgressView: View {
     @State private var showsSkipped = false
     @State private var error: String?
     @State private var isRetrying = false
-    @State private var isCancelling = false
-    @State private var cancelledRun: ExportRunSummary?
 
-    private var run: ExportRunSummary? {
-        if let live = center.runs[runId] {
-            if !live.isActive { return live }
-            if let cancelledRun, !cancelledRun.isActive { return cancelledRun }
-            return live
-        }
-        return cancelledRun
-    }
+    /// One source for every screen: the center publishes the cancel and its reconciled end.
+    private var run: ExportRunSummary? { center.runs[runId] }
+    /// True from Stop until the server has nothing left being written for this run.
+    private var isStopping: Bool { center.stopping.contains(runId) }
+    private var stopOutcome: DriveStopLogic.Settlement? { center.stopOutcomes[runId] }
 
     var body: some View {
         DriveSheetBody(
             title: DriveExportText.progressHeading,
-            subtitle: run.map { DriveExportText.statusLabel(for: $0.status) }
+            subtitle: isStopping ? DriveStopLogic.stopping : run.map { DriveExportText.statusLabel(for: $0.status) }
         ) {
             if let run {
                 counts(run)
-                state(run)
+                if isStopping {
+                    stoppingState
+                } else {
+                    state(run)
+                }
                 if !failed.isEmpty { failures(run) }
                 if run.counts.skipped > 0 { skippedList(run) }
                 if let error { DriveErrorNote(text: error) }
-                if run.isActive { GroupFootnote(DriveExportText.progressFootnote) }
+                if run.isActive && !isStopping { GroupFootnote(DriveExportText.progressFootnote) }
             } else if let error {
                 DriveErrorNote(text: error)
             } else {
@@ -123,6 +122,8 @@ struct DriveExportProgressView: View {
             }
             .accessibilityHint(DriveExportText.opensGoogleHint)
             .padding(.horizontal, theme.metrics.gutter)
+            // A paused run still holds the one bulk export; it can be let go without reconnecting.
+            stopButton(run)
 
         case .failed:
             // A run-level stop: the destination is gone, not writable, or Drive is full.
@@ -148,6 +149,12 @@ struct DriveExportProgressView: View {
             .padding(.horizontal, theme.metrics.gutter)
 
         case .finished, .cancelled:
+            if let outcome = stopOutcome {
+                stoppedNote(outcome)
+            } else if run.status == .cancelled {
+                // Stopped elsewhere (the Mac, or an earlier visit): the same promise about Drive.
+                GroupFootnote(DriveStopLogic.keptInDrive)
+            }
             if let url = run.destination?.url {
                 WideQuietButton(title: DriveExportText.openInDrive, systemImage: "arrow.up.right.square") {
                     openURL(url)
@@ -156,14 +163,67 @@ struct DriveExportProgressView: View {
             }
 
         case .pending, .preparing, .running, .unknownValue:
+            stopButton(run)
+        }
+    }
+
+    /// Offered for every status that holds the run open on the server.
+    @ViewBuilder
+    private func stopButton(_ run: ExportRunSummary) -> some View {
+        if DriveStopLogic.isCancellable(status: run.status.rawValue, isActive: run.isActive) {
             WideQuietButton(
-                title: isCancelling ? "Stopping…" : DriveExportText.stopExport,
-                systemImage: "stop.fill",
-                isDisabled: isCancelling
+                title: DriveExportText.stopExport, systemImage: "stop.fill", isDisabled: isStopping
             ) {
-                Task { await cancelExport() }
+                Task { error = await center.cancel(runId: runId) }
             }
+            .accessibilityHint(DriveStopLogic.keptInDrive)
             .padding(.horizontal, theme.metrics.gutter)
+        }
+    }
+
+    /// Between Stop and the server's final word: no result yet, because the counts can still move.
+    private var stoppingState: some View {
+        GroupSurface {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                ProgressView()
+                    .tint(theme.palette.inkMuted)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(DriveStopLogic.stopping)
+                        .murmurText(.row)
+                        .foregroundStyle(theme.palette.ink)
+                    Text(DriveStopLogic.keptInDrive)
+                        .murmurText(.captionMuted)
+                        .foregroundStyle(theme.palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, 14)
+            .padding(.horizontal, 16)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    /// How a stop from this phone ended, from the server's reconciled state.
+    private func stoppedNote(_ outcome: DriveStopLogic.Settlement) -> some View {
+        GroupSurface {
+            VStack(alignment: .leading, spacing: 6) {
+                if let line = DriveStopLogic.line(for: outcome) {
+                    Text(line)
+                        .murmurText(.row)
+                        .foregroundStyle(theme.palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(DriveStopLogic.keptInDrive)
+                    .murmurText(.captionMuted)
+                    .foregroundStyle(theme.palette.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 14)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -255,22 +315,8 @@ struct DriveExportProgressView: View {
     private func retry() async {
         isRetrying = true
         defer { isRetrying = false }
-        cancelledRun = nil
         error = await center.retry(runId: runId)
         if error == nil { failed = [] }
-    }
-
-    private func cancelExport() async {
-        guard !isCancelling, let api = center.api else { return }
-        isCancelling = true
-        defer { isCancelling = false }
-        error = nil
-        do {
-            cancelledRun = try await api.cancelExport(id: runId)
-            _ = try? await center.detail(runId: runId, items: .failed)
-        } catch {
-            self.error = DriveErrorText.describe(error)
-        }
     }
 
     /// Only categories with non-zero counts, so a run that just started doesn't print four zeros.
