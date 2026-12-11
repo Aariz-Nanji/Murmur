@@ -31,6 +31,7 @@ public final class AppSettings {
         static let hasCompletedOnboarding = "hasCompletedOnboarding"
         static let showInDock = "showInDock"
         static let appIcon = "appIcon"
+        static let enrolledDeviceName = "enrolledDeviceName"
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -191,6 +192,26 @@ public final class AppSettings {
         set { defaults.set(newValue, forKey: Key.hasCompletedOnboarding) }
     }
 
+    /// The device name submitted when this Mac connected to Murmur (`Settings › Sync & Drive`).
+    /// Nil for older enrolments or when disconnected; callers fall back to the system name.
+    public var enrolledDeviceName: String? {
+        get {
+            guard let stored = defaults.string(forKey: Key.enrolledDeviceName)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !stored.isEmpty
+            else { return nil }
+            return stored
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let trimmed, !trimmed.isEmpty {
+                defaults.set(trimmed, forKey: Key.enrolledDeviceName)
+            } else {
+                defaults.removeObject(forKey: Key.enrolledDeviceName)
+            }
+        }
+    }
+
     /// The timing rules the hotkey state machine should use, derived from the settings above.
     public var hotkeyStateMachineConfiguration: HotkeyStateMachine.Configuration {
         HotkeyStateMachine.Configuration(
@@ -205,6 +226,7 @@ public final class AppSettings {
 public enum HUDPosition: String, CaseIterable, Identifiable, Sendable {
     case bottomCenter
     case topCenter
+    case topRight
     case bottomRight
 
     public var id: String { rawValue }
@@ -213,6 +235,7 @@ public enum HUDPosition: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .bottomCenter: return "Bottom center"
         case .topCenter: return "Top center"
+        case .topRight: return "Top right"
         case .bottomRight: return "Bottom right"
         }
     }

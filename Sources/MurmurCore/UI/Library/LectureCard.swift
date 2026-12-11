@@ -338,9 +338,9 @@ struct LectureCardView: View {
             case .filled:
                 EmptyView()
             case .outline:
-                // Dashed: on its way.
+                // Dashed: on its way. Local unfiled recordings use lilac (DESIGN.md Ruling 8).
                 shape.strokeBorder(
-                    content.isLocal ? LibraryPalette.neutralRim : LibraryPalette.fill(content.tint),
+                    content.isLocal ? LibraryPalette.fill(.none) : LibraryPalette.fill(content.tint),
                     style: StrokeStyle(lineWidth: LibraryMetrics.outlineWidth, dash: LibraryMetrics.dash)
                 )
             case .rimmed(_, let needsALook):

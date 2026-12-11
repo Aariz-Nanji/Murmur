@@ -957,27 +957,55 @@ private struct PopoverControlBody: View {
     let height: CGFloat
 
     @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
     @State private var isHovering = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
         configuration.label
             .font(PastelType.button.font)
-            .foregroundStyle(kind == .primary ? PastelCards.inkOnCard : PastelCards.textPrimary)
+            .foregroundStyle(foreground)
             .frame(maxWidth: .infinity, minHeight: height)
             .background(shape.fill(fill))
             .overlay(shape.strokeBorder(PastelCards.control, lineWidth: kind == .outline ? 1.5 : 0))
             .contentShape(shape)
             .onHover { isHovering = $0 }
+            .focusable(isEnabled)
+            .focused($isFocused)
+            .focusEffectDisabled()
+            .overlay {
+                SelectionRing(radius: PastelChrome.radiusControl).opacity(isFocused && isEnabled ? 1 : 0)
+            }
     }
 
     private var fill: Color {
-        let lit = isEnabled && (configuration.isPressed || isHovering)
+        guard isEnabled else {
+            return PastelButtonFace.disabledFill(face).map(Color.init(token:)) ?? .clear
+        }
+        let lit = configuration.isPressed || isHovering
         switch kind {
         case .primary: return lit ? PastelCards.primaryHover : PastelCards.primaryFill
         case .secondary: return lit ? PastelCards.controlHover : PastelCards.control
         case .outline: return lit ? PastelCards.raised : .clear
         }
+    }
+
+    private var foreground: Color {
+        Color(token: isEnabled ? PastelButtonFace.label(face) : PastelButtonFace.disabledLabel(face))
+    }
+
+    private var face: PastelButtonFace.Kind {
+        switch kind {
+        case .primary: return .primary
+        case .secondary: return .secondary
+        case .outline: return .tertiary
+        }
+    }
+}
+
+private extension Color {
+    init(token: HexColor) {
+        self.init(.sRGB, red: token.red, green: token.green, blue: token.blue, opacity: 1)
     }
 }
 
