@@ -149,6 +149,9 @@ public final class RecordingHUDController {
         hosting?.frame = NSRect(origin: .zero, size: size)
     }
 
+    /// Corner inset for Top right, matching the floating meeting offer (`MeetingPromptPanelController`).
+    static let topRightInset: CGFloat = 16
+
     static func origin(
         for position: HUDPosition, in frame: CGRect, size: CGSize, edgeInset: CGFloat = 120
     ) -> CGPoint {
@@ -165,8 +168,8 @@ public final class RecordingHUDController {
             )
         case .topRight:
             return CGPoint(
-                x: frame.maxX - size.width - 32,
-                y: frame.maxY - edgeInset - size.height
+                x: frame.maxX - size.width - topRightInset,
+                y: frame.maxY - size.height - topRightInset
             )
         case .bottomRight:
             return CGPoint(
