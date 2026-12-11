@@ -147,29 +147,39 @@ struct RecordingView: View {
     /// that says it will ask, and a dialog whose default keeps recording: three deliberate taps,
     /// none on a path to anything else. Never in the bottom row, a thumb-slip from Mark or Stop.
     private var topRow: some View {
-        HStack(spacing: 10) {
-            Button(action: onMinimise) {
-                Image(systemName: "chevron.down").pastelControl()
-            }
-            .buttonStyle(PressedFill())
-            // Says what it does *and* what it does not do.
-            .accessibilityLabel("Back to library")
-            .accessibilityHint("The recording keeps going. Return from the library to stop it.")
-
-            Spacer(minLength: 8)
-
-            RecordingChip(text: chipText, isLive: isLive)
-                .accessibilityLabel(chipText)
-
-            Menu {
-                Button(role: .destructive) { isConfirmingDiscard = true } label: {
-                    Label(DiscardRecordingText.menuItem, systemImage: "trash")
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button(action: onMinimise) {
+                    Image(systemName: "chevron.down").pastelControl()
                 }
-            } label: {
-                Image(systemName: "ellipsis").pastelControl()
+                .buttonStyle(PressedFill())
+                // Says what it does *and* what it does not do.
+                .accessibilityLabel("Back to library")
+                .accessibilityHint("The recording keeps going. Return from the library to stop it.")
+
+                Spacer(minLength: 8)
+
+                if !typeSize.isAccessibilitySize {
+                    RecordingChip(text: chipText, isLive: isLive)
+                        .accessibilityLabel(chipText)
+                }
+
+                Menu {
+                    Button(role: .destructive) { isConfirmingDiscard = true } label: {
+                        Label(DiscardRecordingText.menuItem, systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").pastelControl()
+                }
+                .accessibilityLabel("More")
+                .accessibilityHint("Holds the option to discard this recording")
             }
-            .accessibilityLabel("More")
-            .accessibilityHint("Holds the option to discard this recording")
+
+            if typeSize.isAccessibilitySize {
+                RecordingChip(text: chipText, isLive: isLive)
+                    .accessibilityLabel(chipText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -294,16 +304,24 @@ struct RecordingView: View {
         let bookmarks = recorder.session?.bookmarks ?? []
         let shown = MarkListText.visible(bookmarks)
 
+        let headerLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+            headerLayout {
                 Text(bookmarks.isEmpty ? "No marks yet" : "\(bookmarks.count) \(bookmarks.count == 1 ? "mark" : "marks")")
                     .murmurText(.cardTitleGrid)
                     .foregroundStyle(palette.ink)
-                Spacer(minLength: 8)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 8)
+                }
                 if let startedAt {
                     Text("Started " + startedAt.formatted(date: .omitted, time: .shortened))
                         .murmurText(.timerFooter)
                         .foregroundStyle(palette.inkFaint)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
@@ -750,6 +768,7 @@ private struct NamePrompt: View {
     let dismiss: () -> Void
 
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var isBlank: Bool {
         name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -757,6 +776,9 @@ private struct NamePrompt: View {
 
     var body: some View {
         let palette = theme.palette
+        let buttonLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
 
         VStack(alignment: .leading, spacing: 12) {
             // Says the thing the user most needs to know at this exact moment. Without it, a
@@ -774,11 +796,11 @@ private struct NamePrompt: View {
                 guard !isBlank else { return }
                 commit(name)
             }
-            .frame(height: 24)
+            .frame(minHeight: 24)
             .padding(14)
             .background(palette.control, in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous))
 
-            HStack {
+            buttonLayout {
                 // "Keep" rather than "Cancel": nothing is cancelled, the suggestion simply
                 // stands. A Cancel here would imply it stops the recording.
                 Button("Keep suggestion", action: dismiss)
@@ -786,7 +808,9 @@ private struct NamePrompt: View {
                     .foregroundStyle(palette.inkSecondary)
                     .frame(minHeight: 44)
 
-                Spacer(minLength: 12)
+                if !typeSize.isAccessibilitySize {
+                    Spacer(minLength: 12)
+                }
 
                 Button("Done") { commit(name) }
                     .murmurText(.button)
@@ -909,6 +933,7 @@ private struct SelectedTextField: UIViewRepresentable {
     /// which on this dark ground would be near-black on near-black. A `UITextField` has no access
     /// to `\.murmurTheme`, so the two colours it needs are handed in.
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func makeUIView(context: Context) -> SelectingTextField {
         let field = SelectingTextField()
@@ -917,9 +942,9 @@ private struct SelectedTextField: UIViewRepresentable {
         field.returnKeyType = .done
         field.clearButtonMode = .whileEditing
         field.autocapitalizationType = .sentences
-        field.font = .preferredFont(forTextStyle: .body)
-        field.adjustsFontForContentSizeCategory = true
+        field.font = scaledFont
         field.borderStyle = .none
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.addTarget(
             context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged
         )
@@ -932,7 +957,22 @@ private struct SelectedTextField: UIViewRepresentable {
         // sits inside a screen that redraws on every tick of the timer — would move the caret to
         // the end after every single keystroke.
         if field.text != text { field.text = text }
+        let targetFont = scaledFont
+        if field.font != targetFont {
+            field.font = targetFont
+            field.invalidateIntrinsicContentSize()
+        }
         apply(placeholder: placeholder, to: field)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: SelectingTextField, context: Context) -> CGSize? {
+        let width = proposal.width ?? uiView.intrinsicContentSize.width
+        let fitted = uiView.sizeThatFits(CGSize(width: max(width, 0), height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: max(24, ceil(fitted.height)))
+    }
+
+    private var scaledFont: UIFont {
+        MurmurTextStyle.body.face.uiFont(fixedSize: MurmurTextStyle.body.scaledSize(for: typeSize))
     }
 
     private func apply(placeholder: String, to field: SelectingTextField) {

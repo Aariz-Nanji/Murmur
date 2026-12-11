@@ -19,26 +19,36 @@ struct DriveRow: View {
     let action: () -> Void
 
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let contentLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+
         Button(action: action) {
             HStack(spacing: 12) {
-                Text(title)
-                    .murmurText(.row)
-                    .foregroundStyle(theme.palette.ink)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Spacer(minLength: 8)
-
-                if let value {
-                    Text(value)
-                        .murmurText(.rowSelected)
-                        .foregroundStyle(theme.palette.inkMuted)
-                        .multilineTextAlignment(.trailing)
-                        .monospacedDigit()
+                contentLayout {
+                    Text(title)
+                        .murmurText(.row)
+                        .foregroundStyle(theme.palette.ink)
+                        .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if !typeSize.isAccessibilitySize {
+                        Spacer(minLength: 8)
+                    }
+
+                    if let value {
+                        Text(value)
+                            .murmurText(.rowSelected)
+                            .foregroundStyle(theme.palette.inkMuted)
+                            .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if isSelected {
                     Image(systemName: "checkmark")
