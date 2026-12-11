@@ -91,16 +91,12 @@ struct LibrarySegmentedControl: View {
                 Button { onSelect(segment.id) } label: {
                     Text(verbatim: segment.title)
                         .pastelText(PastelType.buttonSmall)
-                        .foregroundStyle(foreground(isSelected: isSelected, isEnabled: segment.isEnabled))
-                        .padding(.horizontal, 14)
-                        .frame(height: Self.segmentHeight)
-                        .background(
-                            RoundedRectangle(cornerRadius: LibraryMetrics.radiusSegmentInner, style: .continuous)
-                                .fill(segmentFill(isSelected: isSelected, isEnabled: segment.isEnabled))
-                        )
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LibrarySegmentButtonStyle(
+                    isSelected: isSelected,
+                    isSegmentEnabled: segment.isEnabled,
+                    isFocused: focusedSegment == segment.id
+                ))
                 .disabled(!segment.isEnabled)
                 .focusable(segment.isEnabled)
                 .focused($focusedSegment, equals: segment.id)
@@ -115,10 +111,6 @@ struct LibrarySegmentedControl: View {
                     onSelect(segment.id)
                     return .handled
                 }
-                .overlay {
-                    SelectionRing(radius: LibraryMetrics.radiusSegmentInner)
-                        .opacity(focusedSegment == segment.id ? 1 : 0)
-                }
                 .help(segment.help ?? segment.title)
                 .accessibilityLabel(segment.title)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -130,24 +122,61 @@ struct LibrarySegmentedControl: View {
                 .fill(LibraryPalette.control)
         )
     }
+}
 
-    private func segmentFill(isSelected: Bool, isEnabled: Bool) -> Color {
-        guard isSelected else { return .clear }
-        return isEnabled ? LibraryPalette.textPrimary : LibraryPalette.textQuiet
+/// Custom non-dimming style for `LibrarySegmentedControl` segments so disabled labels keep their
+/// exact AA contrast (`#B5B5B5` on `#3B3B3B`) and focus rings stay inset inside each segment.
+private struct LibrarySegmentButtonStyle: ButtonStyle {
+    let isSelected: Bool
+    let isSegmentEnabled: Bool
+    let isFocused: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 14)
+            .frame(height: LibrarySegmentedControl.segmentHeight)
+            .background(
+                RoundedRectangle(cornerRadius: LibraryMetrics.radiusSegmentInner, style: .continuous)
+                    .fill(fill)
+            )
+            .overlay {
+                if isFocused {
+                    // Inset inside the segment so the ring never crosses the 2pt gap onto the
+                    // neighbouring thumb. Dark ink on the white thumb, white on `#3B3B3B`.
+                    RoundedRectangle(
+                        cornerRadius: isSelected
+                            ? max(0, LibraryMetrics.radiusSegmentInner - 2)
+                            : LibraryMetrics.radiusSegmentInner,
+                        style: .continuous
+                    )
+                    .strokeBorder(
+                        isSelected ? LibraryPalette.inkOnCard : LibraryPalette.textPrimary,
+                        lineWidth: 2
+                    )
+                    .padding(isSelected ? 2 : 0)
+                    .allowsHitTesting(false)
+                }
+            }
+            .contentShape(Rectangle())
     }
 
-    private func foreground(isSelected: Bool, isEnabled: Bool) -> Color {
+    private var fill: Color {
+        guard isSelected else { return .clear }
+        return isSegmentEnabled ? LibraryPalette.textPrimary : LibraryPalette.textQuiet
+    }
+
+    private var foreground: Color {
         if isSelected { return LibraryPalette.inkOnCard }
-        // Tertiary (#B5B5B5, 5.47:1) on `#3B3B3B` when disabled, matching `PastelButtonFace.secondary`.
-        return isEnabled ? LibraryPalette.textPrimary : LibraryPalette.textTertiary
+        return isSegmentEnabled ? LibraryPalette.textPrimary : LibraryPalette.textTertiary
     }
 }
 
 // MARK: - Toolbar button
 
 /// A reading-pane toolbar button: 40pt tall at radius 12 on `#3B3B3B`, 14/18 medium, with an
-/// optional line glyph. Uses solid AA disabled colours (`PastelButtonFace.secondary`) rather than
-/// fading opacity.
+/// optional line glyph. Uses a custom non-dimming `ButtonStyle` with solid AA disabled colours
+/// (`PastelButtonFace.secondary`) rather than letting macOS fade `.plain` buttons.
 ///
 /// The Library's own, so the onboarding `PastelButton` (32pt, radius 10) is left as it is.
 struct LibraryToolbarButton: View {
@@ -157,7 +186,6 @@ struct LibraryToolbarButton: View {
 
     @Environment(\.isEnabled) private var isEnabled
     @FocusState private var isFocused: Bool
-    @State private var isHovering = false
 
     var body: some View {
         Button(action: action) {
@@ -169,16 +197,8 @@ struct LibraryToolbarButton: View {
                 }
                 Text(verbatim: title).pastelText(PastelType.button).lineLimit(1)
             }
-            .foregroundStyle(isEnabled ? LibraryPalette.textPrimary : LibraryPalette.textTertiary)
-            .padding(.horizontal, systemImage == nil ? 16 : 14)
-            .frame(height: 40)
-            .background(
-                RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl, style: .continuous)
-                    .fill(isEnabled && isHovering ? LibraryPalette.controlHover : LibraryPalette.control)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LibraryToolbarButtonStyle(hasIcon: systemImage != nil))
         .focusable(isEnabled)
         .focused($isFocused)
         .focusEffectDisabled()
@@ -188,8 +208,38 @@ struct LibraryToolbarButton: View {
             return .handled
         }
         .overlay { SelectionRing(radius: LibraryMetrics.radiusControl).opacity(isFocused ? 1 : 0) }
-        .onHover { isHovering = $0 }
         .accessibilityLabel(title)
+    }
+}
+
+private struct LibraryToolbarButtonStyle: ButtonStyle {
+    let hasIcon: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        LibraryToolbarButtonBody(configuration: configuration, hasIcon: hasIcon)
+    }
+}
+
+private struct LibraryToolbarButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let hasIcon: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(isEnabled ? LibraryPalette.textPrimary : LibraryPalette.textTertiary)
+            .padding(.horizontal, hasIcon ? 14 : 16)
+            .frame(height: 40)
+            .background(
+                RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl, style: .continuous)
+                    .fill(
+                        isEnabled && (configuration.isPressed || isHovering)
+                            ? LibraryPalette.controlHover : LibraryPalette.control
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: LibraryMetrics.radiusControl))
+            .onHover { isHovering = $0 }
     }
 }
 

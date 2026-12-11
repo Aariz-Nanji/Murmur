@@ -457,7 +457,7 @@ private struct PastelToggleBody: View {
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NonDimmingButtonStyle())
         .focusable(isEnabled)
         .focused($isFocused)
         .focusEffectDisabled()
@@ -487,6 +487,13 @@ private struct PastelToggleBody: View {
             return configuration.isOn ? PastelCards.charcoal : PastelCards.textQuiet
         }
         return configuration.isOn ? PastelCards.inkOnCard : PastelCards.textTertiary
+    }
+}
+
+/// Custom `ButtonStyle` that passes its label through without macOS's automatic disabled dimming.
+private struct NonDimmingButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }
 
