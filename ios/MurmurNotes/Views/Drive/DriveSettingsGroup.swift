@@ -13,6 +13,9 @@ import SwiftUI
 /// - **needs reconnect:** the dark chip, the `needs_reconnect` sentence and "Connect again".
 struct DriveSettingsGroup: View {
 
+    /// False when shown as its own pushed Settings page, whose `PageHeading` already carries the title.
+    var showsGroupLabel = true
+
     @Environment(\.murmurTheme) private var theme
 
     private let center = DriveExportCenter.shared
@@ -25,9 +28,11 @@ struct DriveSettingsGroup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // Sentence case, like every D group label ("Privacy", "Recording"). The shared
-            // `DriveExportText.groupLabel` is the Mac's small-caps form.
-            GroupLabel("Google Drive")
+            if showsGroupLabel {
+                // Sentence case, like every D group label ("Privacy", "Recording"). The shared
+                // `DriveExportText.groupLabel` is the Mac's small-caps form.
+                GroupLabel("Google Drive")
+            }
 
             content
 
@@ -118,23 +123,22 @@ struct DriveSettingsGroup: View {
         } else {
             GroupSurface {
                 DriveInfoRow(text: DriveExportText.accountRow(email: connection.email))
-                DriveRowDivider()
-                DriveRow(
-                    title: DriveExportText.defaultFolderRow(
-                        name: connection.defaultFolder?.name ?? DriveExportText.chooseDriveFolder
-                    ),
-                    hint: DriveExportText.opensPickerHint
+                RowDivider()
+                SettingsRow(
+                    title: DriveExportText.defaultFolderSection,
+                    value: connection.defaultFolder?.name ?? DriveExportText.chooseDriveFolder
                 ) { isChoosingDefault = true }
-                DriveRowDivider()
-                DriveRow(title: DriveExportText.foldersInDrive) { isShowingPairings = true }
-                DriveRowDivider()
+                .accessibilityHint(DriveExportText.opensPickerHint)
+                RowDivider()
+                SettingsRow(title: DriveExportText.foldersInDrive) { isShowingPairings = true }
+                RowDivider()
                 if let run = center.activeBulkRun {
-                    DriveRow(
+                    SettingsRow(
                         title: DriveExportText.exportInProgressRow,
                         value: DriveExportText.progressTitle(for: run.counts)
                     ) { isShowingExport = true }
                 } else {
-                    DriveRow(title: DriveExportText.exportAllLectures) { isShowingExport = true }
+                    SettingsRow(title: DriveExportText.exportAllLectures) { isShowingExport = true }
                 }
             }
         }
@@ -147,7 +151,9 @@ struct DriveSettingsGroup: View {
         .padding(.horizontal, theme.metrics.gutter)
         .padding(.top, 4)
 
-        GroupFootnote(DriveExportText.privacyFootnote)
+        GroupFootnote(
+            "Exports write your notes to the Drive folders you choose as Google Docs. Disconnect here or in your Google account settings."
+        )
     }
 
     private func needsReconnect(_ connection: GoogleConnection) -> some View {

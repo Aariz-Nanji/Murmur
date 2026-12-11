@@ -4,19 +4,19 @@ import UIKit
 
 /// The pages Settings opens.
 enum SettingsPage: String, Hashable, Identifiable {
-    case lockScreen, privacy, marks, speechModel, folders, server, deviceKey
+    case lockScreen, privacy, marks, speechModel, folders, drive, appIcon, server, deviceKey
     var id: String { rawValue }
 }
 
 /// The app's Settings, D · Pastel Cards (boards S1–S3, F1).
 ///
-/// Pushed onto the library's stack ("‹ Lectures"), as grouped rows on `raised`: Privacy,
-/// Recording, Library, Google Drive and This iPhone. Each row that holds more than a switch opens
-/// its own page, which pushes on with "‹ Settings". Drawn entirely through `\.murmurTheme`.
+/// Pushed onto the library's stack ("‹ Lectures"), as four grouped sections on `raised`: Privacy,
+/// Recording, Library and This iPhone. Each row that holds more than a switch opens its own page,
+/// which pushes on with "‹ Settings". Drawn entirely through `\.murmurTheme`.
 ///
-/// **Nothing was invented to fill it out.** Every row describes something the app does today. The
-/// Lock Screen and Marks pages say how those work now; they hold no switch because the app has no
-/// setting there yet.
+/// **Nothing was invented to fill it out.** Every row describes something the app does today. Lock
+/// Screen and Marks are shown as static values rather than disclosure rows until those settings
+/// exist.
 ///
 /// Note what is *not* here, and cannot be: the device key itself. It is a bearer credential and
 /// lives in the Keychain, behind `KeychainStore`. The only thing this screen can do with it is
@@ -41,8 +41,14 @@ struct SettingsView: View {
 
     @State private var page: SettingsPage?
 
+    /// The icon iOS currently shows, refreshed on appear and when returning from the App icon page.
+    @State private var currentAppIcon = AppIconVariant(alternateIconName: UIApplication.shared.alternateIconName)
+
     /// The speech model's state, and the only thing in the app that can start its download.
     private let speechModel = SpeechModelDownload.shared
+
+    /// Google Drive connection and active export state, for the summary row and pushed page.
+    private let drive = DriveExportCenter.shared
 
     #if DEBUG
     /// Debug gallery only: open straight onto one page.
@@ -57,8 +63,6 @@ struct SettingsView: View {
                 privacyGroup
                 recordingGroup
                 libraryGroup
-                DriveSettingsGroup()
-                AppIconSettingsGroup()
                 phoneGroup
 
                 Text(versionLine)
@@ -75,6 +79,24 @@ struct SettingsView: View {
         .task { waiting = await CaptureCoordinator.shared.pendingUploads() }
         // A directory listing, so it is safe to do every time this screen appears.
         .task { speechModel.refresh() }
+        .task { await drive.refresh() }
+        .onAppear {
+            currentAppIcon = AppIconVariant(alternateIconName: UIApplication.shared.alternateIconName)
+            #if DEBUG
+            if page == nil {
+                if let initialPage {
+                    page = initialPage
+                } else if ProcessInfo.processInfo.arguments.contains("-MurmurAppIcon") {
+                    page = .appIcon
+                }
+            }
+            #endif
+        }
+        .onChange(of: page) { _, newPage in
+            if newPage == nil {
+                currentAppIcon = AppIconVariant(alternateIconName: UIApplication.shared.alternateIconName)
+            }
+        }
         .navigationDestination(item: $page) { page in
             SettingsPageView(
                 page: page,
@@ -83,9 +105,6 @@ struct SettingsView: View {
                 settle: settle
             )
         }
-        #if DEBUG
-        .onAppear { if let initialPage, page == nil { page = initialPage } }
-        #endif
     }
 
     // MARK: - Groups
@@ -94,10 +113,13 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             GroupLabel("Privacy")
             GroupSurface {
-                SettingsRow(title: "Lock Screen & widgets", value: "Private") { page = .lockScreen }
+                SettingsValueRow(title: "Lock Screen", value: "Private")
                 RowDivider()
                 SettingsRow(title: "How Murmur handles your recordings") { page = .privacy }
             }
+            GroupFootnote(
+                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact Dynamic Island shows the recording dot and time; minimal shows only the dot). None of them show the lecture's name or folder."
+            )
         }
     }
 
@@ -111,24 +133,23 @@ struct SettingsView: View {
                         .foregroundStyle(theme.palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                // The switch is a UIKit control: `tint` reaches its on track; its off track is a
-                // system grey no theme can reach.
-                .tint(theme.palette.accent)
+                .toggleStyle(MurmurToggleStyle())
                 .onChange(of: asksForName) { _, asks in
                     MurmurPreferences.setAsksForNameBeforeRecording(asks, in: .standard)
                 }
-                .padding(.vertical, 12)
-                .padding(.horizontal, 16)
-                .frame(minHeight: 52)
                 RowDivider()
-                SettingsRow(title: "Marks", value: "Just a tap") { page = .marks }
+                SettingsValueRow(title: "Marks", value: "Just a tap")
                 RowDivider()
                 SettingsRow(title: "Speech model", value: speechModelValue) { page = .speechModel }
             }
-            // The sentence people want before turning the switch on: recording never waits for
-            // the name. See `LibraryView.startRecording`.
             GroupFootnote(
-                "With Name before recording on, recording still starts the moment you tap. The name card appears over it, already filled in."
+                "When Name before recording is on, recording still starts right away and the name card appears over it."
+            )
+            GroupFootnote(
+                "Tap Mark while recording to save a moment. Marks come back in your notes with what was being said, and their passages are ruled in the transcript."
+            )
+            GroupFootnote(
+                "Action Button (iOS 18 or later): in the Settings app › Action Button, choose Controls, then Murmur's Record or Mark. One press starts recording, even when the phone is locked; while it records, the next press adds a mark. To stop, open Murmur and tap Stop."
             )
         }
     }
@@ -144,7 +165,30 @@ struct SettingsView: View {
             GroupLabel("Library")
             GroupSurface {
                 SettingsRow(title: "Folders", value: "\(folders.count)") { page = .folders }
+                RowDivider()
+                SettingsRow(title: "Google Drive", value: driveValue) { page = .drive }
             }
+        }
+    }
+
+    private var driveValue: String {
+        guard DeviceEnrolment.isEnrolled else { return "Not connected" }
+        switch drive.availability {
+        case .unknown:
+            return "Checking…"
+        case .notConfigured:
+            return "Not set up"
+        case .unreachable:
+            return DriveExportText.needsReconnectChip
+        case .ready:
+            guard let connection = drive.connection else { return "Not connected" }
+            if connection.status == .needsReconnect {
+                return DriveExportText.needsReconnectChip
+            }
+            if drive.activeBulkRun != nil {
+                return "Exporting"
+            }
+            return "Connected"
         }
     }
 
@@ -152,6 +196,10 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 10) {
             GroupLabel("This iPhone")
             GroupSurface {
+                SettingsRow(title: AppIconText.sectionTitle, value: currentAppIcon.pickerTitle) {
+                    page = .appIcon
+                }
+                RowDivider()
                 SettingsRow(title: "Server", value: serverValue) { page = .server }
                 RowDivider()
                 SettingsRow(title: "Device key") { page = .deviceKey }
@@ -192,6 +240,14 @@ private struct SettingsPageView: View {
         case .marks: MarksSettingsPage()
         case .speechModel: SpeechModelPage()
         case .folders: FoldersView(folders: folders, presentation: .pushed, settle: settle)
+        case .drive:
+            SettingsPageScaffold(title: "Google Drive") {
+                DriveSettingsGroup(showsGroupLabel: false)
+            }
+        case .appIcon:
+            SettingsPageScaffold(title: AppIconText.sectionTitle) {
+                AppIconSettingsGroup(showsGroupLabel: false)
+            }
         case .server: ServerPage(waiting: waiting)
         case .deviceKey: DeviceKeyPage(waiting: waiting)
         }
@@ -251,37 +307,41 @@ private struct PreviewPanel<Content: View>: View {
     }
 }
 
-// MARK: S2 · Lock Screen & widgets
+// MARK: S2 · Lock Screen
 
 private struct LockScreenSettingsPage: View {
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        SettingsPageScaffold(title: "Lock Screen & widgets") {
+        let previewLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+
+        SettingsPageScaffold(title: "Lock Screen") {
             PreviewPanel(caption: "Preview · what anyone near your phone can see") {
-                HStack(alignment: .center, spacing: 12) {
+                previewLayout {
                     RecordingChip()
-                    Spacer(minLength: 8)
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                     Text("32:10")
                         .murmurText(.lockPreviewTimer)
                         .foregroundStyle(theme.palette.ink)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
                 .background(
                     theme.palette.groundRaised,
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                 )
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Recording, 32 minutes 10 seconds")
             }
-            .accessibilityLabel("Preview: Recording, 32 minutes 10 seconds")
 
             GroupSurface {
                 DriveInfoRow(text: "Private")
             }
             GroupFootnote(
-                "While you record, the Lock Screen and the Dynamic Island show “Recording” and the time. They don't show the lecture's name or its folder."
-            )
-            GroupFootnote(
-                "Action Button (iOS 18 or later): in the Settings app › Action Button, choose Controls, then Murmur's Start or Stop Recording. One press starts recording, even when the phone is locked; the next press stops and saves it."
+                "While you record, the Lock Screen and expanded Dynamic Island show “Recording” and the time (compact Dynamic Island shows the recording dot and time; minimal shows only the dot). None of them show the lecture's name or folder."
             )
         }
     }
@@ -326,11 +386,11 @@ private struct RecordingsPrivacyPage: View {
         SettingsPageScaffold(title: "Your recordings") {
             VStack(alignment: .leading, spacing: 12) {
                 step("mic", "Recording",
-                     "Murmur records on this iPhone. Until a recording is transcribed, its audio is only on this iPhone.")
+                     "Murmur records audio to a file on this iPhone.")
                 step("waveform", "Transcribing",
                      "The speech model on this iPhone turns the audio into a transcript.")
                 step("arrow.up.circle", "Uploading",
-                     "The transcript, your marks, and the lecture's name, date and length go to your Murmur server, \(host). The audio isn't uploaded. It is deleted from this iPhone once the transcript has reached the server.")
+                     "The transcript, your marks, and the lecture's name, date and length go to Murmur's server, \(host). The audio is deleted from this iPhone once the transcript has reached the server.")
                 step("sparkles", "Notes",
                      "Your server sends the transcript to the AI model it is set up with, which writes the notes. The notes and the transcript are kept on your server.")
                 step("externaldrive", "Google Drive",
@@ -374,26 +434,33 @@ private struct RecordingsPrivacyPage: View {
 /// it has got, and a way to start or restart it — every word from `SpeechModelText`.
 private struct SpeechModelPage: View {
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private let speechModel = SpeechModelDownload.shared
 
     var body: some View {
+        let rowLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+
         SettingsPageScaffold(title: "Speech model") {
             VStack(alignment: .leading, spacing: 10) {
                 GroupSurface {
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 12) {
+                        rowLayout {
                             Text("Transcription model")
                                 .murmurText(.row)
                                 .foregroundStyle(theme.palette.ink)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 8)
+                            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                             Text(SpeechModelText.status(speechModel.state))
                                 .murmurText(.rowSelected)
                                 .foregroundStyle(theme.palette.inkMuted)
-                                .lineLimit(1)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .monospacedDigit()
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         if case .downloading(let progress) = speechModel.state {
                             // A determinate bar for a download (not a pipeline stage): the number
                             // is real, and a spinner over a twenty-minute download looks hung.
@@ -427,24 +494,30 @@ private struct ServerPage: View {
     let waiting: [QueuedCapture]?
 
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        let rowLayout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+
         SettingsPageScaffold(title: "Server") {
             VStack(alignment: .leading, spacing: 10) {
                 GroupSurface {
                     DriveInfoRow(text: registrationLine)
                     RowDivider()
-                    HStack(spacing: 12) {
+                    rowLayout {
                         Text("Recordings waiting to upload")
                             .murmurText(.row)
                             .foregroundStyle(theme.palette.ink)
                             .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                         Text(waitingCountText)
                             .murmurText(.rowSelected)
                             .foregroundStyle(theme.palette.inkMuted)
                             .monospacedDigit()
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 14)
                     .padding(.horizontal, 16)
                     .accessibilityElement(children: .combine)
@@ -556,5 +629,81 @@ private struct DeviceKeyPage: View {
         case .some(let count):
             return "\(count) recordings have not finished uploading. They are only on this phone, and forgetting the key means they can't be sent. Cancel, connect to a network, and let them upload first."
         }
+    }
+}
+
+// MARK: - Settings row controls
+
+/// Accessible switch matching DESIGN.md › Settings rows: white track with a charcoal knob when ON
+/// (15.33:1), `control` track with a `quiet` knob when OFF (4.44:1). Replaces UIKit's UISwitch,
+/// whose white knob blends into a white tint track in dark mode.
+private struct MurmurToggleStyle: ToggleStyle {
+
+    @Environment(\.murmurTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(spacing: 12) {
+                configuration.label
+                Spacer(minLength: 8)
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule(style: .continuous)
+                        .fill(configuration.isOn ? theme.palette.accent : theme.palette.control)
+                        .frame(width: 50, height: 30)
+                    Circle()
+                        .fill(configuration.isOn ? theme.palette.ground : theme.palette.inkQuiet)
+                        .frame(width: 26, height: 26)
+                        .padding(2)
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: configuration.isOn)
+                .accessibilityHidden(true)
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityRemoveTraits(.isButton)
+    }
+}
+
+/// A read-only key/value row in a settings group (no disclosure chevron and no tap affordance).
+/// Mirrors `SettingsRow`'s Dynamic Type stacking so it never truncates at accessibility sizes.
+private struct SettingsValueRow: View {
+
+    let title: String
+    let value: String
+
+    @Environment(\.murmurTheme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+
+        layout {
+            Text(title)
+                .murmurText(.row)
+                .foregroundStyle(theme.palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            Text(value)
+                .murmurText(.row)
+                .foregroundStyle(theme.palette.inkQuiet)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
