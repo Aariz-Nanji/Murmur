@@ -11,6 +11,7 @@ import SwiftUI
 /// for the export sheets, which sit on the Library window.
 struct DriveSettingsTab: View {
     @Bindable var model: DriveSettingsModel
+    var embeddedInSyncTab = false
 
     @State private var confirmsDisconnect = false
     @State private var sheet: Sheet?
@@ -68,7 +69,11 @@ struct DriveSettingsTab: View {
             case .unknown, .loading:
                 note(DriveExportText.checkingDriveVisible)
             case .notEnrolled:
-                note(DriveExportText.macNotConnectedInSettings)
+                note(
+                    embeddedInSyncTab
+                        ? "Connect this Mac above to set up Google Drive."
+                        : DriveExportText.macNotConnectedInSettings
+                )
             case .notConfigured:
                 statement(DriveExportText.message(for: .notConfigured), systemImage: "exclamationmark.circle")
             case .failed(let message):
@@ -85,7 +90,7 @@ struct DriveSettingsTab: View {
                 SettingsRow(DriveExportText.accountRow(email: connection.email)) {
                     SettingsStatus(text: DriveExportText.connectedStatus, systemImage: "checkmark.circle")
                 }
-                SettingsRow(DriveExportText.disconnectButton) { disconnectButton }
+                disconnectButton
             case .needsReconnect(let connection):
                 SettingsRow(
                     DriveExportText.accountRow(email: connection.email),
@@ -184,11 +189,9 @@ struct DriveSettingsTab: View {
                         .pastelButton(.secondary)
                 }
             } else {
-                SettingsRow(DriveExportText.exportSection) {
-                    PastelButton(DriveExportText.exportAllLecturesEllipsis) { sheet = .export }
-                        .pastelButton(.primary)
-                        .disabled(!model.canExport)
-                }
+                PastelButton(DriveExportText.exportAllLecturesEllipsis) { sheet = .export }
+                    .pastelButton(.primary)
+                    .disabled(!model.canExport)
             }
         }
     }
@@ -215,14 +218,15 @@ struct DriveSettingsTab: View {
     }
 }
 
-/// One Murmur folder and where it goes in Drive: its pastel swatch, its name and count, the
-/// pairing in words, and the two ways to change it.
+/// One Murmur folder and where it goes in Drive: its pastel swatch, its name and count, and a
+/// single menu showing its current Drive destination (with Create… inside the menu).
 private struct DriveFolderRow: View {
     @Bindable var model: DriveSettingsModel
     let folder: Folder
     let destinationName: String
 
     var body: some View {
+        let mapping = model.mapping(for: folder.id)
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
                 .fill(PastelChrome.pastel(for: folder.displayTint).fill)
@@ -238,31 +242,34 @@ private struct DriveFolderRow: View {
                         .font(PastelType.settingsValue.font.monospacedDigit())
                         .foregroundStyle(PastelCards.textQuiet)
                 }
-                Text(verbatim: pairing)
-                    .font(PastelType.settingsRowDetail.font)
-                    .foregroundStyle(PastelCards.textTertiary)
-                    .lineLimit(1)
+                if mapping == nil {
+                    Text(verbatim: DriveExportText.unpairedLine(defaultFolderName: destinationName))
+                        .font(PastelType.settingsRowDetail.font)
+                        .foregroundStyle(PastelCards.textTertiary)
+                        .lineLimit(1)
+                }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            PastelMenuButton(accessibilityLabel: "\(DriveExportText.chooseEllipsis) \(folder.name)") {
+            PastelMenuButton(accessibilityLabel: "\(folder.name), \(pairingLabel(for: mapping))") {
                 pairingItems
             } label: {
-                PastelPopupLabel(title: DriveExportText.chooseEllipsis)
+                PastelPopupLabel(title: menuTitle(for: mapping))
             }
             .fixedSize()
             .disabled(model.isWorking)
-            PastelButton(DriveExportText.createEllipsis) {
-                Task { await model.createMapping(folderId: folder.id, name: folder.name) }
-            }
-            .pastelButton(.secondary)
-            .help(DriveExportText.createFolderChoice(folderName: folder.name, in: destinationName))
-            .disabled(model.isWorking || model.defaultFolder == nil)
         }
     }
 
-    private var pairing: String {
-        if let mapping = model.mapping(for: folder.id) {
+    private func menuTitle(for mapping: FolderMapping?) -> String {
+        if let mapping {
+            return DriveExportText.pairedLine(driveFolderName: mapping.driveFolder.name)
+        }
+        return DriveExportText.driveFolderMenuItem
+    }
+
+    private func pairingLabel(for mapping: FolderMapping?) -> String {
+        if let mapping {
             return DriveExportText.pairedLine(driveFolderName: mapping.driveFolder.name)
         }
         return DriveExportText.unpairedLine(defaultFolderName: destinationName)
