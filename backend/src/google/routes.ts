@@ -7,6 +7,7 @@ import {
   getConnection, defaultFolderFor, disconnect, connectionJson, ConnectionUnavailableError,
   type GoogleDeps,
 } from '@/google/connection'
+import { withUserFence } from '@/google/fence'
 import { driveFolderJson } from '@/google/json'
 import { DriveError } from '@/google/drive'
 import { GoogleOAuthError } from '@/google/oauth'
@@ -63,22 +64,26 @@ export function handleSetDefaultFolder(request: Request, source: DepsSource): Pr
     if (!body) return invalidJson()
     if (typeof body.driveFolderRef !== 'string') return invalidPayload('driveFolderRef must be a Drive folder id from GET /api/drive/folders.')
 
-    const connection = await getConnection(deps.db, auth.userId)
-    if (!connection) return json({ error: 'not_connected' }, 409)
-    if (!isUuid(body.driveFolderRef)) return notFound()
+    const driveFolderRef = body.driveFolderRef
+    // Fenced (`google/fence.ts`): the folder is checked against, and the default set on, the
+    // connection as it is now.
+    return withUserFence(deps.db, auth.userId, async (tx, connection) => {
+      if (!connection) return json({ error: 'not_connected' }, 409)
+      if (!isUuid(driveFolderRef)) return notFound()
 
-    const [folder] = await deps.db.select().from(driveFolders).where(and(
-      eq(driveFolders.id, body.driveFolderRef),
-      eq(driveFolders.userId, auth.userId),
-      eq(driveFolders.connectionId, connection.id),
-    )).limit(1)
-    if (!folder) return notFound()
+      const [folder] = await tx.select().from(driveFolders).where(and(
+        eq(driveFolders.id, driveFolderRef),
+        eq(driveFolders.userId, auth.userId),
+        eq(driveFolders.connectionId, connection.id),
+      )).limit(1)
+      if (!folder) return notFound()
 
-    const [updated] = await deps.db.update(googleConnections)
-      .set({ defaultDriveFolderId: folder.driveFolderId, updatedAt: new Date() })
-      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, auth.userId)))
-      .returning()
-    return json({ connection: connectionJson(updated, folder) })
+      const [updated] = await tx.update(googleConnections)
+        .set({ defaultDriveFolderId: folder.driveFolderId, updatedAt: new Date() })
+        .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, auth.userId)))
+        .returning()
+      return json({ connection: connectionJson(updated, folder) })
+    })
   })
 }
 

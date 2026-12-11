@@ -8,7 +8,7 @@ import { STRANDED_AFTER_MS } from '@/notes/job'
 import { docUrl, folderUrl } from '@/google/drive'
 import { isUuid } from '@/api/ids'
 import { AccountMismatchError, ConnectionLostError, type ExportDeps } from '@/export/deps'
-import { pauseActiveRuns } from '@/google/connection'
+import { settleLostConnection } from '@/google/connection'
 import {
   classifyDriveError, driveBackoffMs, exportErrorJson, isExportErrorCode, MAX_ITEM_ATTEMPTS,
   type ExportErrorCode,
@@ -263,8 +263,10 @@ async function recordItemFailure(deps: ExportDeps, item: ExportItemRow, error: u
   const db = deps.db
   try {
     if (error instanceof ConnectionLostError) {
-      // The connection is gone, not the item: pause every active run of this user's, count nothing.
-      await pauseActiveRuns(db, item.userId)
+      // The connection, not the item, so no attempt is counted. Whether the user's runs pause is
+      // decided from the connection as it is now, not as this worker saw it: after a reconnect
+      // nothing is paused, and the item simply goes back to be tried again.
+      await settleLostConnection(db, item.userId)
       return (await reopenItem(db, item, { status: 'pending' })) === 'cancelled' ? 'skipped' : 'paused'
     }
     const failure = classifyDriveError(error)

@@ -1,9 +1,12 @@
 import { and, asc, eq, sql } from 'drizzle-orm'
 import type { DbClient } from '@/db/client'
-import { driveFolders, folderMappings, folders, type DriveFolderRow } from '@/db/schema'
+import { driveFolders, folderMappings, folders, type DriveFolderRow, type GoogleConnectionRow } from '@/db/schema'
 import { isUuid } from '@/api/ids'
 import { DriveError, FOLDER_MIME, type DriveFile } from '@/google/drive'
-import { getConnection, withDriveRetryOn401, type DriveCallGuard, type GoogleDeps } from '@/google/connection'
+import {
+  getConnection, withDriveRetryOn401, ConnectionUnavailableError, type DriveCallGuard, type GoogleDeps,
+} from '@/google/connection'
+import { withUserFence, type Fenced } from '@/google/fence'
 
 /**
  * What a caller binds a folder operation's Drive calls to: every call to `account`, and each
@@ -44,13 +47,12 @@ async function ownFolder(db: DbClient, userId: string, connectionId: string, ref
  * Records a folder the person picked, so the app may write into it from now on. Picking the same
  * folder again refreshes its name and keeps its row (and therefore every pairing that points at
  * it). A folder the app created and the person later picked stays `created`: how the app first
- * came to hold it is what decides how mirror mode dedupes it.
+ * came to hold it is what decides how mirror mode dedupes it. Runs in the pick's fenced transaction,
+ * against the connection that transaction was handed.
  */
-export async function recordPickedFolder(deps: GoogleDeps, userId: string, file: DriveFile): Promise<DriveFolderRow> {
-  const connection = await getConnection(deps.db, userId)
-  if (!connection) throw new Error('recordPickedFolder: user has no Google connection')
-  const [row] = await deps.db.insert(driveFolders)
-    .values({ userId, connectionId: connection.id, driveFolderId: file.id, name: file.name, origin: 'picked' })
+export async function recordPickedFolder(tx: Fenced, connection: GoogleConnectionRow, file: DriveFile): Promise<DriveFolderRow> {
+  const [row] = await tx.insert(driveFolders)
+    .values({ userId: connection.userId, connectionId: connection.id, driveFolderId: file.id, name: file.name, origin: 'picked' })
     .onConflictDoUpdate({
       target: [driveFolders.connectionId, driveFolders.driveFolderId],
       set: { name: sql`excluded.name`, updatedAt: new Date() },
@@ -173,8 +175,10 @@ export async function ensureChildFolderDetailed(deps: GoogleDeps, userId: string
         .where(and(eq(driveFolders.id, recorded.id), eq(driveFolders.userId, userId))).returning()
       return { row: renamed, created: false }
     }
-    // Deleted or binned in Drive: forget it, and make it again below.
-    await deps.db.delete(driveFolders).where(and(eq(driveFolders.id, recorded.id), eq(driveFolders.userId, userId)))
+    // Deleted or binned in Drive: forget it, and make it again below. Fenced, because the delete
+    // cascades to the pairings that point at the row (`google/fence.ts`).
+    await withUserFence(deps.db, userId, (tx) =>
+      tx.delete(driveFolders).where(and(eq(driveFolders.id, recorded.id), eq(driveFolders.userId, userId))))
   }
 
   // 2. A folder an earlier attempt created but never recorded.
@@ -198,10 +202,16 @@ export async function ensureChildFolderDetailed(deps: GoogleDeps, userId: string
     (t) => deps.drive.createFolder(t, { name, parentId: parent, appProperties }), write)
 
   // 4. Record, straight away.
-  const [inserted] = await deps.db.insert(driveFolders).values({
-    userId, connectionId: connection.id, driveFolderId: file.id, name, origin: 'created',
-    murmurFolderId: a.murmurFolderId ?? null, parentDriveFolderId: parent, requestId: a.requestId ?? null,
-  }).onConflictDoNothing().returning()
+  //    Fenced: the row references the connection, which must still be the one read at the top (a
+  //    disconnect or a replace since then means this folder belongs to no current connection).
+  const recordedFile = file
+  const [inserted] = await withUserFence(deps.db, userId, async (tx, current) => {
+    if (!current || current.id !== connection.id) throw new ConnectionUnavailableError('not_connected')
+    return tx.insert(driveFolders).values({
+      userId, connectionId: connection.id, driveFolderId: recordedFile.id, name, origin: 'created',
+      murmurFolderId: a.murmurFolderId ?? null, parentDriveFolderId: parent, requestId: a.requestId ?? null,
+    }).onConflictDoNothing().returning()
+  })
   if (inserted) return { row: inserted, created: true }
 
   const winner = (await findRecorded()) ?? (await deps.db.select().from(driveFolders).where(and(
@@ -216,21 +226,24 @@ export async function setMapping(db: DbClient, userId: string, folderId: string,
   | { ok: true; folderId: string; driveFolder: DriveFolderRow }
   | { ok: false; code: 'not_found' | 'not_connected' }
 > {
-  const connection = await getConnection(db, userId)
-  if (!connection) return { ok: false, code: 'not_connected' }
-  if (!isUuid(folderId)) return { ok: false, code: 'not_found' }
-  const [folder] = await db.select({ id: folders.id }).from(folders).where(eq(folders.id, folderId)).limit(1)
-  if (!folder) return { ok: false, code: 'not_found' }
-  const driveFolder = await ownFolder(db, userId, connection.id, driveFolderRef)
-  if (!driveFolder) return { ok: false, code: 'not_found' }
+  // Fenced: the pairing references the connection and one of its folders, so both are read and
+  // the pairing written under the connection's lock (`google/fence.ts`).
+  return withUserFence(db, userId, async (tx, connection) => {
+    if (!connection) return { ok: false, code: 'not_connected' }
+    if (!isUuid(folderId)) return { ok: false, code: 'not_found' }
+    const [folder] = await tx.select({ id: folders.id }).from(folders).where(eq(folders.id, folderId)).limit(1)
+    if (!folder) return { ok: false, code: 'not_found' }
+    const driveFolder = await ownFolder(tx, userId, connection.id, driveFolderRef)
+    if (!driveFolder) return { ok: false, code: 'not_found' }
 
-  await db.insert(folderMappings)
-    .values({ userId, connectionId: connection.id, folderId, driveFolderRef: driveFolder.id })
-    .onConflictDoUpdate({
-      target: [folderMappings.connectionId, folderMappings.folderId],
-      set: { driveFolderRef: driveFolder.id, updatedAt: new Date() },
-    })
-  return { ok: true, folderId, driveFolder }
+    await tx.insert(folderMappings)
+      .values({ userId, connectionId: connection.id, folderId, driveFolderRef: driveFolder.id })
+      .onConflictDoUpdate({
+        target: [folderMappings.connectionId, folderMappings.folderId],
+        set: { driveFolderRef: driveFolder.id, updatedAt: new Date() },
+      })
+    return { ok: true, folderId, driveFolder }
+  })
 }
 
 export async function removeMapping(db: DbClient, userId: string, folderId: string): Promise<boolean> {

@@ -1,9 +1,10 @@
-import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Database, DbClient } from '@/db/client'
 import {
   googleConnections, driveFolders, exportRuns, exportItems,
-  type GoogleConnectionRow, type DriveFolderRow, type ExportRunRow,
+  type GoogleConnectionRow, type DriveFolderRow,
 } from '@/db/schema'
+import { withUserFence, lockUserRuns, type Fenced } from '@/google/fence'
 import type { GoogleConfig } from '@/google/config'
 import type { DriveClient } from '@/google/drive'
 import { DriveError } from '@/google/drive'
@@ -13,19 +14,11 @@ import { decryptRefreshToken, encryptRefreshToken, redactSecrets, TokenDecryptEr
 export { connectionJson, type ConnectionJson } from '@/google/json'
 
 /*
- * Lock order. Every transaction that locks more than one of these takes them in this order, and
- * may skip a level but never go back up one:
- *
- *   1. the user's `google_connections` row (disconnect and replace lock it FOR UPDATE; a pause,
- *      a reconnect and a token write lock it by updating it; export admission and a pairing
- *      save hold it FOR SHARE);
- *   2. that user's `export_runs` rows, in id order when several (`lockUserRuns`);
- *   3. `export_items` rows.
- *
- * `export/run.ts` and `export/plan.ts` follow the same order. No transaction is held across a
- * Drive or OAuth call: a revoke, a refresh and every Drive call happen outside, and anything that
- * must hold across one is a compare-and-set on what was read before it (a run's `version`, the
- * stored `refresh_token_enc`).
+ * Locking: see `google/fence.ts`. Every transaction here is a `withUserFence`, which hands in the
+ * connection as it is now; the functions that take a `Fenced` handle run inside a caller's. No
+ * transaction is held across a Drive or OAuth call: a revoke, a refresh and every Drive call
+ * happen outside, and anything that must hold across one is a compare-and-set on what was read
+ * before it (a run's `version`, the stored `refresh_token_enc`).
  */
 
 /**
@@ -115,96 +108,122 @@ function readRefreshToken(config: GoogleConfig, connection: GoogleConnectionRow)
 /**
  * Google has stopped honouring this connection's refresh token. Mark it, and pause the user's
  * active runs with their items exactly as they are — no attempts are counted, because nothing
- * about the items failed. Reconnecting the same account resumes them (`resumePausedRuns`).
+ * about the items failed. Reconnecting the same account resumes them (`resumeRunsIn`).
+ *
+ * `connection` is the row the refused token was read from, some time ago. The decision is made
+ * from the row as it is now: if a reconnect has stored another token since (or the connection is
+ * gone, or replaced), this `invalid_grant` is about a token nobody uses any more, and nothing is
+ * marked or paused.
  */
 async function markNeedsReconnect(db: Database, connection: GoogleConnectionRow, reason: string): Promise<boolean> {
   invalidateAccessToken(connection.id)
-  return db.transaction(async (tx) => {
-    // Compare-and-set on the token that failed: if a reconnect has stored a new one since, this
-    // `invalid_grant` is about a token nobody uses any more, and the connection is fine.
-    const marked = await tx.update(googleConnections)
+  return withUserFence(db, connection.userId, async (tx, current) => {
+    if (!current || current.id !== connection.id || current.refreshTokenEnc !== connection.refreshTokenEnc) return false
+    await tx.update(googleConnections)
       .set({ status: 'needs_reconnect', lastError: redactSecrets(reason).slice(0, 500), updatedAt: new Date() })
-      .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, connection.userId),
-        eq(googleConnections.refreshTokenEnc, connection.refreshTokenEnc)))
-      .returning({ id: googleConnections.id })
-    if (marked.length === 0) return false
-    await pauseActiveRuns(tx, connection.userId)
+      .where(and(eq(googleConnections.id, current.id), eq(googleConnections.userId, current.userId)))
+    await pauseRunsIn(tx, connection.userId)
     return true
   })
-}
-
-/** Locks the user's runs in `statuses`, in id order (the lock order's level 2), and returns their ids. */
-export async function lockUserRuns(tx: DbClient, userId: string, statuses: readonly ExportRunRow['status'][]): Promise<string[]> {
-  const rows = await tx.select({ id: exportRuns.id }).from(exportRuns)
-    .where(and(eq(exportRuns.userId, userId), inArray(exportRuns.status, [...statuses])))
-    .orderBy(asc(exportRuns.id)).for('update')
-  return rows.map((r) => r.id)
 }
 
 /**
  * Pauses the user's workable runs (`paused_reconnect`), bumping each one's `version` so a worker
  * fenced on it (prepare) sees the change. Items are left exactly as they are.
  */
-export async function pauseActiveRuns(db: DbClient, userId: string): Promise<number> {
-  return db.transaction(async (tx) => {
-    const ids = await lockUserRuns(tx, userId, PAUSABLE_RUN_STATUSES)
-    if (ids.length === 0) return 0
-    await tx.update(exportRuns)
-      .set({ status: 'paused_reconnect', updatedAt: new Date(), version: sql`${exportRuns.version} + 1` })
-      .where(and(inArray(exportRuns.id, ids), inArray(exportRuns.status, [...PAUSABLE_RUN_STATUSES])))
-    return ids.length
+async function pauseRunsIn(tx: Fenced, userId: string): Promise<number> {
+  const ids = (await lockUserRuns(tx, userId, PAUSABLE_RUN_STATUSES)).map((r) => r.id)
+  if (ids.length === 0) return 0
+  await tx.update(exportRuns)
+    .set({ status: 'paused_reconnect', updatedAt: new Date(), version: sql`${exportRuns.version} + 1` })
+    .where(and(eq(exportRuns.userId, userId), inArray(exportRuns.id, ids)))
+  return ids.length
+}
+
+/**
+ * A worker found no usable connection (`ConnectionUnavailableError`) some moments ago. What that
+ * means for the user's runs is decided here from the connection as it is **now**, under the
+ * fence, never from what the worker saw:
+ *
+ * - it needs reconnecting: the workable runs are paused (`'paused'`);
+ * - it is active (the person has reconnected since, or the worker's read was simply old):
+ *   nothing changes (`'active'`), and the worker hands its work back to be tried again;
+ * - there is none: no active run should exist (I1 in `google/fence.ts`: a disconnect cancels
+ *   them). Any that does can never be worked or resumed, so it fails with `not_connected`
+ *   (`'not_connected'`), as a run found so by prepare always did.
+ */
+export async function settleLostConnection(db: DbClient, userId: string): Promise<'paused' | 'active' | 'not_connected'> {
+  return withUserFence(db, userId, async (tx, connection) => {
+    if (!connection) {
+      const ids = (await lockUserRuns(tx, userId, ACTIVE_RUN_STATUSES)).map((r) => r.id)
+      if (ids.length > 0) {
+        const now = new Date()
+        await tx.update(exportRuns)
+          .set({ status: 'failed', errorCode: 'not_connected', finishedAt: now, updatedAt: now, version: sql`${exportRuns.version} + 1` })
+          .where(and(eq(exportRuns.userId, userId), inArray(exportRuns.id, ids)))
+      }
+      return 'not_connected'
+    }
+    if (connection.status !== 'needs_reconnect') return 'active'
+    await pauseRunsIn(tx, userId)
+    return 'paused'
   })
 }
 
 /**
- * Moves the user's paused runs back to work after a reconnect with the same account. A run that
- * had a plan goes back to `running`; one paused before it prepared goes back to `pending`, so it
- * prepares rather than running with no plan. (The spec's state machine says "previous state";
- * this is that, reconstructed from the one column that distinguishes them.)
+ * Moves the user's paused runs back to work after a reconnect, inside the transaction that made
+ * `connection` active. A run that had a plan goes back to `running`; one paused before it
+ * prepared goes back to `pending`, so it prepares rather than running with no plan. (The spec's
+ * state machine says "previous state"; this is that, reconstructed from the one column that
+ * distinguishes them.) Only runs started against this connection's account resume.
+ */
+export async function resumeRunsIn(tx: Fenced, connection: GoogleConnectionRow): Promise<number> {
+  const paused = await lockUserRuns(tx, connection.userId, ['paused_reconnect'])
+  const ids = paused.filter((r) => r.googleAccountId === connection.googleAccountId).map((r) => r.id)
+  if (ids.length === 0) return 0
+  await tx.update(exportRuns)
+    .set({
+      status: sql`(case when ${exportRuns.plan} is null then 'pending' else 'running' end)::export_run_status`,
+      connectionId: connection.id,
+      updatedAt: new Date(),
+      version: sql`${exportRuns.version} + 1`,
+    })
+    .where(and(eq(exportRuns.userId, connection.userId), inArray(exportRuns.id, ids)))
+  return ids.length
+}
+
+/**
+ * `resumeRunsIn` in a transaction of its own. Resumes nothing unless the connection is active
+ * now: a run resumed under a connection that still needs reconnecting would only be paused again.
  */
 export async function resumePausedRuns(db: DbClient, userId: string): Promise<number> {
-  return db.transaction(async (tx) => {
-    const ids = await lockUserRuns(tx, userId, ['paused_reconnect'])
-    if (ids.length === 0) return 0
-    const rows = await tx.update(exportRuns)
-      .set({
-        status: sql`(case when ${exportRuns.plan} is null then 'pending' else 'running' end)::export_run_status`,
-        updatedAt: new Date(),
-        version: sql`${exportRuns.version} + 1`,
-      })
-      .where(and(inArray(exportRuns.id, ids), eq(exportRuns.status, 'paused_reconnect')))
-      .returning({ id: exportRuns.id })
-    return rows.length
-  })
+  return withUserFence(db, userId, async (tx, connection) =>
+    connection?.status === 'active' ? resumeRunsIn(tx, connection) : 0)
 }
 
 /**
  * Cancels the user's active runs (paused ones included) and marks their pending items
- * `skipped/cancelled`, the same as an explicit cancel, in one transaction: a crash between the
- * two cannot leave a cancelled run over pending items. Each run's `version` is bumped. A running
- * item keeps a Drive call already sent; the runner starts no new one (`export/run.ts`). A caller
- * that also locks the connection must lock it first (the lock order above).
+ * `skipped/cancelled`, the same as an explicit cancel, in the caller's transaction: a crash
+ * between the two cannot leave a cancelled run over pending items. Each run's `version` is
+ * bumped. A running item keeps a Drive call already sent; the runner starts no new one
+ * (`export/run.ts`).
  */
+export async function cancelRunsIn(tx: Fenced, userId: string): Promise<number> {
+  const now = new Date()
+  const ids = (await lockUserRuns(tx, userId, ACTIVE_RUN_STATUSES)).map((r) => r.id)
+  if (ids.length === 0) return 0
+  await tx.update(exportRuns)
+    .set({ status: 'cancelled', finishedAt: now, updatedAt: now, version: sql`${exportRuns.version} + 1` })
+    .where(and(eq(exportRuns.userId, userId), inArray(exportRuns.id, ids)))
+  await tx.update(exportItems)
+    .set({ status: 'skipped', errorCode: 'cancelled', updatedAt: now, version: sql`${exportItems.version} + 1` })
+    .where(and(eq(exportItems.userId, userId), inArray(exportItems.runId, ids), eq(exportItems.status, 'pending')))
+  return ids.length
+}
+
+/** `cancelRunsIn` in a transaction of its own. */
 export async function cancelActiveRuns(db: DbClient, userId: string): Promise<number> {
-  return db.transaction(async (tx) => {
-    const now = new Date()
-    const ids = await lockUserRuns(tx, userId, ACTIVE_RUN_STATUSES)
-    if (ids.length === 0) return 0
-    const runs = await tx.update(exportRuns)
-      .set({ status: 'cancelled', finishedAt: now, updatedAt: now, version: sql`${exportRuns.version} + 1` })
-      .where(and(inArray(exportRuns.id, ids), inArray(exportRuns.status, [...ACTIVE_RUN_STATUSES])))
-      .returning({ id: exportRuns.id })
-    if (runs.length > 0) {
-      await tx.update(exportItems)
-        .set({ status: 'skipped', errorCode: 'cancelled', updatedAt: now, version: sql`${exportItems.version} + 1` })
-        .where(and(
-          eq(exportItems.userId, userId),
-          inArray(exportItems.runId, runs.map((r) => r.id)),
-          eq(exportItems.status, 'pending'),
-        ))
-    }
-    return runs.length
-  })
+  return withUserFence(db, userId, (tx) => cancelRunsIn(tx, userId))
 }
 
 /**
@@ -340,15 +359,17 @@ export async function withDriveRetryOn401<T>(
 export async function disconnect(deps: GoogleDeps, userId: string): Promise<{
   disconnected: boolean; revoked: boolean; cancelledRuns: number
 }> {
-  // First, in one transaction under the connection's lock: cancel the active runs and delete the
-  // connection. From its commit on, `createRun` (which holds the row FOR SHARE) finds no
-  // connection, and every Drive call finds no token, so nothing new starts against this account
-  // while Google is asked to revoke. The revoke, a network call, comes after, outside it.
-  const fenced = await deps.db.transaction(async (tx) => {
-    const [connection] = await tx.select().from(googleConnections)
-      .where(eq(googleConnections.userId, userId)).limit(1).for('update')
+  // First, in one fenced transaction: cancel the active runs and delete the connection. From its
+  // commit on, `createRun` finds no connection, and every Drive call finds no token, so nothing
+  // new starts against this account while Google is asked to revoke. The revoke, a network call,
+  // comes after, outside it.
+  const fenced = await withUserFence(deps.db, userId, async (tx, connection) => {
     if (!connection) return null
-    const cancelledRuns = await cancelActiveRuns(tx, userId)
+    // The delete sets `connection_id` to null on every run that names this connection, history
+    // included (the foreign key's ON DELETE SET NULL). Those rows are locked here first, in id
+    // order, so that implicit update takes no lock this transaction does not already hold.
+    await lockUserRuns(tx, userId)
+    const cancelledRuns = await cancelRunsIn(tx, userId)
     await tx.delete(googleConnections)
       .where(and(eq(googleConnections.id, connection.id), eq(googleConnections.userId, userId)))
     return { connection, cancelledRuns }
