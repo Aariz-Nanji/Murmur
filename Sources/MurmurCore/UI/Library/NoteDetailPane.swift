@@ -12,6 +12,7 @@ struct ReadingPane<ExportControl: View>: View {
     let detail: Load<CaptureDetail>
     /// Nil for an unfiled lecture, and while the folder list has not arrived.
     let folderName: String?
+    var folderSubject: FolderSubject? = nil
     let tint: FolderTint
     let isShowingTranscript: Bool
     let transcript: TranscriptAvailability
@@ -195,7 +196,12 @@ struct ReadingPane<ExportControl: View>: View {
                     )
                 // No "recorded on this Mac": `CaptureDetail` has a `type` and no `source`, and
                 // the clause is dropped rather than guessed.
-                Text(verbatim: "\(CardMetaText.stamp(for: detail.startedAt, now: now)) · \(CaptureCardText.duration(seconds: detail.durationSeconds))")
+                Text(verbatim: ReadingPaneMetadata.line(
+                    startedAt: detail.startedAt,
+                    durationSeconds: detail.durationSeconds,
+                    subject: folderSubject,
+                    now: now
+                ))
                     .pastelText(PastelType.readingMeta)
                     .foregroundStyle(LibraryPalette.textFaint)
                     .lineLimit(1)
@@ -461,4 +467,17 @@ private enum ReadingType {
     static let markTime = PastelTextStyle(14, 22, weight: 600, monospacedDigits: true)
     static let markText = PastelTextStyle(15, 22)
     static let folderTag = PastelTextStyle(13, 20)
+}
+
+/// Pure formatting helpers for the reading pane header, kept outside `ReadingPane` so tests can
+/// pin them directly.
+enum ReadingPaneMetadata {
+    /// "Today, 09:05 · 52 min · maths notes" when the folder has a subject, or without the suffix.
+    static func line(
+        startedAt: Date, durationSeconds: Int, subject: FolderSubject?, now: Date
+    ) -> String {
+        let base = "\(CardMetaText.stamp(for: startedAt, now: now)) · \(CaptureCardText.duration(seconds: durationSeconds))"
+        guard let subject else { return base }
+        return "\(base) · \(subject.displayName.lowercased()) notes"
+    }
 }

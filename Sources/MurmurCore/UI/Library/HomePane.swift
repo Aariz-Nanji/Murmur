@@ -18,6 +18,8 @@ struct HomeGrid: View {
     let heading: ListHeading
     /// Nil while showing the whole library; the folder's name inside a folder (and "Unfiled").
     let folderTitle: String?
+    /// The selected folder's subject, if any. Nil on All lectures and Unfiled.
+    var folderSubject: FolderSubject? = nil
     let captures: Load<[CaptureSummary]>
     /// Recordings still on this Mac. Shown in the strip in every state, because they are local:
     /// a Mac that is offline or not connected still has them.
@@ -95,7 +97,7 @@ struct HomeGrid: View {
                 if !waiting.isEmpty { return loaded.isEmpty ? nil : LibraryStateText.lectureCount(loaded.count) }
                 return HomePaneText.headline(loaded)
             }
-            return LibraryStateText.lectureCount(heading.count ?? loaded.count)
+            return CardColumn.subtitleText(count: heading.count ?? loaded.count, subject: folderSubject)
         }
     }
 

@@ -74,6 +74,7 @@ public struct LibraryWindow: View {
                 HomeGrid(
                     heading: model.listHeading,
                     folderTitle: model.selection == .all ? nil : model.listHeading.title,
+                    folderSubject: selectedFolderSubject,
                     captures: model.captures,
                     // Recordings waiting on this Mac are not filed anywhere the window knows of,
                     // so they show in the whole library and under Unfiled, not inside a folder.
@@ -89,6 +90,7 @@ public struct LibraryWindow: View {
             } else {
                 CardColumn(
                     heading: model.listHeading,
+                    folderSubject: selectedFolderSubject,
                     captures: model.captures,
                     selectedCaptureId: model.selectedCaptureId,
                     folderName: { model.folderName(for: $0) },
@@ -132,6 +134,7 @@ public struct LibraryWindow: View {
         ReadingPane(
             detail: model.detail,
             folderName: model.folderName(for: openFolderId),
+            folderSubject: folderSubject(for: openFolderId),
             tint: model.folderTint(for: openFolderId),
             isShowingTranscript: model.isShowingTranscript,
             transcript: model.transcript,
@@ -153,6 +156,16 @@ public struct LibraryWindow: View {
     private var openFolderId: String? {
         if let detail = model.detail.value { return detail.folderId }
         return model.captures.value?.first { $0.id == model.selectedCaptureId }?.folderId
+    }
+
+    private func folderSubject(for folderId: String?) -> FolderSubject? {
+        guard let folderId else { return nil }
+        return model.folders.value?.first { $0.id == folderId }?.subject
+    }
+
+    private var selectedFolderSubject: FolderSubject? {
+        guard case .folder(let id) = model.selection else { return nil }
+        return folderSubject(for: id)
     }
 
     /// Shown only with a lecture loaded: with none there is nothing for it to export, and
