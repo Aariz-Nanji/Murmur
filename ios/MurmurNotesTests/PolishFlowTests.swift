@@ -92,6 +92,45 @@ final class PolishFlowTests: XCTestCase {
         _ = await change.value
     }
 
+    /// The review's case: the list of active runs was requested, Disconnect ran while it was in
+    /// flight (cancelling those runs), and the answer then published them and followed them again.
+    func testAnActiveRunsReadThatADisconnectOvertookPublishesNothing() async {
+        let gate = DriveMutationGate()
+        let (release, waitForRelease) = Self.latch()
+        let (started, waitForStart) = Self.latch()
+
+        let read = Task { @MainActor in
+            await gate.read { () -> [String] in
+                started()
+                await waitForRelease()
+                return ["run-1"]
+            }
+        }
+        await waitForStart()
+        _ = await gate.run { }  // Disconnect, start to finish, while the read is in flight.
+        release()
+        let published = await read.value
+        XCTAssertNil(published)
+
+        // With no change in between, the same read is published; a failed one says nothing.
+        let fresh = await gate.read { ["run-2"] }
+        XCTAssertEqual(fresh, ["run-2"])
+        let failed: [String]? = await gate.read { throw Boom() }
+        XCTAssertNil(failed)
+    }
+
+    /// And while the change is still in flight.
+    func testAnActiveRunsReadThatLandsDuringAChangePublishesNothing() async {
+        let gate = DriveMutationGate()
+        let (release, waitForRelease) = Self.latch()
+        let change = Task { @MainActor in await gate.run { await waitForRelease() } }
+        await Self.waitUntilHeld(gate)
+        let published = await gate.read { ["run-1"] }
+        XCTAssertNil(published)
+        release()
+        _ = await change.value
+    }
+
     /// The review's other case: a change whose write worked but whose reload failed reported
     /// success, so the screen showed pairings it had not re-read.
     func testAChangesReloadErrorReachesTheCaller() {

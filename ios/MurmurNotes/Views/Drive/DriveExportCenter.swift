@@ -467,9 +467,12 @@ final class DriveExportCenter {
         }
     }
 
+    /// Fenced like the connection read: Disconnect cancels the user's runs and stops following
+    /// them, so a list of active runs that was requested before it (or while it was in flight)
+    /// must not publish those runs again or start following them.
     private func followActiveRuns() async {
         guard let api else { return }
-        guard let active = try? await api.activeExports() else { return }
+        guard let active = await gate.read({ try await api.activeExports() }) else { return }
         for run in active where run.isActive {
             publish(run)
             follow(runId: run.id)

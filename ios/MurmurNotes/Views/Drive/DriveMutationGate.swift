@@ -41,6 +41,17 @@ final class DriveMutationGate {
     /// change that worked).
     func admit<T>(_ token: Int, _ value: T) -> T? { mayApply(token) ? value : nil }
 
+    /// A plain read, start to finish: its answer if no change started while it was in flight (and
+    /// none is in flight now), else nil. A read that failed answers nil too.
+    ///
+    /// For a read whose answer is published in more than one step, like the list of active runs,
+    /// so the token is taken before the request leaves and checked before anything is published.
+    func read<T>(_ fetch: () async throws -> T) async -> T? {
+        let token = readToken()
+        guard let value = try? await fetch() else { return nil }
+        return admit(token, value)
+    }
+
     /// What a change reports: its own failure, else its reload's. A write that worked whose reload
     /// failed is not a success: the screen has not re-read the pairings it shows.
     static func outcome(write: String?, reload: String?) -> String? { write ?? reload }
