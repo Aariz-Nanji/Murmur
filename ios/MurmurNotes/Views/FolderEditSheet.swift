@@ -72,25 +72,48 @@ struct FolderEditSheet: View {
 
     /// The folder being edited. Nil makes this the new-folder sheet.
     let folder: Folder?
+    /// Colours already used by existing folders, so a new folder starts on an unused pastel.
+    var usedTints: [FolderTint] = []
     /// Called with the user's answer, after this sheet has gone. Never called on a dismissal.
     let onCommit: (FolderEditIntent) -> Void
+    /// Optional actions shown when editing an existing folder (Drive pairing and Delete).
+    var onDrivePairing: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.murmurTheme) private var theme
 
     @State private var name: String
     @State private var choice: TintChoice
+    @State private var hasChangedTint = false
     @State private var subject: FolderSubject?
     /// Focused on appearing for a *new* folder only. Taking the keyboard on an edit would cover
     /// the colour picker — which is the reason most people open this sheet a second time.
     @FocusState private var isNaming: Bool
 
-    init(folder: Folder?, onCommit: @escaping (FolderEditIntent) -> Void) {
+    init(
+        folder: Folder?,
+        usedTints: [FolderTint] = [],
+        onCommit: @escaping (FolderEditIntent) -> Void,
+        onDrivePairing: (() -> Void)? = nil,
+        onDelete: (() -> Void)? = nil
+    ) {
         self.folder = folder
+        self.usedTints = usedTints
         self.onCommit = onCommit
+        self.onDrivePairing = onDrivePairing
+        self.onDelete = onDelete
         _name = State(initialValue: folder?.name ?? "")
-        _choice = State(initialValue: folder.map(TintChoice.init) ?? .automatic)
+        let initialTint = folder?.displayTint ?? Self.suggestedTint(avoiding: usedTints)
+        _choice = State(initialValue: .tint(initialTint))
         _subject = State(initialValue: folder?.subject)
+    }
+
+    private static func suggestedTint(avoiding used: [FolderTint]) -> FolderTint {
+        let taken = Set(used)
+        return FolderTint.assignable.first { !taken.contains($0) }
+            ?? FolderTint.assignable.first
+            ?? .sage
     }
 
     private var isNew: Bool { folder == nil }
@@ -114,11 +137,14 @@ struct FolderEditSheet: View {
                     colourPicker
                     subjectPicker
                     shapePreview
-                    GroupFootnote(isNew ? Self.duplicateNamesNote : Self.editNote)
+                    if folder != nil {
+                        editActions
+                    }
                 }
                 .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
         .murmurSheet(detents: [.large])
         .onAppear { if isNew { isNaming = true } }
@@ -226,7 +252,7 @@ struct FolderEditSheet: View {
             .foregroundColor(theme.palette.inkMuted)
     }
 
-    /// Six colours, then "Automatic". Lilac is not offered: it means No folder.
+    /// Six colours. Lilac is not offered: it means No folder.
     private var colourPicker: some View {
         VStack(alignment: .leading, spacing: 14) {
             GroupLabel("Colour")
@@ -237,8 +263,6 @@ struct FolderEditSheet: View {
                 }
             }
             .padding(.horizontal, theme.metrics.gutter - 4)
-
-            automaticRow
         }
     }
 
@@ -321,12 +345,11 @@ struct FolderEditSheet: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The colour the preview card wears: the one picked, or what automatic gives an existing
-    /// folder. A new folder on automatic has no colour yet, so its card is drawn on `raised`.
+    /// The colour the preview card wears: always a pastel.
     private var previewTint: FolderTint? {
         switch choice {
         case .tint(let tint): return tint
-        case .automatic: return automaticPreview
+        case .automatic: return folder.map { FolderTint.derived(from: $0.id) }
         }
     }
 
@@ -335,6 +358,7 @@ struct FolderEditSheet: View {
 
         return Button {
             choice = .tint(tint)
+            hasChangedTint = true
         } label: {
             TintSwatch(tint: tint, isSelected: isSelected, size: 46)
                 .frame(maxWidth: .infinity, minHeight: 56)
@@ -345,61 +369,24 @@ struct FolderEditSheet: View {
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
-    private var automaticRow: some View {
-        let isSelected = choice == .automatic
-
-        return Button {
-            choice = .automatic
-        } label: {
-            HStack(spacing: 14) {
-                AutomaticSwatch(preview: automaticPreview, isSelected: false, size: 28)
-                    .frame(width: 28)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Automatic")
-                        .murmurText(isSelected ? .rowSelected : .row)
-                        .foregroundStyle(theme.palette.ink)
-                    Text(automaticNote)
-                        .murmurText(.footnote)
-                        .foregroundStyle(theme.palette.inkQuiet)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 8)
-
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(theme.palette.ink)
-                        .frame(width: 22)
+    @ViewBuilder
+    private var editActions: some View {
+        if let onDrivePairing {
+            GroupSurface {
+                SettingsRow(title: DriveExportText.driveFolderMenuItem) {
+                    dismiss()
+                    onDrivePairing()
                 }
             }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(
-                theme.palette.groundRaised,
-                in: RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, theme.metrics.gutter)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Automatic colour")
-        .accessibilityValue(automaticNote)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-    }
 
-    /// What automatic would give this folder. Nil for a new one — see `AutomaticSwatch`.
-    private var automaticPreview: FolderTint? {
-        folder.map { FolderTint.derived(from: $0.id) }
-    }
-
-    private var automaticNote: String {
-        isNew
-            ? "Murmur picks a colour once the folder exists."
-            : "Murmur picks the colour. It doesn't change by itself."
+        if let onDelete {
+            OutlinedDestructiveButton(title: "Delete folder", systemImage: "trash") {
+                dismiss()
+                onDelete()
+            }
+            .padding(.horizontal, theme.metrics.gutter)
+        }
     }
 
     // MARK: - Saving
@@ -410,7 +397,12 @@ struct FolderEditSheet: View {
     /// instant the user taps rather than after a network round trip.
     private func save() {
         guard canSave else { return }
-        let intent = FolderEditIntent(folder: folder, name: trimmedName, tint: choice, subject: subject)
+        let committedTint: TintChoice = if let folder, !hasChangedTint {
+            TintChoice(folder)
+        } else {
+            choice
+        }
+        let intent = FolderEditIntent(folder: folder, name: trimmedName, tint: committedTint, subject: subject)
         dismiss()
         onCommit(intent)
     }
@@ -437,22 +429,6 @@ struct FolderEditSheet: View {
         case .none: return "No colour"
         }
     }
-
-    /// Said out loud because the server allows duplicates deliberately, and a user who expected a
-    /// merge should find out here rather than by ending up with two "Week 3"s and no idea which one
-    /// the next recording went into.
-    private static let duplicateNamesNote =
-        "Two folders may share a name. They stay separate folders."
-
-    /// Worth saying for the same reason the old rename alert said it: an edit here looks like it
-    /// might rewrite everything inside the folder, and it does not — the name, the colour and the
-    /// subject live on the folder row alone. The colour half is new and needs saying too, because a recording's
-    /// card *is* drawn in its folder's colour, so the cards do change appearance even though
-    /// nothing about the recordings does.
-    private static let editNote = """
-    The recordings in it are not changed. A new colour repaints their cards; \
-    nothing is moved or renamed.
-    """
 }
 
 // MARK: - Turning a choice into a request

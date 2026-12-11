@@ -47,6 +47,13 @@ struct FoldersView: View {
     @State private var isCreating = false
     /// Which folder's Drive pairing is open. Pairings live on the server, not on the folder.
     @State private var pairing: Folder?
+    /// Action requested from inside `FolderEditSheet`, run once the edit sheet finishes dismissing.
+    @State private var pendingEditFollowUp: PendingEditFollowUp?
+
+    private enum PendingEditFollowUp {
+        case drivePairing(Folder)
+        case delete(Folder)
+    }
 
     @State private var notice: String?
     @State private var error: String?
@@ -63,13 +70,25 @@ struct FoldersView: View {
                 content.murmurSheet()
             }
         }
-        .sheet(item: $editing) { folder in
-            FolderEditSheet(folder: folder) { intent in
-                Task { await commit(intent) }
+        .sheet(item: $editing, onDismiss: {
+            guard let followUp = pendingEditFollowUp else { return }
+            pendingEditFollowUp = nil
+            switch followUp {
+            case .drivePairing(let folder): pairing = folder
+            case .delete(let folder): deleting = folder
             }
+        }) { folder in
+            FolderEditSheet(
+                folder: folder,
+                onCommit: { intent in
+                    Task { await commit(intent) }
+                },
+                onDrivePairing: { pendingEditFollowUp = .drivePairing(folder) },
+                onDelete: { pendingEditFollowUp = .delete(folder) }
+            )
         }
         .sheet(isPresented: $isCreating) {
-            FolderEditSheet(folder: nil) { intent in
+            FolderEditSheet(folder: nil, usedTints: folders.map(\.displayTint)) { intent in
                 Task { await commit(intent) }
             }
         }
@@ -145,8 +164,6 @@ struct FoldersView: View {
 
                 GroupFootnote(Self.subjectNote)
                     .padding(.top, notice == nil ? 14 : 8)
-                GroupFootnote(Self.deletionNote)
-                    .padding(.top, 8)
 
                 Color.clear.frame(height: 40)
             }
@@ -313,10 +330,6 @@ struct FoldersView: View {
 
     private static let subjectNote =
         "To change a lecture's subject, move it to another folder. Notes already written keep their shape until you regenerate them."
-
-    /// The promise the delete dialog makes, kept on screen.
-    private static let deletionNote =
-        "Touch and hold a folder to delete it or choose its Drive folder. Deleting a folder keeps its lectures; they move to No folder."
 
     /// What deleting this folder will do, said **before** it happens — built on `captureCount`,
     /// because a warning that arrives with the result is not a warning.

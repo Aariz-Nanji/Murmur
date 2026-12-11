@@ -207,7 +207,7 @@ struct LibraryView: View {
             )
         }
         .sheet(item: $creatingFolderForMove) { capture in
-            FolderEditSheet(folder: nil) { intent in
+            FolderEditSheet(folder: nil, usedTints: folders.map(\.displayTint)) { intent in
                 Task { await createFolderAndMove(capture, intent: intent) }
             }
         }
