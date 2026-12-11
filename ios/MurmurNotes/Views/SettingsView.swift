@@ -149,7 +149,7 @@ struct SettingsView: View {
                 "Tap Mark while recording to save a moment. Marks come back in your notes with what was being said, and their passages are ruled in the transcript."
             )
             GroupFootnote(
-                "Action Button (iOS 18 or later): in the Settings app › Action Button, choose Controls, then Murmur's Record or Mark. One press starts recording, even when the phone is locked; while it records, the next press adds a mark. To stop, open Murmur and tap Stop."
+                "Action Button (iOS 18 or later): in the Settings app › Action Button, choose Controls, then Murmur's Record or Mark. Press and hold to start recording, even when the phone is locked; while it records, press and hold again to add a mark. To stop, open Murmur and tap Stop."
             )
         }
     }
