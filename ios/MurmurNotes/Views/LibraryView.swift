@@ -139,6 +139,9 @@ struct LibraryView: View {
     /// A "New folder" whose folder was made but whose move failed: kept, so "Try again" only
     /// moves (a second create would make a second folder).
     @State private var unfinishedMove: (capture: CaptureSummary, flow: FolderCreateMove)?
+    /// The latest move asked for each lecture, so a create-and-move still waiting on its folder
+    /// reload cannot file a lecture the student has since moved elsewhere. See `CaptureMoveFence`.
+    @State private var moves = CaptureMoveFence()
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
@@ -207,14 +210,16 @@ struct LibraryView: View {
                 currentFolderId: capture.folderId,
                 folders: folders,
                 onPick: { filing in
-                    Task { await file(capture, as: filing) }
+                    let turn = moves.begin(capture.id)
+                    Task { await file(capture, as: filing, turn: turn) }
                 },
                 onNewFolder: { pendingNewFolderMove = capture }
             )
         }
         .sheet(item: $creatingFolderForMove) { capture in
             FolderEditSheet(folder: nil, usedTints: folders.map(\.displayTint)) { intent in
-                Task { await createFolderAndMove(capture, intent: intent) }
+                let turn = moves.begin(capture.id)
+                Task { await createFolderAndMove(capture, intent: intent, turn: turn) }
             }
         }
         .sheet(isPresented: $isManagingFolders, onDismiss: { foldersOpenToCreate = false }) {
@@ -268,7 +273,8 @@ struct LibraryView: View {
             } else if error?.retriesMove == true, let pending = unfinishedMove {
                 Button("Try again") {
                     error = nil
-                    Task { await runCreateAndMove(pending.capture, flow: pending.flow, intent: nil) }
+                    let turn = moves.begin(pending.capture.id)
+                    Task { await runCreateAndMove(pending.capture, flow: pending.flow, intent: nil, turn: turn) }
                 }
                 Button("Cancel", role: .cancel) { error = nil; unfinishedMove = nil }
             } else {
@@ -1178,8 +1184,13 @@ struct LibraryView: View {
     /// slice is on screen, which is exactly the sort of thing not to work out locally — so
     /// `settle(after:)` publishes and the single subscriber turns that into one `show(_:)`. See
     /// `LibraryContents`.
-    private func file(_ capture: CaptureSummary, as filing: CaptureUpdate.Filing) async {
-        guard let client = makeClient() else { return }
+    ///
+    /// `turn` was taken when the student picked the folder. A move that has been superseded by a
+    /// later one for the same lecture before it could be sent is not sent.
+    private func file(
+        _ capture: CaptureSummary, as filing: CaptureUpdate.Filing, turn: CaptureMoveFence.Turn
+    ) async {
+        guard let client = makeClient(), moves.isCurrent(turn) else { return }
         do {
             try await client.updateCapture(id: capture.id, CaptureUpdate.file(filing))
             // Every cached filter that held the lecture before the move is now wrong about it.
@@ -1198,14 +1209,21 @@ struct LibraryView: View {
     }
 
     /// Create a new folder from "Move to folder" and file the waiting lecture into it straight away.
-    private func createFolderAndMove(_ capture: CaptureSummary, intent: FolderEditIntent) async {
-        await runCreateAndMove(capture, flow: FolderCreateMove(), intent: intent)
+    private func createFolderAndMove(
+        _ capture: CaptureSummary, intent: FolderEditIntent, turn: CaptureMoveFence.Turn
+    ) async {
+        await runCreateAndMove(capture, flow: FolderCreateMove(), intent: intent, turn: turn)
     }
 
     /// The create (skipped once the folder exists), recorded as soon as it succeeds, then the move.
     /// A failed move keeps the folder and offers "Try again" for the move alone.
+    ///
+    /// The row stays usable while the folder reload inside `recordCreated` is awaited. If the
+    /// student moves this lecture somewhere else in that time, `turn` is no longer the latest and
+    /// the move here is not sent: the folder is kept, and the lecture stays where they put it.
     private func runCreateAndMove(
-        _ capture: CaptureSummary, flow: FolderCreateMove, intent: FolderEditIntent?
+        _ capture: CaptureSummary, flow: FolderCreateMove, intent: FolderEditIntent?,
+        turn: CaptureMoveFence.Turn
     ) async {
         guard let client = makeClient() else { return }
         unfinishedMove = nil
@@ -1218,6 +1236,7 @@ struct LibraryView: View {
                     ).id
                 },
                 recordCreated: { _ in await settle(after: .createFolder) },
+                mayMove: { moves.isCurrent(turn) },
                 move: { folderId in
                     try await client.updateCapture(id: capture.id, CaptureUpdate.file(.folder(folderId)))
                     await settle(

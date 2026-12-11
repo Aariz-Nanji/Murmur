@@ -222,6 +222,57 @@ final class PolishFlowTests: XCTestCase {
 
     /// Lets the change started in a `Task` reach its first suspension. Bounded, so a gate that is
     /// never held fails the test instead of hanging it.
+    /// The review's case: while the new folder's reload was awaited the row stayed actionable, the
+    /// student moved the lecture somewhere else, and the older create-and-move then sent its move
+    /// and overwrote it. The latest move asked for a lecture is the only one that may file it.
+    func testACreateAndMoveSupersededByALaterMoveDoesNotFileTheLecture() async {
+        let moves = CaptureMoveFence()
+        let flow = FolderCreateMove()
+        let (release, waitForRelease) = Self.latch()
+        var filed: [String] = []
+
+        let older = moves.begin("capture-1")
+        let run = Task { @MainActor () -> Bool? in
+            try? await flow.run(
+                create: { "folder-new" },
+                recordCreated: { _ in await waitForRelease() },  // the folder reload
+                mayMove: { moves.isCurrent(older) },
+                move: { filed.append($0) }
+            )
+        }
+        for _ in 0..<1_000 where flow.createdFolderId == nil { await Task.yield() }
+        XCTAssertEqual(flow.createdFolderId, "folder-new")
+
+        // The later move, start to finish, while the reload is still out.
+        let later = moves.begin("capture-1")
+        XCTAssertTrue(moves.isCurrent(later))
+        XCTAssertFalse(moves.isCurrent(older))
+        filed.append("folder-b")
+
+        release()
+        let moved = await run.value
+        XCTAssertEqual(moved, false, "the superseded move reports that it did not file")
+        XCTAssertEqual(filed, ["folder-b"], "the older create-and-move overwrote the later move")
+        XCTAssertEqual(flow.createdFolderId, "folder-new", "the folder it made is kept")
+    }
+
+    /// A move of another lecture supersedes nothing, and an unsuperseded create-and-move files.
+    func testAMoveOfAnotherLectureSupersedesNothing() async throws {
+        let moves = CaptureMoveFence()
+        let flow = FolderCreateMove()
+        var filed: [String] = []
+        let turn = moves.begin("capture-1")
+        _ = moves.begin("capture-2")
+        let moved = try await flow.run(
+            create: { "folder-new" },
+            recordCreated: { _ in },
+            mayMove: { moves.isCurrent(turn) },
+            move: { filed.append($0) }
+        )
+        XCTAssertTrue(moved)
+        XCTAssertEqual(filed, ["folder-new"])
+    }
+
     private static func waitUntilHeld(_ gate: DriveMutationGate) async {
         for _ in 0..<1_000 where !gate.isHeld { await Task.yield() }
         XCTAssertTrue(gate.isHeld, "the change never held the gate")
