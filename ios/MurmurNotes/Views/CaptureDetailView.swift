@@ -1009,15 +1009,15 @@ struct CaptureDetailView: View {
     private func emptyStateDescription(for detail: CaptureDetail) -> String {
         switch detail.status {
         case "transcript_only":
-            return "Note generation did not succeed for this recording. The transcript is complete, and you can try again on a stronger model."
+            return "Note generation did not succeed for this lecture. The transcript is complete, and you can try again on a stronger model."
         case "failed":
-            return "This recording did not finish processing. The transcript has whatever arrived; you can still ask for notes."
+            return "This lecture did not finish processing. The transcript has whatever arrived; you can still ask for notes."
         case "generating":
             return "Notes are being written now. This takes a few minutes for a long lecture."
         case "transcribing", "syncing":
-            return "This recording is still on its way. Notes are written once its transcript reaches Murmur’s server."
+            return "This lecture is still on its way. Notes are written once its transcript reaches Murmur’s server."
         default:
-            return "No notes have been written for this recording yet."
+            return "No notes have been written for this lecture yet."
         }
     }
 
@@ -1141,7 +1141,7 @@ struct CaptureDetailView: View {
             }
             .padding(.horizontal, PastelMetrics.screenMargin)
         } else {
-            Text("No transcript yet. This recording has not finished syncing.")
+            Text("No transcript yet. This lecture has not finished syncing.")
                 .murmurText(.captionMuted)
                 .foregroundStyle(palette.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1622,7 +1622,7 @@ struct CaptureDetailView: View {
             Button(role: .destructive) {
                 isConfirmingDelete = true
             } label: {
-                Label("Delete recording", systemImage: "trash")
+                Label("Delete lecture", systemImage: "trash")
             }
         } label: {
             Image(systemName: "ellipsis").pastelControl()
@@ -1945,7 +1945,7 @@ private struct DetailPresentations: ViewModifier {
                     onCreateFolderAndMove(intent)
                 }
             }
-            .alert("Rename recording", isPresented: $isRenaming) {
+            .alert("Rename lecture", isPresented: $isRenaming) {
                 TextField("Name", text: $renamedTitle)
                 Button("Cancel", role: .cancel) { }
                 Button("Save", action: onRename)
@@ -1959,7 +1959,7 @@ private struct DetailPresentations: ViewModifier {
                 isPresented: $isConfirmingDelete,
                 titleVisibility: .visible
             ) {
-                Button("Delete recording", role: .destructive, action: onDelete)
+                Button("Delete lecture", role: .destructive, action: onDelete)
                 Button("Keep it", role: .cancel) { }
             } message: {
                 Text(deletionWarning)

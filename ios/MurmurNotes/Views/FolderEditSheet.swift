@@ -410,7 +410,7 @@ struct FolderEditSheet: View {
     // MARK: - Wording
 
     private static func countText(_ count: Int) -> String {
-        count == 1 ? "1 recording" : "\(count) recordings"
+        count == 1 ? "1 lecture" : "\(count) lectures"
     }
 
     /// The visible pastel colour names, for VoiceOver (matching DESIGN.md › Colors).

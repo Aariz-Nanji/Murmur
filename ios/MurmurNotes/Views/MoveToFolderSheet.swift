@@ -95,7 +95,7 @@ struct MoveToFolderSheet: View {
     }
 
     private var emptyState: some View {
-        Text("No folders yet. Make one below, then move this recording into it.")
+        Text("No folders yet. Make one below, then move this lecture into it.")
             .murmurText(.body)
             .foregroundStyle(theme.palette.inkSecondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -197,6 +197,6 @@ struct MoveToFolderSheet: View {
     }
 
     private static func countText(_ count: Int) -> String {
-        count == 1 ? "1 recording" : "\(count) recordings"
+        count == 1 ? "1 lecture" : "\(count) lectures"
     }
 }

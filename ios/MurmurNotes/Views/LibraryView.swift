@@ -1632,7 +1632,7 @@ private struct RenameAlert: ViewModifier {
 
     func body(content: Content) -> some View {
         content.alert(
-            "Rename recording",
+            "Rename lecture",
             isPresented: Binding(get: { capture != nil }, set: { if !$0 { capture = nil } })
         ) {
             TextField("Name", text: $title)
@@ -1663,7 +1663,7 @@ private struct DeleteCaptureDialog: ViewModifier {
             titleVisibility: .visible,
             presenting: capture
         ) { target in
-            Button("Delete recording", role: .destructive) {
+            Button("Delete lecture", role: .destructive) {
                 Task { await confirm(target) }
             }
             // Named rather than "Cancel", because at the moment of reading it the question is
@@ -1675,7 +1675,7 @@ private struct DeleteCaptureDialog: ViewModifier {
     }
 
     private var title: String {
-        guard let capture else { return "Delete this recording?" }
+        guard let capture else { return "Delete this lecture?" }
         return "Delete “\(capture.title)”?"
     }
 
@@ -1712,7 +1712,7 @@ private struct DiscardWaitingDialog: ViewModifier {
             titleVisibility: .visible,
             presenting: item
         ) { target in
-            Button("Discard recording", role: .destructive) {
+            Button("Discard lecture", role: .destructive) {
                 Task { await confirm(target) }
             }
             // "Keep trying" rather than "Keep it": the honest alternative to discarding a parked
@@ -1727,7 +1727,7 @@ private struct DiscardWaitingDialog: ViewModifier {
     }
 
     private var title: String {
-        guard let item else { return "Discard this recording?" }
+        guard let item else { return "Discard this lecture?" }
         return "Discard “\(item.payload.title)”?"
     }
 }

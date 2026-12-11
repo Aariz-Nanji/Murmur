@@ -507,7 +507,7 @@ private struct ServerPage: View {
                     DriveInfoRow(text: registrationLine)
                     RowDivider()
                     rowLayout {
-                        Text("Recordings waiting to upload")
+                        Text("Lectures waiting to upload")
                             .murmurText(.row)
                             .foregroundStyle(theme.palette.ink)
                             .fixedSize(horizontal: false, vertical: true)
@@ -600,7 +600,7 @@ private struct DeviceKeyPage: View {
                 .padding(.top, 4)
 
                 GroupFootnote(
-                    "Your recordings stay on the server. Anything still waiting to upload is lost."
+                    "Your lectures stay on the server. Anything still waiting to upload is lost."
                 )
             }
         }
@@ -625,9 +625,9 @@ private struct DeviceKeyPage: View {
         case .some(0), .none:
             return "Everything on this phone has reached the server."
         case .some(1):
-            return "One recording has not finished uploading. It is only on this phone, and forgetting the key means it can't be sent. Cancel, connect to a network, and let it upload first."
+            return "One lecture has not finished uploading. It is only on this phone, and forgetting the key means it can't be sent. Cancel, connect to a network, and let it upload first."
         case .some(let count):
-            return "\(count) recordings have not finished uploading. They are only on this phone, and forgetting the key means they can't be sent. Cancel, connect to a network, and let them upload first."
+            return "\(count) lectures have not finished uploading. They are only on this phone, and forgetting the key means they can't be sent. Cancel, connect to a network, and let them upload first."
         }
     }
 }
