@@ -357,23 +357,32 @@ final class DriveExportCenter {
     /// written before the outcome is set; until then `stopping` holds the run.
     func cancel(runId: String) async -> String? {
         guard let api, !stopping.contains(runId) else { return nil }
+        // `api` is held across the waits below, and `reset()` empties this object when the
+        // device key changes. Once the fence no longer holds, this stop sends nothing more and
+        // writes nothing here: what it would publish is the previous enrolment's.
+        let fence = AccountFence()
         stopping.insert(runId)
         stopOutcomes[runId] = nil
-        defer { stopping.remove(runId) }
+        defer { if fence.holds { stopping.remove(runId) } }
         do {
             let answered = try await api.cancelExport(id: runId)
+            guard fence.holds else { return nil }
             publish(answered)
             let result = try await DriveStopLogic.reconcile(
                 first: answered,
                 snapshot: Self.stopSnapshot,
                 maxReads: 8,
+                holds: { fence.holds },
                 read: { try await api.export(id: runId, items: .failed).run },
                 wait: { try await Task.sleep(for: .milliseconds(1_500)) }
             )
             publish(result.run)
             stopOutcomes[runId] = result.settlement
             return nil
+        } catch is DriveStopLogic.Abandoned {
+            return nil
         } catch {
+            guard fence.holds else { return nil }
             // What the server last said stays on screen; the run is read again on the next poll.
             if let last = runs[runId] {
                 stopOutcomes[runId] = DriveStopLogic.settlement(of: Self.stopSnapshot(last))

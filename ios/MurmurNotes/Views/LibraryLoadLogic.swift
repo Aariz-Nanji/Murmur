@@ -100,17 +100,66 @@ struct FilteredRowCache<Filter: Hashable, Row> {
         }
     }
 
-    /// After a move: every filter that is the destination or the wider listing is dropped (it
-    /// lacks the row, or holds it with its old folder) and the row is removed from every other
-    /// filter (the place it left). The reload that follows the move refills the one on screen.
-    mutating func invalidateAfterMove(where isRow: (Row) -> Bool, to destination: Filter, wider: Filter) {
-        for key in Array(rows.keys) {
-            if key == destination || key == wider {
-                rows[key] = nil
-            } else {
-                rows[key]?.removeAll(where: isRow)
-            }
+    /// After a move, every cached filter says what the server now would, and no other row is
+    /// touched: the row leaves each filter it no longer belongs to, is rewritten (its new folder)
+    /// in the wider listing, and is rewritten in or added to the destination's listing.
+    ///
+    /// Added only when some cached filter holds the row to copy, and only to a destination that
+    /// is cached: a listing the server never gave is not made up. `before` is the server's
+    /// order, for where an added row goes; without it, first.
+    mutating func move(
+        where isRow: (Row) -> Bool, to destination: Filter, wider: Filter,
+        as rewritten: (Row) -> Row, before: ((Row, Row) -> Bool)? = nil
+    ) {
+        var known = rows[wider]?.first(where: isRow)
+        for list in rows.values where known == nil {
+            known = list.first(where: isRow)
         }
+        for key in Array(rows.keys) {
+            guard var list = rows[key] else { continue }
+            if key == wider {
+                list = list.map { isRow($0) ? rewritten($0) : $0 }
+            } else if key == destination {
+                if list.contains(where: isRow) {
+                    list = list.map { isRow($0) ? rewritten($0) : $0 }
+                } else if let known {
+                    Self.insert(rewritten(known), into: &list, before: before)
+                }
+            } else {
+                list.removeAll(where: isRow)
+            }
+            rows[key] = list
+        }
+    }
+
+    /// After a filter's folder is deleted and its rows pass to `heir` (No folder): the filter is
+    /// forgotten, its rows are rewritten in the wider listing and added to `heir`'s listing if
+    /// that is cached, and every other filter keeps its rows untouched.
+    ///
+    /// The rows known to have been in it are its own listing and the wider listing's that
+    /// `holds` says were. `heir` gains those and no others, so it may lack lectures of the
+    /// folder that no cached listing held.
+    mutating func removeFilter(
+        _ gone: Filter, into heir: Filter, wider: Filter,
+        holds: (Row) -> Bool, as rewritten: (Row) -> Row,
+        id: (Row) -> String, before: ((Row, Row) -> Bool)? = nil
+    ) {
+        var affected = rows[gone] ?? []
+        for row in rows[wider] ?? [] where holds(row) && !affected.contains(where: { id($0) == id(row) }) {
+            affected.append(row)
+        }
+        rows[gone] = nil
+        rows[wider] = rows[wider]?.map { holds($0) ? rewritten($0) : $0 }
+        guard gone != heir, var list = rows[heir] else { return }
+        for row in affected where !list.contains(where: { id($0) == id(row) }) {
+            Self.insert(rewritten(row), into: &list, before: before)
+        }
+        rows[heir] = list
+    }
+
+    private static func insert(_ row: Row, into list: inout [Row], before: ((Row, Row) -> Bool)?) {
+        guard let before else { return list.insert(row, at: 0) }
+        list.insert(row, at: list.firstIndex { before(row, $0) } ?? list.endIndex)
     }
 
     /// Replace a row wherever it is cached — after a rename, which changes no row's filter.
@@ -157,10 +206,20 @@ struct LibraryLoads<Filter: Hashable, Row> {
     enum Change {
         /// A row is gone for good. It is dropped from every cached filter.
         case removed(where: (Row) -> Bool)
-        /// A row changed folder. See `FilteredRowCache.invalidateAfterMove`.
-        case moved(where: (Row) -> Bool, to: Filter, wider: Filter)
-        /// Rows changed folder and the phone cannot say which (a folder was deleted and its
-        /// lectures became unfiled). Any cached filter may hold or lack them: all are dropped.
+        /// A row changed folder. See `FilteredRowCache.move`: every other cached row stays.
+        case moved(
+            where: (Row) -> Bool, to: Filter, wider: Filter,
+            as: (Row) -> Row = { $0 }, before: ((Row, Row) -> Bool)? = nil
+        )
+        /// A filter's folder was deleted and its rows passed to `into` (No folder). See
+        /// `FilteredRowCache.removeFilter`: every other cached row stays.
+        case filterRemoved(
+            Filter, into: Filter, wider: Filter, holds: (Row) -> Bool,
+            as: (Row) -> Row, id: (Row) -> String, before: ((Row, Row) -> Bool)? = nil
+        )
+        /// Rows changed and the phone cannot say which or how: the log dropped changes this
+        /// cache had not read, or the account changed. No cached row can be trusted: all are
+        /// dropped.
         case refiledUnknownRows
         /// A row shows something else and the phone knows what (a rename). No row changed
         /// filter: it is rewritten in place wherever it is cached.
@@ -216,8 +275,12 @@ struct LibraryLoads<Filter: Hashable, Row> {
         switch change {
         case .removed(let isRow):
             cache.removeAll(where: isRow)
-        case .moved(let isRow, let destination, let wider):
-            cache.invalidateAfterMove(where: isRow, to: destination, wider: wider)
+        case .moved(let isRow, let destination, let wider, let rewritten, let before):
+            cache.move(where: isRow, to: destination, wider: wider, as: rewritten, before: before)
+        case .filterRemoved(let gone, let heir, let wider, let holds, let rewritten, let id, let before):
+            cache.removeFilter(
+                gone, into: heir, wider: wider, holds: holds, as: rewritten, id: id, before: before
+            )
         case .refiledUnknownRows:
             cache.removeEverything()
         case .rewritten(let isRow, let rewritten):
@@ -242,8 +305,8 @@ struct LibraryLoads<Filter: Hashable, Row> {
 
 // MARK: - Changes confirmed on another screen
 
-/// A change to one lecture that the server confirmed somewhere other than the cache that holds
-/// its row — on the lecture screen — with what that cache needs to correct itself.
+/// A change to lectures' rows that the server confirmed for this phone, with what a cache that
+/// holds those rows needs to correct itself precisely.
 /// `SyncActivity`'s `.capturesChanged` only says "look again", and is lossy by design; on its own
 /// a cache could record it only as `.edited`, which keeps a moved or deleted row where it was.
 enum CaptureMutation: Equatable, Sendable {
@@ -251,12 +314,8 @@ enum CaptureMutation: Equatable, Sendable {
     case moved(captureId: String, toFolderId: String?)
     case removed(captureId: String)
     case renamed(captureId: String, title: String)
-
-    var captureId: String {
-        switch self {
-        case .moved(let id, _), .removed(let id), .renamed(let id, _): return id
-        }
-    }
+    /// A folder was deleted. Every lecture that was filed in it is unfiled now.
+    case folderRemoved(folderId: String)
 }
 
 /// The log of every move, delete and rename of a lecture this phone had confirmed, from any
@@ -453,6 +512,9 @@ extension CaptureMutation {
                 rows.removeAll { id($0) == captureId }
             case .moved(let captureId, _), .renamed(let captureId, _):
                 rows = rows.map { id($0) == captureId ? edit($0, mutation) : $0 }
+            case .folderRemoved:
+                // `edit` unfiles the rows that were in the folder and returns the others as is.
+                rows = rows.map { edit($0, mutation) }
             }
         }
         return rows
@@ -460,16 +522,27 @@ extension CaptureMutation {
 }
 
 extension LibraryLoads {
-    /// One mutation from the log, through the `.moved` / `.removed` / `.rewritten` policy.
-    /// `edit` gives the row as the mutation leaves it.
+    /// One mutation from the log, through the matching `Change`. `edit` gives a row as the
+    /// mutation leaves it, `folder` the folder a row is filed in, and `before` the server's
+    /// order of rows (for a row added to a cached listing).
     mutating func commit(
         _ mutation: CaptureMutation, id: @escaping (Row) -> String,
+        folder: @escaping (Row) -> String?,
         filter: (String?) -> Filter, wider: Filter,
-        edit: @escaping (Row, CaptureMutation) -> Row = { row, _ in row }
+        edit: @escaping (Row, CaptureMutation) -> Row,
+        before: ((Row, Row) -> Bool)? = nil
     ) {
         switch mutation {
         case .moved(let captureId, let folderId):
-            commit(.moved(where: { id($0) == captureId }, to: filter(folderId), wider: wider))
+            commit(.moved(
+                where: { id($0) == captureId }, to: filter(folderId), wider: wider,
+                as: { edit($0, mutation) }, before: before
+            ))
+        case .folderRemoved(let folderId):
+            commit(.filterRemoved(
+                filter(folderId), into: filter(nil), wider: wider,
+                holds: { folder($0) == folderId }, as: { edit($0, mutation) }, id: id, before: before
+            ))
         case .removed(let captureId):
             commit(.removed(where: { id($0) == captureId }))
         case .renamed(let captureId, _):
@@ -492,8 +565,10 @@ extension LibraryLoads {
     @discardableResult
     mutating func catchUp(
         with log: CaptureMutations, id: @escaping (Row) -> String,
+        folder: @escaping (Row) -> String?,
         filter: (String?) -> Filter, wider: Filter,
-        edit: @escaping (Row, CaptureMutation) -> Row = { row, _ in row }
+        edit: @escaping (Row, CaptureMutation) -> Row,
+        before: ((Row, Row) -> Bool)? = nil
     ) -> Bool {
         guard let from = cursor else {
             cursor = log.end
@@ -503,7 +578,10 @@ extension LibraryLoads {
         case .mutations(let unread, let next):
             cursor = next
             for mutation in unread {
-                commit(mutation, id: id, filter: filter, wider: wider, edit: edit)
+                commit(
+                    mutation, id: id, folder: folder, filter: filter, wider: wider,
+                    edit: edit, before: before
+                )
             }
             return !unread.isEmpty
         case .expired(let next):

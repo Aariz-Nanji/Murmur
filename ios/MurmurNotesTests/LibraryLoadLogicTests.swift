@@ -106,10 +106,13 @@ final class LibraryLoadLogicTests: XCTestCase {
         cache.store([c1], for: .folder("chemistry"))
         cache.store([p1, p2, c1], for: .all)
 
-        cache.invalidateAfterMove(where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all)
+        cache.move(
+            where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all,
+            as: { Row(id: $0.id, folder: "chemistry") }
+        )
 
         XCTAssertEqual(cache.rows(for: .folder("physics"), wider: .all, belongs: belongs), [p2])
-        // Chemistry and All no longer hold the pre-move p1 (they reload; offline, nothing stale).
+        // Chemistry and All no longer hold the pre-move p1.
         XCTAssertFalse(cache.rows(for: .folder("chemistry"), wider: .all, belongs: belongs).contains(p1))
         XCTAssertFalse(cache.rows(for: .all, wider: .all, belongs: belongs).contains(p1))
     }
@@ -174,8 +177,25 @@ final class LibraryLoadLogicTests: XCTestCase {
 
     // MARK: - Moves and deletes made on the lecture screen
 
+    /// A row as a mutation leaves it, as `CaptureSummary.applying(_:)` does in the app.
+    private static func edited(_ row: Row, _ mutation: CaptureMutation) -> Row {
+        switch mutation {
+        case .renamed(_, let title): return Row(id: row.id, folder: row.folder, title: title)
+        case .moved(_, let folder): return Row(id: row.id, folder: folder, title: row.title)
+        case .folderRemoved(let gone): return row.folder == gone ? Row(id: row.id, folder: nil, title: row.title) : row
+        case .removed: return row
+        }
+    }
+
+    /// The test rows' ids sort as the server's newest-first order would.
+    private static func before(_ a: Row, _ b: Row) -> Bool { a.id < b.id }
+
     private func commit(_ mutation: CaptureMutation, to loads: inout Loads) {
-        loads.commit(mutation, id: \.id, filter: { $0.map(Filter.folder) ?? .unfiled }, wider: .all)
+        loads.commit(
+            mutation, id: \.id, folder: \.folder,
+            filter: { $0.map(Filter.folder) ?? .unfiled }, wider: .all,
+            edit: Self.edited, before: Self.before
+        )
     }
 
     /// p1 moved to Chemistry from its lecture screen: offline, no cached filter shows it in
@@ -202,7 +222,7 @@ final class LibraryLoadLogicTests: XCTestCase {
         commit(.moved(captureId: "p1", toFolderId: nil), to: &loads)
 
         XCTAssertEqual(cached(loads, .folder("physics")), [p2])
-        XCTAssertFalse(cached(loads, .unfiled).contains(p1))
+        XCTAssertEqual(cached(loads, .unfiled), [Row(id: "p1", folder: nil)])
     }
 
     /// Deleted from the lecture screen: gone from every cached filter.
@@ -223,11 +243,9 @@ final class LibraryLoadLogicTests: XCTestCase {
     @discardableResult
     private func catchUp(_ loads: inout Loads, with log: CaptureMutations) -> Bool {
         loads.catchUp(
-            with: log, id: \.id, filter: { $0.map(Filter.folder) ?? .unfiled }, wider: .all,
-            edit: { row, mutation in
-                if case .renamed(_, let title) = mutation { return Row(id: row.id, folder: row.folder, title: title) }
-                return row
-            }
+            with: log, id: \.id, folder: \.folder,
+            filter: { $0.map(Filter.folder) ?? .unfiled }, wider: .all,
+            edit: Self.edited, before: Self.before
         )
     }
 
@@ -499,6 +517,127 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertEqual(log.read(from: log.at(1)), .expired(next: log.at(3)))
     }
 
+    // MARK: - What the cache holds after each change, when the refresh that follows fails
+
+    /// The three listings a Library has usually seen, cached as the server gave them.
+    private func fullyCached() -> Loads {
+        var loads = Loads()
+        for (filter, rows) in [
+            (Filter.folder("physics"), [p1, p2]), (.folder("chemistry"), [c1]),
+            (.unfiled, [u1]), (.all, [c1, p1, p2, u1]),
+        ] {
+            loads.publish(rows, for: loads.begin(for: filter), filter: filter)
+        }
+        return loads
+    }
+
+    private let u1 = Row(id: "u1", folder: nil)
+
+    /// Merge review, item 1. p1 moves from Physics to Chemistry and the refresh fails. Every
+    /// listing says what the server now would, and no unrelated lecture is lost: All and
+    /// Chemistry used to be dropped whole, so the failed refresh showed an empty library.
+    func testAMoveRewritesTheMovedRowAndKeepsEveryOtherCachedRow() {
+        var loads = fullyCached()
+        let moved = Row(id: "p1", folder: "chemistry")
+
+        commit(.moved(captureId: "p1", toFolderId: "chemistry"), to: &loads)
+
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+        XCTAssertEqual(cached(loads, .folder("chemistry")), [c1, moved], "added, in the server's order")
+        XCTAssertEqual(cached(loads, .all), [c1, moved, p2, u1])
+        XCTAssertEqual(cached(loads, .unfiled), [u1])
+    }
+
+    /// The destination was never listed. It is not made up as a cached listing; a read of it
+    /// falls back to All's rows that belong to it, which now include the moved lecture.
+    func testAMoveToAFilterNeverCachedInventsNoListing() {
+        var loads = Loads()
+        loads.publish([p1, p2], for: loads.begin(for: .folder("physics")), filter: .folder("physics"))
+
+        commit(.moved(captureId: "p1", toFolderId: "chemistry"), to: &loads)
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+        XCTAssertEqual(cached(loads, .folder("chemistry")), [], "nothing cached, and no All to narrow")
+
+        var withAll = Loads()
+        withAll.publish([c1, p1, p2], for: withAll.begin(for: .all), filter: .all)
+        commit(.moved(captureId: "p1", toFolderId: "chemistry"), to: &withAll)
+        XCTAssertEqual(cached(withAll, .folder("chemistry")), [c1, Row(id: "p1", folder: "chemistry")])
+        XCTAssertEqual(cached(withAll, .folder("physics")), [p2])
+    }
+
+    /// The destination is cached but no cached listing holds the lecture (it was beyond the
+    /// loaded page): there is no row to add, and the destination keeps what it had.
+    func testAMoveOfARowNoListingHoldsKeepsTheDestinationAsItWas() {
+        var loads = Loads()
+        loads.publish([c1], for: loads.begin(for: .folder("chemistry")), filter: .folder("chemistry"))
+        commit(.moved(captureId: "p9", toFolderId: "chemistry"), to: &loads)
+        XCTAssertEqual(cached(loads, .folder("chemistry")), [c1])
+    }
+
+    /// A delete drops the one row from every listing and keeps the rest.
+    func testADeleteKeepsEveryOtherCachedRow() {
+        var loads = fullyCached()
+        commit(.removed(captureId: "p1"), to: &loads)
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+        XCTAssertEqual(cached(loads, .folder("chemistry")), [c1])
+        XCTAssertEqual(cached(loads, .all), [c1, p2, u1])
+        XCTAssertEqual(cached(loads, .unfiled), [u1])
+    }
+
+    /// Merge review, item 1. Physics is deleted and the refresh fails. Its lectures are unfiled
+    /// in All and appear under No folder; Chemistry and every other row are untouched. Every
+    /// cached listing used to be dropped.
+    func testADeletedFolderUnfilesItsLecturesAndKeepsEveryOtherCachedRow() {
+        var loads = fullyCached()
+        let preDelete = loads.begin(for: .all)
+        let f1 = Row(id: "p1", folder: nil), f2 = Row(id: "p2", folder: nil)
+
+        commit(.folderRemoved(folderId: "physics"), to: &loads)
+
+        XCTAssertEqual(cached(loads, .folder("chemistry")), [c1])
+        XCTAssertEqual(cached(loads, .all), [c1, f1, f2, u1])
+        XCTAssertEqual(cached(loads, .unfiled), [f1, f2, u1])
+        XCTAssertEqual(cached(loads, .folder("physics")), [], "the folder is gone")
+        XCTAssertFalse(loads.mayPublish(preDelete, filter: .all), "a reload from before is outdated")
+    }
+
+    /// The deleted folder's own listing was never cached: its lectures are known from All.
+    func testADeletedFolderKnownOnlyFromAllStillUnfilesItsLectures() {
+        var loads = Loads()
+        loads.publish([c1, p1, u1], for: loads.begin(for: .all), filter: .all)
+        loads.publish([u1], for: loads.begin(for: .unfiled), filter: .unfiled)
+
+        commit(.folderRemoved(folderId: "physics"), to: &loads)
+
+        XCTAssertEqual(cached(loads, .all), [c1, Row(id: "p1", folder: nil), u1])
+        XCTAssertEqual(cached(loads, .unfiled), [Row(id: "p1", folder: nil), u1])
+    }
+
+    /// A folder deleted on the Folders screen is logged and reaches the cache through the log,
+    /// in order with everything else.
+    @MainActor
+    func testADeletedFolderReachesTheCacheThroughTheLog() {
+        let log = CaptureMutations()
+        var loads = started([c1, p1, p2], with: log)
+        log.post(.moved(captureId: "c1", toFolderId: "physics"))
+        log.post(.folderRemoved(folderId: "physics"))
+
+        XCTAssertTrue(catchUp(&loads, with: log))
+
+        XCTAssertEqual(cached(loads, .all).map(\.folder), [nil, nil, nil])
+        XCTAssertEqual(cached(loads, .all).map(\.id), ["c1", "p1", "p2"])
+    }
+
+    /// What Search does with the same log entries (`SearchSnapshot.pool` and `catchUp` both go
+    /// through `CaptureMutation.apply`): a deleted folder unfiles its rows and leaves the rest.
+    func testApplyingADeletedFolderToRowsUnfilesOnlyItsLectures() {
+        let rows = CaptureMutation.apply(
+            [.moved(captureId: "c1", toFolderId: "physics"), .folderRemoved(folderId: "physics"), .removed(captureId: "p2")],
+            to: [c1, p1, p2, Row(id: "x1", folder: "maths")], id: \.id, edit: Self.edited
+        )
+        XCTAssertEqual(rows, [Row(id: "c1", folder: nil), Row(id: "p1", folder: nil), Row(id: "x1", folder: "maths")])
+    }
+
     // MARK: - The enrolment lifecycle (the real `Enrolment`, with a fake Keychain)
 
     /// What a screen's continuation did after its request came back.
@@ -656,10 +795,9 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertEqual(cached(loads, .all), [p1])
     }
 
-    /// Physics is deleted: its lectures are unfiled now, and nothing says which they were. No
-    /// cached filter can be trusted — Physics is gone, No folder lacks them, All files them in
-    /// a folder that does not exist.
-    func testDeletingAFolderLeavesNoCachedRowsAndOutdatesReloads() {
+    /// Rows changed and nothing says which (the log's bound was passed, or the account
+    /// changed): no cached filter can be trusted.
+    func testAnUnknownChangeLeavesNoCachedRowsAndOutdatesReloads() {
         var loads = Loads()
         for (filter, rows) in [(Filter.folder("physics"), [p1, p2]), (.unfiled, []), (.all, [p1, p2, c1])] {
             let ticket = loads.begin(for: filter)

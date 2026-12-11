@@ -738,6 +738,7 @@ extension CaptureSummary {
         switch mutation {
         case .renamed(_, let renamed): title = renamed
         case .moved(_, let destination): folderId = destination
+        case .folderRemoved(let gone): if folderId == gone { folderId = nil }
         case .removed: break
         }
         return CaptureSummary(

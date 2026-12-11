@@ -51,6 +51,8 @@ struct FoldersView: View {
     @State private var notice: String?
     @State private var error: String?
     @State private var isWorking = false
+    /// For logging a deleted folder to `CaptureMutations` under the enrolment it was deleted in.
+    @State private var fence = AccountFence()
 
     var body: some View {
         Group {
@@ -375,6 +377,9 @@ struct FoldersView: View {
         guard let client = makeClient() else { return }
         do {
             let result = try await client.deleteFolder(id: folder.id)
+            // Before `settle`, which drains the log: the Library's cached lists unfile this
+            // folder's lectures and keep every other row.
+            fence.post(.folderRemoved(folderId: folder.id))
             notice = result.unfiled == 0
                 ? "Deleted “\(folder.name)”."
                 : "Deleted “\(folder.name)”. \(Self.countText(result.unfiled)) moved to No folder."

@@ -796,9 +796,11 @@ struct LibraryView: View {
     @discardableResult
     private func absorbMutations() -> Bool {
         loads.catchUp(
-            with: .shared, id: \.id,
+            with: .shared, id: \.id, folder: \.folderId,
             filter: { $0.map(FolderFilter.folder) ?? .unfiled }, wider: .all,
-            edit: { $0.applying($1) }
+            edit: { $0.applying($1) },
+            // The server lists newest first.
+            before: { $0.startedAt > $1.startedAt }
         )
     }
 
@@ -969,7 +971,7 @@ struct LibraryView: View {
         // `load` published nothing. This is still the reload the screen is waiting for, so it
         // asks again; returning would leave the spinner up and the old rows with nothing in
         // flight. One more round per change, so it ends when the changes do.
-        while loads.mustRestart(ticket, filter: filter) {
+        while fence.holds, loads.mustRestart(ticket, filter: filter) {
             ticket = loads.begin(for: filter)
             await load(ticket, pushingQueue: pushingQueue)
         }
@@ -1154,8 +1156,12 @@ struct LibraryView: View {
         for action: LibraryAction
     ) -> LibraryLoads<FolderFilter, CaptureSummary>.Change {
         switch action {
-        // Rows changed folder, and which rows is not known here.
-        case .deleteFolder, .fileCapture: return .refiledUnknownRows
+        // Rows changed folder, and which rows is not known here. Not reached: `file` always
+        // gives its `mutation`.
+        case .fileCapture: return .refiledUnknownRows
+        // Its lectures are unfiled now. `FoldersView` logged which folder before it called
+        // `settle`, and the log, drained just above, has corrected the cache precisely.
+        case .deleteFolder: return .edited
         // No row changed filter. The lecture actions arrive with a `mutation` and are not
         // looked up here.
         case .renameCapture, .createFolder, .editFolder, .deleteCapture: return .edited

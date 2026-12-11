@@ -57,6 +57,70 @@ final class DriveStopLogicTests: XCTestCase {
                        "Stopped. 1 lecture was being written when you stopped and may still appear in Drive.")
     }
 
+    /// Merge review, item 2. The phone signs out while a stop is settling. The read in flight
+    /// comes back; no further read is sent and there is no result to publish.
+    @MainActor
+    func testReconcileAbandonsWhenTheAccountChangesDuringARead() async {
+        let log = CaptureMutations()
+        let fence = AccountFence(log: log)
+        var reads = 0
+        do {
+            _ = try await DriveStopLogic.reconcile(
+                first: Snap(status: "cancelled", isActive: false, running: 1),
+                snapshot: { $0 }, maxReads: 5,
+                holds: { fence.holds },
+                read: {
+                    reads += 1
+                    log.accountChanged()   // `Enrolment.signOut()` while this read was away
+                    return Snap(status: "cancelled", isActive: false, running: 0)
+                },
+                wait: {}
+            )
+            XCTFail("a result came back for the previous enrolment")
+        } catch {
+            XCTAssertTrue(error is DriveStopLogic.Abandoned)
+        }
+        XCTAssertEqual(reads, 1, "no request after the account changed")
+    }
+
+    /// The account changes during the wait between reads: the next read is never sent.
+    @MainActor
+    func testReconcileSendsNoReadAfterTheAccountChangedDuringAWait() async {
+        let log = CaptureMutations()
+        let fence = AccountFence(log: log)
+        do {
+            _ = try await DriveStopLogic.reconcile(
+                first: Snap(status: "cancelled", isActive: false, running: 1),
+                snapshot: { $0 }, maxReads: 5,
+                holds: { fence.holds },
+                read: { XCTFail("read sent under the next enrolment"); return Snap(status: "", isActive: false, running: 0) },
+                wait: { log.accountChanged() }
+            )
+            XCTFail("a result came back for the previous enrolment")
+        } catch {
+            XCTAssertTrue(error is DriveStopLogic.Abandoned)
+        }
+    }
+
+    /// Already settled, but the account changed while the cancel itself was away: no result.
+    @MainActor
+    func testReconcileAbandonsBeforeItStartsWhenTheFenceIsDown() async {
+        let log = CaptureMutations()
+        let fence = AccountFence(log: log)
+        log.accountChanged()
+        do {
+            _ = try await DriveStopLogic.reconcile(
+                first: Snap(status: "cancelled", isActive: false, running: 0),
+                snapshot: { $0 }, maxReads: 5,
+                holds: { fence.holds },
+                read: { Snap(status: "", isActive: false, running: 0) }, wait: {}
+            )
+            XCTFail("a result came back for the previous enrolment")
+        } catch {
+            XCTAssertTrue(error is DriveStopLogic.Abandoned)
+        }
+    }
+
     func testReconcileDoesNotReadWhenAlreadySettled() async throws {
         let result = try await DriveStopLogic.reconcile(
             first: Snap(status: "cancelled", isActive: false, running: 0),

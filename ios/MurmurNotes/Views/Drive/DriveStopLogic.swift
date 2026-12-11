@@ -55,26 +55,40 @@ enum DriveStopLogic {
         return true
     }
 
+    /// Thrown by `reconcile` when `holds` says no: the phone signed out or enrolled again while
+    /// the stop was settling. There is no result, and the caller must publish nothing.
+    struct Abandoned: Error, Equatable {}
+
     /// Read the run again until the stop has settled, or `maxReads` re-reads have been spent.
     /// Answers the last run read and how it settled. A read that throws ends the loop with the
     /// error; `wait` throwing (cancellation) ends it quietly with what is known.
+    ///
+    /// `holds` is asked after every suspension — before each read is sent and before its answer
+    /// is used. Once it is false no further request is made and `Abandoned` is thrown, so a
+    /// stop begun under one enrolment cannot read, or answer, under the next.
     @MainActor
     static func reconcile<Run>(
         first: Run,
         snapshot: (Run) -> Snapshot,
         maxReads: Int,
+        holds: () -> Bool = { true },
         read: () async throws -> Run,
         wait: () async throws -> Void
     ) async throws -> (run: Run, settlement: Settlement) {
+        guard holds() else { throw Abandoned() }
         var run = first
         var settled = settlement(of: snapshot(run))
         var reads = 0
         while !isFinal(settled), reads < maxReads {
             do { try await wait() } catch { break }
-            run = try await read()
+            guard holds() else { throw Abandoned() }
+            let next = try await read()
+            guard holds() else { throw Abandoned() }
+            run = next
             settled = settlement(of: snapshot(run))
             reads += 1
         }
+        guard holds() else { throw Abandoned() }
         return (run, settled)
     }
 
