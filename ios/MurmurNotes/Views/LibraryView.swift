@@ -573,7 +573,6 @@ struct LibraryView: View {
                         // A transcription pass is already running; a second tap would find every
                         // item already in flight and do nothing, which reads as a dead button.
                         .disabled(transcribingProgress != nil)
-                        .opacity(transcribingProgress != nil ? 0.5 : 1)
                 }
 
                 if !contents.waiting.isEmpty {

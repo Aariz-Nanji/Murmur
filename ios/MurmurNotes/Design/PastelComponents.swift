@@ -275,17 +275,16 @@ struct FilterChip: View {
             .foregroundStyle(isSelected ? palette.onAccent : palette.ink)
             .padding(.leading, tint == nil ? 16 : 12)
             .padding(.trailing, tint == nil ? 16 : 14)
-            .frame(minHeight: PastelMetrics.filterChipHeight)
+            .frame(minWidth: 44, minHeight: PastelMetrics.filterChipHeight)
             .background(
                 isSelected ? palette.accent : palette.control,
                 in: RoundedRectangle(cornerRadius: PastelMetrics.filterChipRadius, style: .continuous)
             )
+            // 36pt drawn, 44pt to the finger.
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressedFill(dims: isSelected))
-        // 36pt drawn, 44pt to the finger.
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -334,7 +333,7 @@ struct PastelControlLabel: ViewModifier {
     func body(content: Content) -> some View {
         content
             .font(.system(size: 20, weight: .medium))
-            .foregroundStyle(isEnabled ? theme.palette.ink : theme.palette.inkQuiet)
+            .foregroundStyle(isEnabled ? theme.palette.ink : theme.palette.inkMuted)
             .frame(width: PastelMetrics.controlSize, height: PastelMetrics.controlSize)
             .background(
                 theme.palette.control,
@@ -388,18 +387,17 @@ struct RecordFAB: View {
                     .murmurText(.fabLabel)
                     .lineLimit(1)
             }
-            .foregroundStyle(theme.palette.ink)
+            .foregroundStyle(isDisabled ? theme.palette.inkMuted : theme.palette.ink)
             .padding(.leading, 20)
             .padding(.trailing, 24)
             .frame(minHeight: PastelMetrics.fabHeight)
-            .background(theme.palette.fab, in: Capsule())
+            .background(isDisabled ? theme.palette.control : theme.palette.fab, in: Capsule())
             .overlay(Capsule().strokeBorder(theme.palette.ink.opacity(0.06), lineWidth: 1))
             .shadow(color: theme.palette.shadow, radius: 12, x: 0, y: 8)
             .contentShape(Capsule())
         }
         .buttonStyle(PressedFill())
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.5 : 1)
         .accessibilityLabel(accessibilityLabel)
     }
 }
@@ -417,9 +415,16 @@ struct PastelButton: View {
     let action: () -> Void
 
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let palette = theme.palette
+        let foreground = isEnabled
+            ? (kind == .primary ? palette.onAccent : palette.ink)
+            : palette.inkMuted
+        let background = isEnabled
+            ? (kind == .primary ? palette.accent : palette.control)
+            : palette.control
 
         Button(action: action) {
             HStack(spacing: 8) {
@@ -431,17 +436,17 @@ struct PastelButton: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(kind == .primary ? palette.onAccent : palette.ink)
+            .foregroundStyle(foreground)
             .padding(.horizontal, 16)
             .padding(.vertical, 11)
             .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 44)
             .background(
-                kind == .primary ? palette.accent : palette.control,
+                background,
                 in: RoundedRectangle(cornerRadius: PastelMetrics.smallButtonRadius, style: .continuous)
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressedFill(dims: kind == .primary))
+        .buttonStyle(PressedFill(dims: isEnabled && kind == .primary))
     }
 }
 
