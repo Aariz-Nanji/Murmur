@@ -13,10 +13,15 @@ struct MenuBarView: View {
 
     @State private var recents = PopoverRecents()
     @State private var meter = RecordingMeter()
+    /// What the floating offer panel is showing, if anything. Read rather than observed:
+    /// `MeetingPromptController` is deliberately not `@Observable`, so it is polled while the
+    /// popover is open.
+    @State private var pendingPrompt: MeetingPromptController.Presentation?
 
     var body: some View {
         PopoverBody(model: model, meter: meter, actions: actions)
             .task { await loadRecents() }
+            .task { await followPrompt() }
             .onAppear { followRecording() }
             .onChange(of: state.isRecordingMeeting) { _, _ in followRecording() }
             .onDisappear { meter.stop() }
@@ -64,7 +69,9 @@ struct MenuBarView: View {
             recents: recents.cards,
             isDictationRecording: state.engine.state.isRecording,
             canStartDictation: state.engine.models.state.isReady,
-            hasLastRecording: !state.engine.lastSamples.isEmpty
+            hasLastRecording: !state.engine.lastSamples.isEmpty,
+            canCheckForUpdates: AppUpdater.shared.canCheckForUpdates,
+            pendingPrompt: pendingPrompt
         )
     }
 
@@ -77,6 +84,10 @@ struct MenuBarView: View {
             startRecording: { state.startManualRecording() },
             stopRecording: { Task { await state.stopMeetingRecording() } },
             openLibrary: { PopoverWindow.close(); WindowPresenter.library.show() },
+            // TODO(WindowPresenter owner): open this lecture, not just the window. Needs
+            // `WindowPresenter.libraryModel` to be reachable from here (it is `private`), then:
+            // `Task { await WindowPresenter.libraryModel.select(captureId: id) }` after `show()`.
+            openCapture: { _ in PopoverWindow.close(); WindowPresenter.library.show() },
             openSettings: { tab in
                 PopoverWindow.close()
                 if let tab { SettingsNavigation.shared.tab = tab }
@@ -108,8 +119,24 @@ struct MenuBarView: View {
             openRecordings: { NSWorkspace.shared.open(MeetingAudioFile.directory()) },
             openLog: { revealLog() },
             saveLastRecording: { saveLastRecording() },
-            quit: { NSApplication.shared.terminate(nil) }
+            quit: { NSApplication.shared.terminate(nil) },
+            answerPrompt: { shown, action in
+                // Only the offer that was on screen when the popover drew it: a click must not
+                // answer a different one that has replaced it since.
+                let controller = state.meetingPromptController
+                guard controller.presentation == shown else { pendingPrompt = controller.presentation; return }
+                controller.perform(action)
+                pendingPrompt = controller.presentation
+            }
         )
+    }
+
+    private func followPrompt() async {
+        while !Task.isCancelled {
+            let current = state.meetingPromptController.presentation
+            if current != pendingPrompt { pendingPrompt = current }
+            try? await Task.sleep(for: .seconds(1))
+        }
     }
 
     private func followRecording() {
@@ -167,12 +194,17 @@ struct PopoverModel {
     var isDictationRecording: Bool
     var canStartDictation: Bool
     var hasLastRecording: Bool
+    var canCheckForUpdates: Bool = true
+    /// The floating offer or message, carried here too so it can be answered from the keyboard.
+    var pendingPrompt: MeetingPromptController.Presentation? = nil
 }
 
 struct PopoverActions {
     var startRecording: () -> Void = {}
     var stopRecording: () -> Void = {}
     var openLibrary: () -> Void = {}
+    /// Opens the Library on one lecture.
+    var openCapture: (String) -> Void = { _ in }
     var openSettings: (SettingsTab?) -> Void = { _ in }
     var retryModel: () -> Void = {}
     var perform: (WaitingSectionText.Action) -> Void = { _ in }
@@ -184,6 +216,125 @@ struct PopoverActions {
     var openLog: () -> Void = {}
     var saveLastRecording: () -> Void = {}
     var quit: () -> Void = {}
+    /// A button on the pending offer, with the presentation it was drawn from.
+    var answerPrompt: (MeetingPromptController.Presentation, MeetingPromptController.Action) -> Void = { _, _ in }
+
+    /// A recent card: that lecture, not whatever the Library last showed.
+    func open(_ card: PopoverRecent) { openCapture(card.id) }
+}
+
+// MARK: - What the popover draws, per state
+
+/// Which blocks the popover stacks, and what its footer holds, for a state. A value so a test can
+/// pin it; `PopoverBody` draws exactly this.
+struct PopoverLayout: Equatable {
+    enum Block: Hashable {
+        case pendingPrompt
+        case notConnected, speechModelMissing, gettingSpeechModel
+        case recording, writingUp
+        case dictation, offerExplanation, startRecording, recents
+    }
+
+    struct Footer: Equatable {
+        /// The gear and its menu. Not while a class is recording or being written up: the
+        /// boards draw Open library alone there.
+        var showsGear: Bool
+        /// The power button. Never beside Open library while a class is recording.
+        var showsQuit: Bool
+        /// Whether ⌘Q still quits from the popover. Not while a class is recording.
+        var quitShortcut: Bool
+    }
+
+    var blocks: [Block]
+    var footer: Footer
+
+    static func of(_ content: PopoverContent, hasRecents: Bool, pendingPrompt: Bool = false) -> PopoverLayout {
+        var blocks: [Block]
+        var footer = Footer(showsGear: true, showsQuit: true, quitShortcut: true)
+        switch content {
+        case .recording:
+            blocks = [.recording]
+            footer = Footer(showsGear: false, showsQuit: false, quitShortcut: false)
+        case .writingUp:
+            blocks = [.writingUp, .startRecording]
+            footer = Footer(showsGear: false, showsQuit: false, quitShortcut: true)
+        // The state card and its action, then only the compact Start (a recording still works
+        // here; it waits on this Mac). Never the dictation card or the offer explanation, which
+        // would contradict the card above them.
+        case .notConnected: blocks = [.notConnected, .startRecording]
+        case .speechModelMissing: blocks = [.speechModelMissing, .startRecording]
+        case .gettingSpeechModel: blocks = [.gettingSpeechModel, .startRecording]
+        case .idle:
+            blocks = [.dictation, .offerExplanation, .startRecording]
+            if hasRecents { blocks.append(.recents) }
+        }
+        // The recording card already says a write is failing; the panel's copy would repeat it.
+        if case .recording(let failure?) = content, !failure.isEmpty {
+        } else if pendingPrompt {
+            blocks.insert(.pendingPrompt, at: 0)
+        }
+        return PopoverLayout(blocks: blocks, footer: footer)
+    }
+}
+
+/// The words of the "Speech model missing" card. A failed download leads with its reason under a
+/// "Download failed" chip, as the board draws it; a model that was never fetched says so.
+struct PopoverModelMessage: Equatable {
+    var chip: String?
+    var lead: String
+    var body: String
+    var actionTitle: String
+
+    static let downloadFailed = "Download failed"
+    static let waitsForIt = "Dictation and transcription wait for it. Recordings are still saved."
+
+    init(reason: String?) {
+        let reason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let reason, !reason.isEmpty {
+            chip = Self.downloadFailed
+            lead = reason
+            body = Self.waitsForIt
+            actionTitle = PopoverText.tryAgain
+        } else {
+            chip = nil
+            lead = PopoverText.speechModelMissingTitle
+            body = Self.waitsForIt
+            actionTitle = WaitingSectionText.Action.getSpeechModel.title
+        }
+    }
+}
+
+/// The gear's menu: six entries, with the file and log tools one level down.
+@MainActor
+enum PopoverGearMenu {
+    static let troubleshooting = "Troubleshooting"
+
+    static func items(
+        isDictationRecording: Bool, canStartDictation: Bool, hasLastRecording: Bool,
+        canCheckForUpdates: Bool, actions: PopoverActions
+    ) -> [PastelMenuItem] {
+        var tools: [PastelMenuItem] = [
+            .action("Open Meeting Recordings") { actions.openRecordings() },
+            .action("Open Log") { actions.openLog() },
+        ]
+        if hasLastRecording {
+            tools.append(.action("Save Last Recording to Downloads") { actions.saveLastRecording() })
+        }
+        // No Quit: the footer's power button is the one place for it.
+        return [
+            .action("Settings…", shortcut: .command(",")) { actions.openSettings(nil) },
+            .action(UpdateText.checkForUpdates, isEnabled: canCheckForUpdates) { actions.checkForUpdates() },
+            .action("Permissions & Setup…") { actions.openPermissions() },
+            .action(DriveExportText.exportAllMenuCommand) { actions.exportAllToDrive() },
+            .separator,
+            .action(
+                isDictationRecording ? "Stop Dictation" : "Start Dictation",
+                isEnabled: canStartDictation || isDictationRecording
+            ) { actions.toggleDictation() },
+            .separator,
+            .submenu(troubleshooting, tools),
+        ]
+    }
 }
 
 // MARK: - The popover itself
@@ -199,23 +350,7 @@ struct PopoverBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-            switch model.content {
-            case .recording(let writeFailure):
-                recording(writeFailure: writeFailure)
-            case .writingUp(let classes):
-                writingUp(classes)
-            case .notConnected:
-                notConnected
-                idle(showsRecents: false)
-            case .speechModelMissing(let reason):
-                speechModelMissing(reason: reason)
-                idle(showsRecents: false)
-            case .gettingSpeechModel(let detail):
-                gettingSpeechModel(detail: detail)
-                idle(showsRecents: false)
-            case .idle:
-                idle(showsRecents: true)
-            }
+            ForEach(layout.blocks, id: \.self) { block($0) }
             footer
         }
         .padding(16)
@@ -223,6 +358,38 @@ struct PopoverBody: View {
         .background(PastelCards.charcoal)
         .background(DarkWindowAppearance())
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: model.content.badge)
+    }
+
+    private var layout: PopoverLayout {
+        PopoverLayout.of(model.content, hasRecents: !model.recents.isEmpty, pendingPrompt: model.pendingPrompt != nil)
+    }
+
+    @ViewBuilder
+    private func block(_ block: PopoverLayout.Block) -> some View {
+        switch (block, model.content) {
+        case (.pendingPrompt, _):
+            if let prompt = model.pendingPrompt { pendingPrompt(prompt) }
+        case (.recording, .recording(let writeFailure)):
+            recording(writeFailure: writeFailure)
+        case (.writingUp, .writingUp(let classes)):
+            writingUp(classes)
+        case (.notConnected, _):
+            notConnected
+        case (.speechModelMissing, .speechModelMissing(let reason)):
+            speechModelMissing(reason: reason)
+        case (.gettingSpeechModel, .gettingSpeechModel(let detail)):
+            gettingSpeechModel(detail: detail)
+        case (.dictation, _):
+            dictationPanel
+        case (.offerExplanation, _):
+            bodyText(PopoverText.offerExplanation).padding(.horizontal, 2)
+        case (.startRecording, _):
+            startRecordingButton.padding(.horizontal, 2)
+        case (.recents, _):
+            recentCards
+        default:
+            EmptyView()
+        }
     }
 
     // MARK: Header
@@ -261,15 +428,21 @@ struct PopoverBody: View {
         }
     }
 
-    /// Solid neutral rim on a raised panel: it needs the user.
+    /// Solid neutral rim on a raised panel: it needs the user. A failed download carries the
+    /// board's "Download failed" chip and leads with why; one full-width action under it (Settings
+    /// is one click away in the gear).
     private func speechModelMissing(reason: String?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let message = PopoverModelMessage(reason: reason)
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(verbatim: PopoverText.speechModelMissingTitle)
+                if let chip = message.chip {
+                    PastelChip(text: chip, systemImage: "exclamationmark.circle")
+                }
+                Text(verbatim: message.lead)
                     .font(PastelType.popoverStatement.font)
                     .foregroundStyle(PastelCards.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                bodyText(PopoverText.speechModelMissingBody(reason: reason))
+                bodyText(message.body)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -280,13 +453,55 @@ struct PopoverBody: View {
                 RoundedRectangle(cornerRadius: PastelChrome.radiusMessage, style: .continuous)
                     .strokeBorder(PastelCards.neutralRim, lineWidth: 2)
             )
-            HStack(spacing: 8) {
-                Button(PopoverText.tryAgain, action: actions.retryModel)
-                    .buttonStyle(PopoverControlStyle(kind: .primary))
-                Button("Settings…") { actions.openSettings(.speechModel) }
-                    .buttonStyle(PopoverControlStyle(kind: .secondary))
+            Button(message.actionTitle, action: actions.retryModel)
+                .buttonStyle(PopoverControlStyle(kind: .primary))
+        }
+    }
+
+    /// The floating offer (or message), again here: the panel never takes the keyboard, and this
+    /// popover can be reached from it and by VoiceOver. Same words, same buttons, same rules.
+    private func pendingPrompt(_ prompt: MeetingPromptController.Presentation) -> some View {
+        let indexed = Array(prompt.actions.enumerated())
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: prompt.title)
+                    .font(PastelType.offerTitle.font)
+                    .foregroundStyle(PastelCards.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                bodyText(prompt.body)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { promptButtons(indexed, in: prompt) }
+                VStack(alignment: .leading, spacing: 8) { promptButtons(indexed, in: prompt) }
             }
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous).fill(PastelCards.raised))
+        .overlay(
+            RoundedRectangle(cornerRadius: PastelCards.radiusCard, style: .continuous)
+                .strokeBorder(PastelCards.neutralRim, lineWidth: prompt.kind == .problem ? 2 : 0)
+        )
+        .accessibilityElement(children: .contain)
+    }
+
+    private func promptButtons(
+        _ indexed: [(offset: Int, element: MeetingPromptController.Action)],
+        in prompt: MeetingPromptController.Presentation
+    ) -> some View {
+        ForEach(indexed, id: \.offset) { index, action in
+            PastelButton(action.label) { actions.answerPrompt(prompt, action) }
+                .pastelButton(promptKind(action, at: index))
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    /// As on the panel: the first action is primary unless it only closes, "Never for …" is
+    /// tertiary, the rest secondary.
+    private func promptKind(_ action: MeetingPromptController.Action, at index: Int) -> PastelButtonStyle.Kind {
+        if case .never = action { return .tertiary }
+        return index == 0 && action != .dismiss && action != .notNow ? .primary : .secondary
     }
 
     /// No rim: nothing to do but wait.
@@ -312,17 +527,6 @@ struct PopoverBody: View {
     }
 
     // MARK: Idle
-
-    @ViewBuilder
-    private func idle(showsRecents: Bool) -> some View {
-        dictationPanel
-        VStack(alignment: .leading, spacing: 10) {
-            bodyText(PopoverText.offerExplanation)
-            startRecordingButton
-        }
-        .padding(.horizontal, 2)
-        if showsRecents, !model.recents.isEmpty { recentCards }
-    }
 
     private var dictationPanel: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -398,7 +602,7 @@ struct PopoverBody: View {
         HStack(alignment: .top, spacing: 8) {
             ForEach(model.recents) { card in
                 let pastel = PastelChrome.pastel(for: card.tint)
-                Button(action: actions.openLibrary) {
+                Button { actions.open(card) } label: {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(verbatim: card.title)
                             .font(PastelType.popoverCardTitle.font)
@@ -566,7 +770,6 @@ struct PopoverBody: View {
         if actionCard == nil, let action = model.waitingAction {
             waitingActionButton(action)
         }
-        startRecordingButton.padding(.horizontal, 2)
     }
 
     private func classTitle(_ item: PopoverClass) -> some View {
@@ -590,7 +793,8 @@ struct PopoverBody: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: 8) {
+        let footer = layout.footer
+        return HStack(spacing: 8) {
             Button(action: actions.openLibrary) {
                 HStack(spacing: 8) {
                     Text(verbatim: PopoverText.openLibrary)
@@ -601,54 +805,59 @@ struct PopoverBody: View {
             .keyboardShortcut("l", modifiers: .command)
             .accessibilityLabel(PopoverText.openLibrary)
 
-            PastelMenuButton(accessibilityLabel: "More", items: { moreItems }) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(PastelCards.textPrimary)
-                    .frame(width: PastelChrome.controlSize, height: PastelChrome.controlSize)
-                    .background(
-                        RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
-                            .fill(PastelCards.control)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: PastelChrome.radiusControl))
+            if footer.showsGear {
+                PastelMenuButton(
+                    accessibilityLabel: "More", cornerRadius: PastelChrome.radiusControl, items: { gearItems }
+                ) {
+                    GearFace()
+                }
+                .help("Settings and more")
             }
-            .help("Settings and more")
 
-            RoundedControl(systemImage: "power", label: "Quit Murmur", action: actions.quit)
-                .keyboardShortcut("q", modifiers: .command)
+            if footer.showsQuit {
+                RoundedControl(systemImage: "power", label: "Quit Murmur", action: actions.quit)
+                    .keyboardShortcut("q", modifiers: .command)
+            }
         }
-        // ⌘, has no control of its own: Settings… is the first item of the gear's menu.
+        // ⌘, has no control of its own: Settings… is the first item of the gear's menu. It stays
+        // bound while the gear is hidden. ⌘Q too, except while a class is recording.
         .background(
-            Button("Settings…") { actions.openSettings(nil) }
-                .keyboardShortcut(",", modifiers: .command)
-                .opacity(0)
-                .accessibilityHidden(true)
+            ZStack {
+                Button("Settings…") { actions.openSettings(nil) }
+                    .keyboardShortcut(",", modifiers: .command)
+                if !footer.showsQuit && footer.quitShortcut {
+                    Button("Quit Murmur") { actions.quit() }
+                        .keyboardShortcut("q", modifiers: .command)
+                }
+            }
+            .opacity(0)
+            .accessibilityHidden(true)
         )
     }
 
-    /// Everything the old menu offered that has no control of its own, so no capability is lost.
-    private var moreItems: [PastelMenuItem] {
-        var items: [PastelMenuItem] = [
-            .action("Settings…") { actions.openSettings(nil) },
-            .action(UpdateText.checkForUpdates, isEnabled: AppUpdater.shared.canCheckForUpdates) {
-                actions.checkForUpdates()
-            },
-            .action("Permissions & Setup…") { actions.openPermissions() },
-            .action(DriveExportText.exportAllMenuCommand) { actions.exportAllToDrive() },
-            .separator,
-            .action(
-                model.isDictationRecording ? "Stop Dictation" : "Start Dictation",
-                isEnabled: model.canStartDictation || model.isDictationRecording
-            ) { actions.toggleDictation() },
-            .action("Open Meeting Recordings") { actions.openRecordings() },
-            .action("Open Log") { actions.openLog() },
-        ]
-        if model.hasLastRecording {
-            items.append(.action("Save Last Recording to Downloads") { actions.saveLastRecording() })
-        }
-        items.append(.separator)
-        items.append(.action("Quit Murmur") { actions.quit() })
-        return items
+    private var gearItems: [PastelMenuItem] {
+        PopoverGearMenu.items(
+            isDictationRecording: model.isDictationRecording, canStartDictation: model.canStartDictation,
+            hasLastRecording: model.hasLastRecording, canCheckForUpdates: model.canCheckForUpdates,
+            actions: actions
+        )
+    }
+}
+
+/// The gear's face: the 40pt rounded control, lightening on hover like Open library and Quit
+/// beside it.
+private struct GearFace: View {
+    @State private var isHovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: PastelChrome.radiusControl, style: .continuous)
+        Image(systemName: "gearshape")
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(PastelCards.textPrimary)
+            .frame(width: PastelChrome.controlSize, height: PastelChrome.controlSize)
+            .background(shape.fill(isHovering ? PastelCards.controlHover : PastelCards.control))
+            .contentShape(shape)
+            .onHover { isHovering = $0 }
     }
 }
 
