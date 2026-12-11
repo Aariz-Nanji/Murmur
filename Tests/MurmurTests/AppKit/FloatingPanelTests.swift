@@ -35,6 +35,33 @@ final class FloatingPanelTests: XCTestCase {
         XCTAssertNotEqual(HUDContentView.toggleHint(hotkey: "Right ⌥"), "tap to stop")
     }
 
+    // MARK: - Finding 23: HUD Top right position and non-spinner Transcribing glyph
+
+    func testHUDPositionIncludesTopRight() {
+        XCTAssertTrue(HUDPosition.allCases.contains(.topRight))
+        XCTAssertEqual(HUDPosition.topRight.displayName, "Top right")
+    }
+
+    func testHUDTopRightPositionsNearUpperRightCorner() {
+        let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let size = CGSize(width: 340, height: 84)
+        let topRight = RecordingHUDController.origin(for: .topRight, in: frame, size: size)
+        let topCenter = RecordingHUDController.origin(for: .topCenter, in: frame, size: size)
+        let bottomRight = RecordingHUDController.origin(for: .bottomRight, in: frame, size: size)
+
+        XCTAssertEqual(topRight.x, bottomRight.x)
+        XCTAssertEqual(topRight.y, topCenter.y)
+        XCTAssertGreaterThan(topRight.x, topCenter.x)
+        XCTAssertGreaterThan(topRight.y, bottomRight.y)
+    }
+
+    func testTranscribingHUDUsesStaticWaveformGlyphAndFitsInPanel() {
+        XCTAssertEqual(HUDContentView.transcribingSymbol, "waveform")
+        let size = hudSize(.transcribing)
+        XCTAssertGreaterThan(size.width, 0)
+        XCTAssertLessThanOrEqual(size.width, RecordingHUDController.windowWidth)
+    }
+
     // MARK: - Finding 6: the offer's countdown and announcement
 
     /// The bug: under Reduce Motion the words said "Closes in 30 s" for the whole 30 seconds.

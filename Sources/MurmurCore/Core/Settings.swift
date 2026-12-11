@@ -205,6 +205,7 @@ public final class AppSettings {
 public enum HUDPosition: String, CaseIterable, Identifiable, Sendable {
     case bottomCenter
     case topCenter
+    case topRight
     case bottomRight
 
     public var id: String { rawValue }
@@ -213,6 +214,7 @@ public enum HUDPosition: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .bottomCenter: return "Bottom center"
         case .topCenter: return "Top center"
+        case .topRight: return "Top right"
         case .bottomRight: return "Bottom right"
         }
     }

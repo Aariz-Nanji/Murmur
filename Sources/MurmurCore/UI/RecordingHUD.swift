@@ -144,26 +144,36 @@ public final class RecordingHUDController {
         guard let frame = screen?.visibleFrame else { return }
         let size = self.size
 
-        let origin: CGPoint
+        let origin = Self.origin(for: position, in: frame, size: size, edgeInset: edgeInset)
+        panel.setFrame(NSRect(origin: origin, size: size), display: false)
+        hosting?.frame = NSRect(origin: .zero, size: size)
+    }
+
+    static func origin(
+        for position: HUDPosition, in frame: CGRect, size: CGSize, edgeInset: CGFloat = 120
+    ) -> CGPoint {
         switch position {
         case .bottomCenter:
-            origin = CGPoint(
+            return CGPoint(
                 x: frame.midX - size.width / 2,
                 y: frame.minY + edgeInset
             )
         case .topCenter:
-            origin = CGPoint(
+            return CGPoint(
                 x: frame.midX - size.width / 2,
                 y: frame.maxY - edgeInset - size.height
             )
+        case .topRight:
+            return CGPoint(
+                x: frame.maxX - size.width - 32,
+                y: frame.maxY - edgeInset - size.height
+            )
         case .bottomRight:
-            origin = CGPoint(
+            return CGPoint(
                 x: frame.maxX - size.width - 32,
                 y: frame.minY + edgeInset
             )
         }
-        panel.setFrame(NSRect(origin: origin, size: size), display: false)
-        hosting?.frame = NSRect(origin: .zero, size: size)
     }
 }
 
