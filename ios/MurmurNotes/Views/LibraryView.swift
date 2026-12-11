@@ -130,7 +130,10 @@ struct LibraryView: View {
     @State private var moving: CaptureSummary?
     /// Set by the move sheet's "New folder…" row, acted on once that sheet has actually gone. See
     /// the `onDismiss` on its presentation.
-    @State private var wantsNewFolder = false
+    @State private var pendingNewFolderMove: CaptureSummary?
+    /// Presented after the move sheet dismisses when the user tapped "New folder…", so the lecture
+    /// is filed into the new folder as soon as it is created.
+    @State private var creatingFolderForMove: CaptureSummary?
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
@@ -171,12 +174,15 @@ struct LibraryView: View {
                 // folder actually wears — including one the user chose. Deriving here would show a
                 // different colour from the card the same recording lands on ten seconds later.
                 folderTint: theme.tint(forFolder: recordingFolderId, in: folders),
+                folders: folders,
+                currentFolderId: recordingFolderId,
+                onPickFolder: { filing in applyRecordingFolder(filing) },
                 isNaming: $isNamingRecording,
                 proposedName: $proposedName,
                 onName: { name in applyName(name) }
             )
         }
-        // `onDismiss` rather than opening the folder manager from inside the sheet's own callback.
+        // `onDismiss` rather than opening the folder editor from inside the sheet's own callback.
         //
         // Dismissing one sheet and presenting another in the same turn is the case SwiftUI
         // reliably drops on the floor: the first is still animating out when the second is asked
@@ -186,13 +192,9 @@ struct LibraryView: View {
         // rather than a timed hop, because a `Task.sleep` long enough to be safe is also long
         // enough to feel broken, and one short enough to feel right is not safe.
         .sheet(item: $moving, onDismiss: {
-            guard wantsNewFolder else { return }
-            wantsNewFolder = false
-            // Straight into the name field, because that row is the user saying what they want.
-            // Cleared again when the folders screen closes, or the *next* time they open it from
-            // the chip row it would jump into a create sheet they did not ask for.
-            foldersOpenToCreate = true
-            isManagingFolders = true
+            guard let target = pendingNewFolderMove else { return }
+            pendingNewFolderMove = nil
+            creatingFolderForMove = target
         }) { capture in
             MoveToFolderSheet(
                 captureTitle: capture.title,
@@ -201,8 +203,13 @@ struct LibraryView: View {
                 onPick: { filing in
                     Task { await file(capture, as: filing) }
                 },
-                onNewFolder: { wantsNewFolder = true }
+                onNewFolder: { pendingNewFolderMove = capture }
             )
+        }
+        .sheet(item: $creatingFolderForMove) { capture in
+            FolderEditSheet(folder: nil) { intent in
+                Task { await createFolderAndMove(capture, intent: intent) }
+            }
         }
         .sheet(isPresented: $isManagingFolders, onDismiss: { foldersOpenToCreate = false }) {
             // `settle(after:)` handed down rather than the sheet publishing for itself. It is the
@@ -1175,6 +1182,33 @@ struct LibraryView: View {
         }
     }
 
+    /// Create a new folder from "Move to folder" and file the waiting lecture into it straight away.
+    private func createFolderAndMove(_ capture: CaptureSummary, intent: FolderEditIntent) async {
+        guard let client = makeClient() else { return }
+        let made: Folder
+        do {
+            made = try await client.createFolder(
+                name: intent.name, tint: intent.tint.tint, subject: intent.subject
+            )
+        } catch {
+            self.error = Self.plainError(for: error, title: "Couldn’t create folder")
+            return
+        }
+
+        do {
+            try await client.updateCapture(id: capture.id, CaptureUpdate.file(.folder(made.id)))
+            await settle(
+                after: .fileCapture,
+                change: .moved(where: { $0.id == capture.id }, to: .folder(made.id), wider: .all)
+            )
+        } catch {
+            // The folder was created even though moving the lecture failed, so let the library
+            // pick up the new folder before showing the error.
+            await settle(after: .createFolder)
+            self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
+        }
+    }
+
     /// Delete a recording, and change the rows exactly once.
     ///
     /// The "exactly once" is the whole of this function's design, and it is what was wrong
@@ -1336,6 +1370,21 @@ struct LibraryView: View {
     private func applyName(_ typed: String) {
         guard let current = plan else { return }
         plan = (try? current.named(typed)) ?? current
+    }
+
+    /// Switch the folder a live recording will be filed into when it finishes.
+    private func applyRecordingFolder(_ filing: CaptureUpdate.Filing) {
+        guard let current = plan else { return }
+        let normalized: CaptureUpdate.Filing
+        switch filing {
+        case .folder(let id):
+            normalized = .folder(id)
+            MurmurPreferences.noteFolderUsed(id, in: .standard)
+            if !folders.isEmpty { QuickActions.publish(folders: folders) }
+        case .unfiled, .unchanged:
+            normalized = .unchanged
+        }
+        plan = CapturePlan(title: current.title, filing: normalized)
     }
 
     /// Throw away the recording in progress. Confirmed already; this is the irreversible half.

@@ -40,6 +40,9 @@ struct RecordingView: View {
     /// large.
     let folderName: String?
     let folderTint: FolderTint
+    var folders: [Folder] = []
+    var currentFolderId: String? = nil
+    var onPickFolder: ((CaptureUpdate.Filing) -> Void)? = nil
 
     /// Whether to ask what this lecture is called — **over the top of a recording that is
     /// already running.** The microphone opened before this screen was drawn; the field can only
@@ -54,6 +57,7 @@ struct RecordingView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var isConfirmingDiscard = false
+    @State private var isChoosingFolder = false
 
     /// The wall-clock moment the recording started, read from the session rather than from a
     /// `Date()` here: this view is created after the microphone opens, and more than once if the
@@ -98,6 +102,20 @@ struct RecordingView: View {
             elapsed: recorder.elapsed,
             confirm: onDiscard
         ))
+        .sheet(isPresented: $isChoosingFolder) {
+            MoveToFolderSheet(
+                captureTitle: "The recording keeps going while you choose.",
+                currentFolderId: currentFolderId,
+                folders: folders,
+                headingTitle: "Record into",
+                unfiledHint: "Records without a folder",
+                onPick: { filing in
+                    onPickFolder?(filing)
+                },
+                onNewFolder: nil
+            )
+            .environment(\.murmurTheme, theme)
+        }
     }
 
     private var middle: some View {
@@ -209,12 +227,33 @@ struct RecordingView: View {
                 .foregroundStyle(ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text(folderName ?? "No folder")
-                .murmurText(.cardMeta)
-                .foregroundStyle(quiet)
-                .lineLimit(1)
-                .frame(minHeight: 32, alignment: .center)
+            if onPickFolder != nil {
+                Button {
+                    isChoosingFolder = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(folderName ?? "No folder")
+                            .murmurText(.cardMeta)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(quiet)
+                    .frame(minHeight: 44, alignment: .center)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .accessibilityLabel(folderName.map { "Recording into \($0)" } ?? "Not in a folder")
+                .accessibilityHint("Choose a folder for this recording")
+            } else {
+                Text(folderName ?? "No folder")
+                    .murmurText(.cardMeta)
+                    .foregroundStyle(quiet)
+                    .lineLimit(1)
+                    .frame(minHeight: 32, alignment: .center)
+                    .accessibilityLabel(folderName.map { "Recording into \($0)" } ?? "Not in a folder")
+            }
 
             Text(Self.timeString(recorder.elapsed))
                 .murmurText(.timer)
