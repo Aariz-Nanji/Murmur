@@ -23,6 +23,8 @@ private actor FakeDrive: DriveExporting {
     var connectionAfterTrip: GoogleConnection?
 
     private(set) var calls: [String] = []
+    /// `driveFolders()` and `mappings()` throw: a read that fails after reconnecting.
+    var failsFolderReads = false
     private(set) var startedRequests: [ExportRequest] = []
     private(set) var createdFolders: [(name: String, parent: String, mapFolderId: String?)] = []
 
@@ -102,6 +104,7 @@ private actor FakeDrive: DriveExporting {
 
     func driveFolders() async throws -> [DriveFolderRef] {
         calls.append("folders")
+        if failsFolderReads { throw APIError.rejected("unavailable") }
         return folders
     }
 
@@ -120,6 +123,7 @@ private actor FakeDrive: DriveExporting {
 
     func mappings() async throws -> [FolderMapping] {
         calls.append("mappings")
+        if failsFolderReads { throw APIError.rejected("unavailable") }
         return pairs
     }
 
@@ -338,6 +342,76 @@ final class DriveSettingsModelTests: XCTestCase {
         XCTAssertTrue(model.mappings.isEmpty)
         let calls = await old.calls
         XCTAssertEqual(calls, ["connection"], "the stale refresh must not go on to read folders")
+    }
+
+    /// Everything the model holds was read with this Mac's device key. When the key goes away
+    /// (the Mac is disconnected), all of it goes too and the old export stops being followed, so
+    /// reconnecting starts clean: the new account's run is found, and pairings from before do
+    /// not come back when its reads fail.
+    func testDisconnectingTheMacForgetsTheAccountAndReconnectingStartsClean() async throws {
+        let old = FakeDrive()
+        await old.seed(connection: Self.connection())
+        await old.seedFolders([Self.notes])
+        await old.seedPairs([FolderMapping(folderId: "f_math", folderName: "MATH 2010", driveFolder: Self.notes)])
+        // Still running whenever it is asked, so its follower would poll for ever.
+        let oldRun = Self.run("r_old", status: .running, counts: Self.counts(total: 10, done: 2), active: true)
+        await old.seedActive([oldRun])
+        await old.seedRun(ExportRunDetail(run: oldRun, items: []))
+
+        var current: FakeDrive? = old
+        let model = DriveSettingsModel(
+            api: { current },
+            library: { FakeLibrary(folders: [Self.math]) },
+            authenticate: { _, _ in nil },
+            makeDriver: { ExportProgressDriver(api: $0, sleep: { _ in try await Task.sleep(for: .milliseconds(5)) }) }
+        )
+        await model.refresh()
+        XCTAssertEqual(model.progress?.counts.total, 10)
+        XCTAssertFalse(model.mappings.isEmpty)
+        XCTAssertFalse(model.driveFolders.isEmpty)
+        XCTAssertFalse(model.murmurFolders.isEmpty)
+
+        // Disconnect this Mac.
+        current = nil
+        await model.refresh()
+        XCTAssertEqual(model.connection, .notEnrolled)
+        XCTAssertNil(model.progress)
+        XCTAssertNil(model.sidebarFooter)
+        XCTAssertEqual(model.singleExport, .idle)
+        XCTAssertTrue(model.mappings.isEmpty)
+        XCTAssertTrue(model.driveFolders.isEmpty)
+        XCTAssertTrue(model.murmurFolders.isEmpty)
+
+        // The old export's follower has stopped asking with the old key.
+        try await Task.sleep(for: .milliseconds(30))
+        let before = await old.calls.count
+        try await Task.sleep(for: .milliseconds(60))
+        let after = await old.calls.count
+        XCTAssertEqual(before, after, "the old follower is still polling")
+
+        // Reconnect, to an account whose folder reads fail and which has its own run going.
+        let new = FakeDrive()
+        await new.seed(connection: Self.connection())
+        await new.seedFailingFolderReads()
+        let newRun = Self.run("r_new", status: .running, counts: Self.counts(total: 7, done: 1), active: true)
+        await new.seedActive([newRun])
+        await new.seedRun(ExportRunDetail(run: Self.run("r_new", counts: Self.counts(total: 7, done: 7)), items: []))
+        current = new
+        await model.refresh()
+
+        XCTAssertTrue(model.mappings.isEmpty, "pairings from before the disconnect came back")
+        XCTAssertTrue(model.driveFolders.isEmpty)
+        XCTAssertNil(model.mapping(for: "f_math"))
+        guard model.progress?.counts.total == 7 else {
+            // Settling would wait on the old follower for ever.
+            return XCTFail("the new account's run was not discovered: \(String(describing: model.progress))")
+        }
+        await model.settle()
+        XCTAssertEqual(model.progress?.counts.done, 7)
+        let newCalls = await new.calls
+        XCTAssertTrue(newCalls.contains("export:r_new"))
+        let oldCalls = await old.calls
+        XCTAssertFalse(oldCalls.contains("export:r_new"))
     }
 
     func testNoConnectionIsNotConnected() async {
@@ -725,4 +799,6 @@ final class DriveSettingsModelTests: XCTestCase {
 
 private extension FakeDrive {
     func seedActive(_ runs: [ExportRunSummary]) { active = runs }
+    func seedFolders(_ folders: [DriveFolderRef]) { self.folders = folders }
+    func seedFailingFolderReads() { failsFolderReads = true }
 }

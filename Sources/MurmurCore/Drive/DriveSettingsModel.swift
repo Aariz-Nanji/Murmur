@@ -157,6 +157,9 @@ public final class DriveSettingsModel {
     @ObservationIgnored private var activeBulkRunId: String?
     /// Counts `refresh()` calls, so a reply from an older one is dropped. See `refresh()`.
     @ObservationIgnored private var refreshGeneration = 0
+    /// Moves on each time this Mac's device key goes away (`forgetAccount()`), so an answer read
+    /// with the key from before is dropped. See `sameAccount()`.
+    @ObservationIgnored private var accountEpoch = 0
 
     public init(
         api: @escaping @MainActor () -> (any DriveExporting)?,
@@ -187,10 +190,10 @@ public final class DriveSettingsModel {
     public func refresh() async {
         refreshGeneration += 1
         let generation = refreshGeneration
-        let isCurrent = { [weak self] in self?.refreshGeneration == generation }
+        let sameAccount = sameAccount()
+        let isCurrent = { [weak self] in self?.refreshGeneration == generation && sameAccount() }
         guard let api = api() else {
-            connection = .notEnrolled
-            driver = nil
+            forgetAccount()
             return
         }
         if connection.googleConnection == nil { connection = .loading }
@@ -215,11 +218,11 @@ public final class DriveSettingsModel {
     public func resumeActiveExports() async {
         guard let api = api() else { return }
         guard progress == nil || progress?.isActive == false else { return }
-        await resumeActiveRun(api)
+        await resumeActiveRun(api, isCurrent: sameAccount())
     }
 
     private func readConnection(
-        _ api: any DriveExporting, isCurrent: () -> Bool = { true }
+        _ api: any DriveExporting, isCurrent: () -> Bool
     ) async throws {
         let answer = try await api.googleConnection()
         guard isCurrent() else { return }
@@ -236,7 +239,7 @@ public final class DriveSettingsModel {
     }
 
     private func readFoldersAndMappings(
-        _ api: any DriveExporting, isCurrent: () -> Bool = { true }
+        _ api: any DriveExporting, isCurrent: () -> Bool
     ) async {
         // Each read lands on its own, as in `LibraryModel.load()`: a pairing list that fails must
         // not blank the folder list beside it.
@@ -248,7 +251,7 @@ public final class DriveSettingsModel {
     }
 
     private func resumeActiveRun(
-        _ api: any DriveExporting, isCurrent: () -> Bool = { true }
+        _ api: any DriveExporting, isCurrent: () -> Bool
     ) async {
         guard let runs = try? await api.activeExports(), isCurrent(),
               let run = runs.first(where: { $0.kind == .bulk && $0.isActive })
@@ -266,14 +269,21 @@ public final class DriveSettingsModel {
     public func connect() async {
         guard let api = begin() else { return }
         defer { isWorking = false }
-        guard await trip(api, start: { try await api.startGoogleConnect() }) != nil else { return }
-        do { try await readConnection(api) } catch { land(error); return }
-        await readFoldersAndMappings(api)
+        let isCurrent = sameAccount()
+        guard await trip(api, isCurrent: isCurrent, start: { try await api.startGoogleConnect() }) != nil
+        else { return }
+        do { try await readConnection(api, isCurrent: isCurrent) } catch {
+            if isCurrent() { land(error) }
+            return
+        }
+        guard isCurrent() else { return }
+        await readFoldersAndMappings(api, isCurrent: isCurrent)
+        guard isCurrent() else { return }
         // A paused run being followed carries on by itself: the driver keeps polling it, and
         // starts draining again when the server moves it back to running. Only a paused run
         // nobody is following yet needs picking up.
         if progress?.isActive != true {
-            await resumeActiveRun(api)
+            await resumeActiveRun(api, isCurrent: isCurrent)
         }
     }
 
@@ -281,12 +291,14 @@ public final class DriveSettingsModel {
     public func disconnect() async {
         guard let api = begin() else { return }
         defer { isWorking = false }
+        let isCurrent = sameAccount()
         do {
             _ = try await api.disconnectGoogle()
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
             return
         }
+        guard isCurrent() else { return }
         stopFollowing()
         progress = nil
         singleExport = .idle
@@ -301,9 +313,10 @@ public final class DriveSettingsModel {
     public func chooseDefaultFolder() async {
         guard let api = begin() else { return }
         defer { isWorking = false }
-        guard await trip(api, start: { try await api.startPicker(target: .defaultFolder) }) != nil
+        let isCurrent = sameAccount()
+        guard await trip(api, isCurrent: isCurrent, start: { try await api.startPicker(target: .defaultFolder) }) != nil
         else { return }
-        await reread(api)
+        await reread(api, isCurrent: isCurrent)
     }
 
     /// "Make a “Murmur” folder in My Drive".
@@ -314,15 +327,18 @@ public final class DriveSettingsModel {
     public func makeMurmurFolder() async {
         guard let api = begin() else { return }
         defer { isWorking = false }
+        let isCurrent = sameAccount()
         do {
             let folder = try await api.createDriveFolder(
                 name: DriveExportText.murmurFolderName, parent: DriveFolderRef.myDriveParent,
                 requestId: UUID(), mapFolderId: nil
             )
-            connection = .connected(try await api.setDefaultFolder(ref: folder.id))
-            if let folders = try? await api.driveFolders() { driveFolders = folders }
+            let changed = try await api.setDefaultFolder(ref: folder.id)
+            guard isCurrent() else { return }
+            connection = .connected(changed)
+            if let folders = try? await api.driveFolders(), isCurrent() { driveFolders = folders }
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -330,10 +346,12 @@ public final class DriveSettingsModel {
     public func setDefaultFolder(_ folder: DriveFolderRef) async {
         guard let api = begin() else { return }
         defer { isWorking = false }
+        let isCurrent = sameAccount()
         do {
-            connection = .connected(try await api.setDefaultFolder(ref: folder.id))
+            let changed = try await api.setDefaultFolder(ref: folder.id)
+            if isCurrent() { connection = .connected(changed) }
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -343,20 +361,22 @@ public final class DriveSettingsModel {
     public func pickMapping(folderId: String) async {
         guard let api = begin() else { return }
         defer { isWorking = false }
-        guard await trip(api, start: { try await api.startPicker(target: .mapping(folderId: folderId)) }) != nil
+        let isCurrent = sameAccount()
+        guard await trip(api, isCurrent: isCurrent, start: { try await api.startPicker(target: .mapping(folderId: folderId)) }) != nil
         else { return }
-        await reread(api)
+        await reread(api, isCurrent: isCurrent)
     }
 
     /// Pair with a Drive folder Murmur already knows.
     public func setMapping(folderId: String, to folder: DriveFolderRef) async {
         guard let api = begin() else { return }
         defer { isWorking = false }
+        let isCurrent = sameAccount()
         do {
             _ = try await api.setMapping(folderId: folderId, ref: folder.id)
-            if let pairs = try? await api.mappings() { mappings = pairs }
+            if let pairs = try? await api.mappings(), isCurrent() { mappings = pairs }
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -365,6 +385,7 @@ public final class DriveSettingsModel {
     public func createMapping(folderId: String, name: String, parent: DriveFolderRef? = nil) async {
         guard let api = begin() else { return }
         defer { isWorking = false }
+        let isCurrent = sameAccount()
         guard let parentId = parent?.id ?? defaultFolder?.id else {
             notice = DriveExportText.message(for: .noDefaultFolder)
             return
@@ -373,9 +394,9 @@ public final class DriveSettingsModel {
             _ = try await api.createDriveFolder(
                 name: name, parent: parentId, requestId: UUID(), mapFolderId: folderId
             )
-            await readFoldersAndMappings(api)
+            await readFoldersAndMappings(api, isCurrent: isCurrent)
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -383,11 +404,12 @@ public final class DriveSettingsModel {
     public func removeMapping(folderId: String) async {
         guard let api = begin() else { return }
         defer { isWorking = false }
+        let isCurrent = sameAccount()
         do {
             _ = try await api.removeMapping(folderId: folderId)
-            mappings.removeAll { $0.folderId == folderId }
+            if isCurrent() { mappings.removeAll { $0.folderId == folderId } }
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -398,10 +420,11 @@ public final class DriveSettingsModel {
     public func pickDestination() async -> DriveFolderRef? {
         guard let api = begin() else { return nil }
         defer { isWorking = false }
-        guard let result = await trip(api, start: { try await api.startPicker(target: .destination) })
+        let isCurrent = sameAccount()
+        guard let result = await trip(api, isCurrent: isCurrent, start: { try await api.startPicker(target: .destination) })
         else { return nil }
-        if let folders = try? await api.driveFolders() { driveFolders = folders }
-        return result.folders.first
+        if let folders = try? await api.driveFolders(), isCurrent() { driveFolders = folders }
+        return isCurrent() ? result.folders.first : nil
     }
 
     // MARK: - Exporting everything
@@ -418,26 +441,31 @@ public final class DriveSettingsModel {
             mode: mode, destination: destination?.id,
             unmapped: mode == .map ? unmapped : nil, includeTranscript: includeTranscript
         )
+        let isCurrent = sameAccount()
         do {
             let run = try await api.startExport(request)
+            guard isCurrent() else { return }
             runForItem = [:]
             progress = Self.progress(from: run, scope: .all)
             follow(runId: run.id)
         } catch DriveAPIError.conflict(.exportInProgress, let runId?) {
+            guard isCurrent() else { return }
             await open(runId: runId, api: api)
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
     private func open(runId: String, api: any DriveExporting) async {
+        let isCurrent = sameAccount()
         do {
             let detail = try await api.export(id: runId, items: .failed)
+            guard isCurrent() else { return }
             runForItem = [:]
             progress = Self.progress(from: detail.run, scope: .all, items: detail.items)
             follow(runId: runId)
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -445,9 +473,11 @@ public final class DriveSettingsModel {
     public func retryFailed() async {
         guard let api = begin(), let current = progress else { return }
         defer { isWorking = false }
+        let isCurrent = sameAccount()
         do {
             if case .all = current.scope, let runId = activeBulkRunId {
                 let run = try await api.retryExport(id: runId)
+                guard isCurrent() else { return }
                 progress = Self.progress(from: run, scope: .all)
                 follow(runId: runId)
             } else if case .folder(let name) = current.scope {
@@ -457,6 +487,7 @@ public final class DriveSettingsModel {
                     _ = try await api.retryExport(id: runId)
                     retried.append(runId)
                 }
+                guard isCurrent() else { return }
                 var next = current
                 next.failed = []
                 next.isActive = true
@@ -466,7 +497,7 @@ public final class DriveSettingsModel {
                 runFolderBatch(name: name, runIds: retried, api: api)
             }
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -480,11 +511,13 @@ public final class DriveSettingsModel {
             progress?.status = .cancelled
             return
         }
+        let isCurrent = sameAccount()
         do {
             let run = try await api.cancelExport(id: runId)
+            guard isCurrent() else { return }
             progress = Self.progress(from: run, scope: .all, items: progress?.failed ?? [])
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
         }
     }
 
@@ -511,14 +544,16 @@ public final class DriveSettingsModel {
             notice = LibraryModel.notConnected
             return
         }
+        let isCurrent = sameAccount()
         let lectures: [CaptureSummary]
         do {
             lectures = try await reader.listCaptures(in: .folder(folder.id))
                 .filter { $0.type != .dictation }
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
             return
         }
+        guard isCurrent() else { return }
         let zero = ExportRunSummary.Counts(
             total: lectures.count, pending: lectures.count, running: 0, done: 0, unchanged: 0,
             skipped: 0, failed: 0
@@ -541,11 +576,14 @@ public final class DriveSettingsModel {
                 )
                 do {
                     let run = try await api.startExport(request)
+                    guard !Task.isCancelled else { return }
                     await self.runOne(runId: run.id, api: api)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     self.recordFolderFailure(lecture: lecture, error: error)
                 }
             }
+            guard !Task.isCancelled else { return }
             self?.finishFolderBatch()
         }
     }
@@ -558,6 +596,7 @@ public final class DriveSettingsModel {
                 guard let self, !Task.isCancelled else { return }
                 await self.runOne(runId: runId, api: api)
             }
+            guard !Task.isCancelled else { return }
             self?.finishFolderBatch()
         }
     }
@@ -567,7 +606,7 @@ public final class DriveSettingsModel {
         let driver = driver(for: api)
         for await _ in await driver.follow(runId: runId) {}
         guard !Task.isCancelled else { return }
-        guard let detail = try? await api.export(id: runId, items: .all) else { return }
+        guard let detail = try? await api.export(id: runId, items: .all), !Task.isCancelled else { return }
         guard var current = progress else { return }
         for item in detail.items {
             runForItem[item.id] = runId
@@ -628,11 +667,13 @@ public final class DriveSettingsModel {
         guard let api = begin() else { return }
         defer { isWorking = false }
         singleTask?.cancel()
+        let isCurrent = sameAccount()
         do {
             let run = try await api.startExport(.single(
                 captureId: captureId, destination: destination?.id,
                 includeTranscript: includeTranscript
             ))
+            guard isCurrent() else { return }
             singleExport = .running(run)
             let driver = driver(for: api)
             singleTask = Task { [weak self] in
@@ -643,6 +684,7 @@ public final class DriveSettingsModel {
                 guard let self, !Task.isCancelled else { return }
                 do {
                     let detail = try await api.export(id: run.id, items: .all)
+                    guard !Task.isCancelled else { return }
                     if let error = detail.run.error {
                         self.singleExport = .failed(DriveExportText.display(error))
                     } else if let item = detail.items.first, let error = item.error,
@@ -652,11 +694,12 @@ public final class DriveSettingsModel {
                         self.singleExport = .finished(detail.items.first)
                     }
                 } catch {
+                    guard !Task.isCancelled else { return }
                     self.singleExport = .failed(Self.sentence(for: error))
                 }
             }
         } catch {
-            singleExport = .failed(Self.sentence(for: error))
+            if isCurrent() { singleExport = .failed(Self.sentence(for: error)) }
         }
     }
 
@@ -682,7 +725,7 @@ public final class DriveSettingsModel {
             }
             guard let self, !Task.isCancelled else { return }
             // The end of a run is when its lists are worth reading: every item has an answer.
-            if let detail = try? await api.export(id: runId, items: .all) {
+            if let detail = try? await api.export(id: runId, items: .all), !Task.isCancelled {
                 self.progress = Self.progress(from: detail.run, scope: .all, items: detail.items)
             }
         }
@@ -714,7 +757,7 @@ public final class DriveSettingsModel {
         guard !isWorking else { return nil }
         notice = nil
         guard let api = api() else {
-            connection = .notEnrolled
+            forgetAccount()
             return nil
         }
         isWorking = true
@@ -726,23 +769,27 @@ public final class DriveSettingsModel {
     /// Answers the session only when it ended `ok`. A trip the person closed is not a failure and
     /// says nothing; one that ended in an error lands its sentence in `notice`.
     private func trip(
-        _ api: any DriveExporting, start: () async throws -> GoogleAuthStart
+        _ api: any DriveExporting, isCurrent: () -> Bool,
+        start: () async throws -> GoogleAuthStart
     ) async -> GoogleSessionResult? {
         let begun: GoogleAuthStart
         do {
             begun = try await start()
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
             return nil
         }
+        guard isCurrent() else { return nil }
         _ = await authenticate(begun.authorizeUrl, begun.callbackScheme)
+        guard isCurrent() else { return nil }
         let session: GoogleSessionResult
         do {
             session = try await api.googleSession(id: begun.sessionId)
         } catch {
-            land(error)
+            if isCurrent() { land(error) }
             return nil
         }
+        guard isCurrent() else { return nil }
         switch session.status {
         case .ok:
             return session
@@ -756,9 +803,44 @@ public final class DriveSettingsModel {
         }
     }
 
-    private func reread(_ api: any DriveExporting) async {
-        do { try await readConnection(api) } catch { land(error); return }
-        await readFoldersAndMappings(api)
+    private func reread(_ api: any DriveExporting, isCurrent: () -> Bool) async {
+        do { try await readConnection(api, isCurrent: isCurrent) } catch {
+            if isCurrent() { land(error) }
+            return
+        }
+        guard isCurrent() else { return }
+        await readFoldersAndMappings(api, isCurrent: isCurrent)
+    }
+
+    /// This Mac's device key has gone (the Mac was disconnected): everything read with it goes
+    /// too. Followers of its exports stop, the driver built on its client is dropped, and the
+    /// account, folders, pairings, progress and single export are cleared, so a later enrolment
+    /// starts clean and finds its own active run. Answers still in flight for the old key are
+    /// dropped by `sameAccount()`.
+    private func forgetAccount() {
+        accountEpoch += 1
+        stopFollowing()
+        singleTask?.cancel()
+        singleTask = nil
+        // Cancelling a follower ends its stream, not the driver's poll loops: stop those too.
+        if let driver { Task { await driver.stopAll() } }
+        driver = nil
+        connection = .notEnrolled
+        driveFolders = []
+        mappings = []
+        murmurFolders = []
+        progress = nil
+        singleExport = .idle
+        runForItem = [:]
+        activeBulkRunId = nil
+        if librarySheet == .progress { librarySheet = nil }
+    }
+
+    /// A check that answers true while this Mac still has the device key it had when it was
+    /// made, for an answer that arrives after an `await`.
+    private func sameAccount() -> () -> Bool {
+        let epoch = accountEpoch
+        return { [weak self] in self?.accountEpoch == epoch }
     }
 
     /// Put an error where it belongs: the not-configured and needs-reconnect states are states
