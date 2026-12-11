@@ -84,4 +84,37 @@ final class DriveStopLogicTests: XCTestCase {
         XCTAssertTrue(DriveStopLogic.accepts(incomingIsActive: false, stoppedHere: true))
         XCTAssertTrue(DriveStopLogic.accepts(incomingIsActive: true, stoppedHere: false))
     }
+
+    /// The bug: any recorded outcome refused later active polls, so a Stop that failed or didn't
+    /// take froze the progress while the run kept going.
+    func testOnlyAConfirmedCancelSuppressesActivePolls() {
+        XCTAssertTrue(DriveStopLogic.suppressesActivePolls(isStopping: true, outcome: nil))
+        XCTAssertTrue(DriveStopLogic.suppressesActivePolls(isStopping: false, outcome: .stopped))
+        XCTAssertTrue(DriveStopLogic.suppressesActivePolls(isStopping: false, outcome: .stillWriting(1)))
+        XCTAssertFalse(DriveStopLogic.suppressesActivePolls(isStopping: false, outcome: .notStopped))
+        XCTAssertFalse(DriveStopLogic.suppressesActivePolls(isStopping: false, outcome: .endedFirst))
+        XCTAssertFalse(DriveStopLogic.suppressesActivePolls(isStopping: false, outcome: nil))
+    }
+
+    /// A failed Stop: the cancel request threw while the run was still running. The next poll,
+    /// still active, must be shown.
+    func testAFailedStopLetsTheNextActivePollThrough() {
+        let lastKnown = Snap(status: "running", isActive: true, running: 1)
+        let outcome = DriveStopLogic.settlement(of: lastKnown)
+        XCTAssertEqual(outcome, .notStopped)
+        let suppress = DriveStopLogic.suppressesActivePolls(isStopping: false, outcome: outcome)
+        XCTAssertTrue(DriveStopLogic.accepts(incomingIsActive: true, stoppedHere: suppress))
+    }
+
+    /// The server skips a lecture with no notes while it is transcribing, syncing or generating,
+    /// even when a transcript exists (backend run.ts, NOTES_IN_PROGRESS).
+    func testTranscriptOnlyExportWaitsWhileTheLectureIsInProgress() {
+        for status in ["transcribing", "syncing", "generating"] {
+            XCTAssertFalse(LectureExportRule.canExport(hasNotes: false, hasTranscript: true, status: status), status)
+            XCTAssertTrue(LectureExportRule.canExport(hasNotes: true, hasTranscript: true, status: status), status)
+        }
+        XCTAssertTrue(LectureExportRule.canExport(hasNotes: false, hasTranscript: true, status: "transcript_only"))
+        XCTAssertTrue(LectureExportRule.canExport(hasNotes: false, hasTranscript: true, status: "failed"))
+        XCTAssertFalse(LectureExportRule.canExport(hasNotes: false, hasTranscript: false, status: "ready"))
+    }
 }

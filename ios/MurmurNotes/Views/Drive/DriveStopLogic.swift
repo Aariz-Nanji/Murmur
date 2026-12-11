@@ -85,6 +85,17 @@ enum DriveStopLogic {
         !(stoppedHere && incomingIsActive)
     }
 
+    /// Whether this phone knows the run is stopped: a Stop in flight, or one the server confirmed
+    /// as cancelled. A Stop that failed or didn't take (`notStopped`), or a run that ended on its
+    /// own, proves nothing, so later polls showing it still going are believed.
+    static func suppressesActivePolls(isStopping: Bool, outcome: Settlement?) -> Bool {
+        if isStopping { return true }
+        switch outcome {
+        case .stopped, .stillWriting: return true
+        case .notStopped, .endedFirst, nil: return false
+        }
+    }
+
     // MARK: - Words
 
     static let stopping = "Stopping…"
@@ -104,5 +115,20 @@ enum DriveStopLogic {
         case .notStopped:
             return "The export didn’t stop. Try Stop again."
         }
+    }
+}
+
+/// Whether "Export to Google Drive" can do anything for one lecture.
+///
+/// Mirrors the server (backend `advanceItem`): a lecture with notes always exports; one with
+/// only a transcript exports its transcript, except while it is transcribing, syncing or
+/// generating, when the server skips it as "notes not ready". `status` is the capture's wire
+/// string.
+enum LectureExportRule {
+    static let notesInProgress: Set<String> = ["transcribing", "syncing", "generating"]
+
+    static func canExport(hasNotes: Bool, hasTranscript: Bool, status: String) -> Bool {
+        if hasNotes { return true }
+        return hasTranscript && !notesInProgress.contains(status)
     }
 }

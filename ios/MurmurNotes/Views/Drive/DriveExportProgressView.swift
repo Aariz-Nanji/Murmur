@@ -171,6 +171,10 @@ struct DriveExportProgressView: View {
     @ViewBuilder
     private func stopButton(_ run: ExportRunSummary) -> some View {
         if DriveStopLogic.isCancellable(status: run.status.rawValue, isActive: run.isActive) {
+            // A Stop that didn't take: the run is still going, and says so above the button.
+            if stopOutcome == .notStopped, let line = DriveStopLogic.line(for: .notStopped) {
+                GroupFootnote(line)
+            }
             WideQuietButton(
                 title: DriveExportText.stopExport, systemImage: "stop.fill", isDisabled: isStopping
             ) {

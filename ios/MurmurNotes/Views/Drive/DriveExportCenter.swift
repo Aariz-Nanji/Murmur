@@ -410,7 +410,11 @@ final class DriveExportCenter {
 
     private func publish(_ run: ExportRunSummary) {
         // A poll that left before the cancel can answer after it, still "running".
-        let stoppedHere = stopping.contains(run.id) || stopOutcomes[run.id] != nil
+        // Only a Stop in flight or one the server confirmed: after a failed or ineffective Stop the
+        // run is still going, and its polls must keep the progress moving.
+        let stoppedHere = DriveStopLogic.suppressesActivePolls(
+            isStopping: stopping.contains(run.id), outcome: stopOutcomes[run.id]
+        )
         guard DriveStopLogic.accepts(incomingIsActive: run.isActive, stoppedHere: stoppedHere) else { return }
         runs[run.id] = run
         if run.kind == .bulk {
