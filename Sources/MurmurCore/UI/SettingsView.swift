@@ -710,14 +710,32 @@ private struct DownloadBar: View {
 
 // MARK: - Sync & Drive
 
+/// "Connect this Mac" and Drive on one tab. The Drive section stays mounted while the Mac is
+/// connected or disconnected above it, so it is told the enrolment rather than reading it once:
+/// it refreshes when the enrolment changes and never draws an account from before the change.
 private struct SyncAndDriveSettingsTab: View {
     @Bindable var state: AppState
     @Bindable var drive: DriveSettingsModel
-    var enrolled: Bool?
+    /// Given only by the design snapshots; see `AccountSettingsTab.init`.
+    let enrolledOverride: Bool?
+    @State private var isEnrolled: Bool
+
+    init(state: AppState, drive: DriveSettingsModel, enrolled: Bool?) {
+        self.state = state
+        self.drive = drive
+        enrolledOverride = enrolled
+        _isEnrolled = State(initialValue: enrolled ?? MacEnrolment.isEnrolled)
+    }
 
     var body: some View {
-        AccountSettingsTab(state: state, enrolled: enrolled, showsWhereItGoes: false)
-        DriveSettingsTab(model: drive, embeddedInSyncTab: true)
+        AccountSettingsTab(
+            state: state, enrolled: enrolledOverride, showsWhereItGoes: false,
+            onEnrolmentChange: { isEnrolled = $0 }
+        )
+        DriveSettingsTab(
+            model: drive, embeddedInSyncTab: true,
+            isEnrolled: enrolledOverride == nil ? isEnrolled : nil
+        )
         WhereItGoesGroup()
     }
 }
@@ -741,14 +759,20 @@ struct AccountSettingsTab: View {
     @State private var isEnrolled: Bool
     private let readsOutbox: Bool
     private let showsWhereItGoes: Bool
+    /// Told after this tab connects or disconnects the Mac, so a section beside it can follow.
+    private let onEnrolmentChange: (Bool) -> Void
 
     /// `enrolled` is given only by the design snapshots, which must not read the Keychain: with
     /// it set, neither the enrolment nor the outbox is looked up.
-    init(state: AppState, enrolled: Bool? = nil, showsWhereItGoes: Bool = true) {
+    init(
+        state: AppState, enrolled: Bool? = nil, showsWhereItGoes: Bool = true,
+        onEnrolmentChange: @escaping (Bool) -> Void = { _ in }
+    ) {
         self.state = state
         _isEnrolled = State(initialValue: enrolled ?? MacEnrolment.isEnrolled)
         readsOutbox = enrolled == nil
         self.showsWhereItGoes = showsWhereItGoes
+        self.onEnrolmentChange = onEnrolmentChange
     }
 
     var body: some View {
@@ -848,6 +872,7 @@ struct AccountSettingsTab: View {
                 Button("Disconnect", role: .destructive) {
                     state.disconnectFromServer()
                     isEnrolled = false
+                    onEnrolmentChange(false)
                 }
             } message: {
                 Text(verbatim: "Recordings made afterwards wait on this Mac until it is connected again. Reconnecting needs your setup key.")
@@ -883,6 +908,7 @@ struct AccountSettingsTab: View {
                 // user can correct a typo rather than retype the whole thing.
                 bootstrapSecret = ""
                 isEnrolled = true
+                onEnrolmentChange(true)
                 // Classes recorded before this Mac was connected are on disk with no outbox entry.
                 // Now that there is somewhere durable to put them, go and find them.
                 state.connectedToServer()

@@ -12,6 +12,10 @@ import SwiftUI
 struct DriveSettingsTab: View {
     @Bindable var model: DriveSettingsModel
     var embeddedInSyncTab = false
+    /// This Mac's enrolment, from the Sync & Drive tab, which connects and disconnects the Mac
+    /// while this section stays mounted. Nil (the design snapshots, the old standalone tab) draws
+    /// the model as it is.
+    var isEnrolled: Bool? = nil
 
     @State private var confirmsDisconnect = false
     @State private var sheet: Sheet?
@@ -26,7 +30,7 @@ struct DriveSettingsTab: View {
         Group {
             accountGroup
 
-            if let connection = model.connection.googleConnection {
+            if let connection = connection.googleConnection {
                 defaultFolderGroup(connection)
                 if let folder = connection.defaultFolder {
                     SettingsGroup(DriveExportText.foldersInDrive) {
@@ -42,7 +46,9 @@ struct DriveSettingsTab: View {
                 }
             }
         }
-        .task { await model.refresh() }
+        // Keyed on the enrolment so the section asks again after "Connect this Mac" or
+        // "Disconnect this Mac" above it, instead of keeping the answer from when it appeared.
+        .task(id: isEnrolled) { await model.refresh() }
         .confirmationDialog(
             DriveExportText.disconnectConfirmationTitle, isPresented: $confirmsDisconnect
         ) {
@@ -65,7 +71,7 @@ struct DriveSettingsTab: View {
     @ViewBuilder
     private var accountGroup: some View {
         SettingsGroup(DriveExportText.googleAccountSection, footnote: accountFootnote) {
-            switch model.connection {
+            switch connection {
             case .unknown, .loading:
                 note(DriveExportText.checkingDriveVisible)
             case .notEnrolled:
@@ -112,9 +118,14 @@ struct DriveSettingsTab: View {
         }
     }
 
+    /// What to draw: the model's connection, except where it is stale for this Mac's enrolment.
+    private var connection: DriveSettingsModel.Connection {
+        DriveSettingsPresentation.connection(model.connection, isEnrolled: isEnrolled)
+    }
+
     /// The privacy footnote, under the states where an account can be or is connected.
     private var accountFootnote: String? {
-        switch model.connection {
+        switch connection {
         case .notConnected, .connected, .needsReconnect: return DriveExportText.privacyFootnote
         case .unknown, .loading, .notEnrolled, .notConfigured, .failed: return nil
         }
@@ -297,5 +308,27 @@ private struct DriveFolderRow: View {
             })
         }
         return items
+    }
+}
+
+
+/// What the Drive section draws for this Mac's enrolment. The model is shared with the Library
+/// window and its replies can land after the enrolment has changed, so its connection is only
+/// trusted when it agrees with the enrolment the Sync & Drive tab knows.
+enum DriveSettingsPresentation {
+    static func connection(
+        _ connection: DriveSettingsModel.Connection, isEnrolled: Bool?
+    ) -> DriveSettingsModel.Connection {
+        switch isEnrolled {
+        case nil:
+            return connection
+        case false?:
+            // Disconnected: an account read with the old device key is stale.
+            return .notEnrolled
+        case true?:
+            // Just connected: "not enrolled" is from before; the keyed refresh is on its way.
+            if case .notEnrolled = connection { return .loading }
+            return connection
+        }
     }
 }

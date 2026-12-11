@@ -1,6 +1,7 @@
 import CoreGraphics
 import XCTest
 @testable import MurmurCore
+@testable import MurmurKit
 
 /// Unit tests for the Settings window's tab consolidation, custom shortcut validation, and
 /// dictation mode guardrails (`SettingsView.swift`).
@@ -132,5 +133,45 @@ final class SettingsViewTests: XCTestCase {
                 "modifiers \(modifiers)"
             )
         }
+    }
+
+    // MARK: - Drive section follows this Mac's enrolment
+
+    private static let account = GoogleConnection(
+        status: .active, email: "student@example.com", connectedAt: Date(timeIntervalSince1970: 0),
+        defaultFolder: nil
+    )
+
+    /// The Drive section stays mounted under "Connect this Mac" in Sync & Drive. After the Mac is
+    /// disconnected, the shared model can still hold the old account (or a reply that lands
+    /// late); the section must draw "not enrolled", not that account.
+    func testDriveSectionShowsNotEnrolledOnceTheMacIsDisconnected() {
+        XCTAssertEqual(
+            DriveSettingsPresentation.connection(.connected(Self.account), isEnrolled: false),
+            .notEnrolled
+        )
+        XCTAssertEqual(
+            DriveSettingsPresentation.connection(.needsReconnect(Self.account), isEnrolled: false),
+            .notEnrolled
+        )
+    }
+
+    /// Just enrolled: a "not enrolled" answer from before is stale, so the section shows it is
+    /// checking until the refresh tied to the new enrolment answers.
+    func testDriveSectionDiscardsNotEnrolledOnceTheMacIsConnected() {
+        XCTAssertEqual(DriveSettingsPresentation.connection(.notEnrolled, isEnrolled: true), .loading)
+        XCTAssertEqual(
+            DriveSettingsPresentation.connection(.connected(Self.account), isEnrolled: true),
+            .connected(Self.account)
+        )
+    }
+
+    /// The design snapshots pass no enrolment; the model is drawn as it is.
+    func testDriveSectionWithUnknownEnrolmentDrawsTheModel() {
+        XCTAssertEqual(DriveSettingsPresentation.connection(.notEnrolled, isEnrolled: nil), .notEnrolled)
+        XCTAssertEqual(
+            DriveSettingsPresentation.connection(.connected(Self.account), isEnrolled: nil),
+            .connected(Self.account)
+        )
     }
 }
