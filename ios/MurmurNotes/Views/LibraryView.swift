@@ -133,9 +133,13 @@ struct LibraryView: View {
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
-    /// Settled capture states the user has already seen, backing the 10pt "New" dot.
-    @State private var seenStates: [String: String] = SeenCaptureStore.load()
-    @State private var hasSeededSeenStates: Bool = SeenCaptureStore.isSeeded()
+    /// Which lectures changed since they were last opened, backing the 10pt "New" dot. See
+    /// `NewNotesTracker`.
+    @State private var newNotes = NewNotesStore.load()
+    /// Which reload may publish. One that finishes after a newer one began is dropped.
+    @State private var reloadGate = ReloadGeneration()
+    /// The server's last rows for each filter, shown when it cannot be asked.
+    @State private var serverRows = FilteredRowCache<FolderFilter, CaptureSummary>()
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -284,6 +288,12 @@ struct LibraryView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, hasLoadedOnce else { return }
+            Task { await refresh() }
+        }
+        // Back online: offline reloads skip the server, so nothing else would fetch what changed
+        // while the phone was away, or push the uploads that waited.
+        .onChange(of: isOffline) { wasOffline, nowOffline in
+            guard wasOffline, !nowOffline, hasLoadedOnce else { return }
             Task { await refresh() }
         }
         // Changing which folder is on screen is a different query, not a filter over what is
@@ -726,29 +736,39 @@ struct LibraryView: View {
     }
 
     private func isChanged(_ capture: CaptureSummary) -> Bool {
-        guard !isPreview, hasSeededSeenStates else { return false }
-        guard let tag = SeenCaptureStore.stateTag(for: capture) else { return false }
-        return seenStates[capture.id] != tag
+        guard !isPreview else { return false }
+        return newNotes.isChanged(NewNotesStore.snapshot(capture))
     }
 
+    /// Called when the lecture screen appears, however it was opened.
     private func markSeen(_ capture: CaptureSummary) {
-        guard !isPreview, let tag = SeenCaptureStore.stateTag(for: capture) else { return }
-        guard seenStates[capture.id] != tag else { return }
-        seenStates[capture.id] = tag
-        SeenCaptureStore.save(seenStates)
+        guard !isPreview else { return }
+        var next = newNotes
+        next.markSeen(NewNotesStore.snapshot(capture))
+        guard next != newNotes else { return }
+        newNotes = next
+        NewNotesStore.save(next)
     }
 
-    private func seedSeenStatesIfNeeded(from captures: [CaptureSummary]) {
-        guard !isPreview, !hasSeededSeenStates else { return }
-        var initial = seenStates
-        for capture in captures {
-            if let tag = SeenCaptureStore.stateTag(for: capture) {
-                initial[capture.id] = tag
+    private func observeNewNotes(_ captures: [CaptureSummary]) {
+        guard !isPreview else { return }
+        var next = newNotes
+        next.observe(captures.map(NewNotesStore.snapshot), now: Date())
+        guard next != newNotes else { return }
+        newNotes = next
+        NewNotesStore.save(next)
+    }
+
+    /// The server's last rows for `filter`, or the loaded page of All narrowed to it — never
+    /// another folder's rows.
+    private func cachedRows(for filter: FolderFilter) -> [CaptureSummary] {
+        serverRows.rows(for: filter, wider: .all) { capture, filter in
+            switch filter {
+            case .all: return true
+            case .unfiled: return capture.folderId == nil
+            case .folder(let id): return capture.folderId == id
             }
         }
-        seenStates = initial
-        hasSeededSeenStates = true
-        SeenCaptureStore.save(initial, seeded: true)
     }
 
     /// The Record pill, and what is happening on this phone after Stop.
@@ -885,8 +905,17 @@ struct LibraryView: View {
     /// that costs a model call per turn.
     private func reload(pushingQueue: Bool = false) async {
         guard !isPreview else { return }
+        // Every await below is a point where the user can change folders or another reload can
+        // start. Only the newest reload publishes, and it publishes for the filter it asked about.
+        let generation = reloadGate.begin()
+        let requested = filter
         isLoading = true
-        defer { isLoading = false; hasLoadedOnce = true }
+        defer {
+            if reloadGate.isCurrent(generation) {
+                isLoading = false
+                hasLoadedOnce = true
+            }
+        }
 
         // Outbox recordings carry their own `filing` choice from when Record was tapped, so each
         // folder view shows the local recordings filed into it rather than hiding them until sync.
@@ -894,7 +923,8 @@ struct LibraryView: View {
         // Read into a local and held, rather than assigned to state here. One reload, one change
         // to the rows — see `show(_:)`.
         let allPending = await CaptureCoordinator.shared.pendingUploads()
-        let pending = allPending.filter { Self.matches($0, filter: filter) }
+        guard reloadGate.isCurrent(generation) else { return }
+        let pending = allPending.filter { Self.matches($0, filter: requested) }
 
         // Re-read here rather than once at launch: the user can leave for Settings, download the
         // model and come back, and a button still saying "Get the speech model" over a model that
@@ -902,9 +932,11 @@ struct LibraryView: View {
         isSpeechModelReady = SpeechModelFiles.isDownloadedOnThisDevice
 
         // Skip network calls while offline so the OfflineBar speaks on its own instead of popping
-        // a blocking alert over it. Local outbox rows and speech-model state still refresh above.
+        // a blocking alert over it. Local outbox rows and speech-model state still refresh above,
+        // and the server half is this filter's own cached rows, not whatever was last on screen.
         guard !isOffline, let client = makeClient() else {
-            show(LibraryContents(waiting: pending, captures: contents.captures))
+            allWaiting = allPending
+            show(LibraryContents(waiting: pending, captures: cachedRows(for: requested)))
             return
         }
         do {
@@ -912,8 +944,20 @@ struct LibraryView: View {
             // the folder list to name what they are filed in, and the filter menu needs it to
             // offer anywhere to go.
             async let fetchedFolders = client.listFolders()
-            async let fetchedCaptures = client.listCaptures(in: filter)
+            async let fetchedCaptures = client.listCaptures(in: requested)
             let (loadedFolders, loadedCaptures) = try await (fetchedFolders, fetchedCaptures)
+
+            // A capture still `generating` means the server has queued work it has not finished,
+            // and nothing on the server side is scheduled to finish it — so this is the moment
+            // to push the queue. Matched positively rather than by exclusion: the server owns
+            // this vocabulary, and a status this build has never heard of should not start a
+            // loop that spends money. Before the staleness check: what the server said is true
+            // whichever reload is now current.
+            if pushingQueue, loadedCaptures.contains(where: { $0.status == "generating" }) {
+                NoteQueueNudger.shared.nudge()
+            }
+
+            guard reloadGate.isCurrent(generation) else { return }
 
             // The selected folder can be deleted from the sheet, or from another device. Its
             // recordings were *not* deleted — they are unfiled now — so falling back to All shows
@@ -923,7 +967,7 @@ struct LibraryView: View {
             // changing `filter` re-enters this function through `onChange`, so putting the dead
             // folder's listing on screen first would change the rows twice for one event. The
             // reload the filter change starts is the one that writes them.
-            if let id = filter.folderId, !loadedFolders.contains(where: { $0.id == id }) {
+            if let id = requested.folderId, !loadedFolders.contains(where: { $0.id == id }) {
                 folders = loadedFolders
                 filter = .all
                 return
@@ -934,23 +978,18 @@ struct LibraryView: View {
             // but keeping it in the same turn as the rows means there is one redraw rather than
             // two, and no window between them where a row names a folder the list no longer has.
             folders = loadedFolders
-            seedSeenStatesIfNeeded(from: loadedCaptures)
+            serverRows.store(loadedCaptures, for: requested)
+            observeNewNotes(loadedCaptures)
+            allWaiting = allPending
             show(LibraryContents(waiting: pending, captures: loadedCaptures))
-
-            // A capture still `generating` means the server has queued work it has not finished,
-            // and nothing on the server side is scheduled to finish it — so this is the moment
-            // to push the queue. Matched positively rather than by exclusion: the server owns
-            // this vocabulary, and a status this build has never heard of should not start a
-            // loop that spends money.
-            if pushingQueue, loadedCaptures.contains(where: { $0.status == "generating" }) {
-                NoteQueueNudger.shared.nudge()
-            }
         } catch {
-            // Deliberately keeps the captures already on screen: a failed refresh should leave
-            // what the user was reading rather than blanking a library. The outbox was read
-            // locally and did not fail, so that half is still worth showing.
-            show(LibraryContents(waiting: pending, captures: contents.captures))
-            if !(error is CancellationError) && !isOffline && !Self.isOfflineError(error) {
+            guard reloadGate.isCurrent(generation) else { return }
+            // Deliberately keeps this filter's rows from its last good load: a failed refresh
+            // should leave what the user was reading rather than blanking a library. The outbox
+            // was read locally and did not fail, so that half is still worth showing.
+            allWaiting = allPending
+            show(LibraryContents(waiting: pending, captures: cachedRows(for: requested)))
+            if !Self.isCancellation(error) && !isOffline && !Self.isOfflineError(error) {
                 self.error = Self.plainError(for: error, title: "Couldn’t update lectures")
             }
         }
@@ -1097,6 +1136,7 @@ struct LibraryView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.deleteCapture(id: capture.id)
+            serverRows.removeAll { $0.id == capture.id }
             show(contents.removingCapture(id: capture.id))
             await settle(after: .deleteCapture)
         } catch {
@@ -1310,19 +1350,32 @@ struct LibraryView: View {
         }
     }
 
+    /// Offline, whether the failure arrived as a `URLError`, wrapped in another error, or as
+    /// MurmurKit's `APIError.transport`, which keeps only the description. See `OfflineErrors`.
     private static func isOfflineError(_ error: Error) -> Bool {
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
-                return true
-            default:
-                return false
-            }
+        if case .transport(let detail)? = error as? APIError {
+            return OfflineErrors.isOffline(transportDetail: detail)
+        }
+        return OfflineErrors.isOffline(error)
+    }
+
+    /// A cancelled request is nobody's error, including one MurmurKit wrapped as transport.
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError { return urlError.code == .cancelled }
+        if case .transport(let detail)? = error as? APIError {
+            return detail == URLError(.cancelled).localizedDescription
         }
         return false
     }
 
     private static func plainError(for error: Error, title: String) -> LibraryError {
+        if isOfflineError(error) {
+            return LibraryError(
+                title: "You’re offline",
+                message: "Check your connection and try again."
+            )
+        }
         if let apiError = error as? APIError {
             switch apiError {
             case .unauthorized:
@@ -1357,19 +1410,11 @@ struct LibraryView: View {
                 )
             }
         }
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
-                return LibraryError(
-                    title: "You’re offline",
-                    message: "Check your connection and try again."
-                )
-            default:
-                return LibraryError(
-                    title: "Can’t reach Murmur",
-                    message: "Check your connection and try again."
-                )
-            }
+        if error is URLError {
+            return LibraryError(
+                title: "Can’t reach Murmur",
+                message: "Check your connection and try again."
+            )
         }
         return LibraryError(
             title: title,
@@ -1383,37 +1428,43 @@ private struct LibraryError: Equatable {
     let message: String
 }
 
-/// Tracks which settled lecture states have been opened so newly finished or failed notes show
-/// the 10pt "New" dot without lighting up every existing lecture on first launch.
-private enum SeenCaptureStore {
-    private static let statesKey = "murmur.library.seenCaptureStates"
-    private static let seededKey = "murmur.library.seenCaptureStatesSeeded"
+/// Where the "New" dot's `NewNotesTracker` is kept between launches, and how a capture maps onto
+/// it.
+private enum NewNotesStore {
+    private static let key = "murmur.library.newNotesTracker"
 
-    static func load() -> [String: String] {
-        UserDefaults.standard.dictionary(forKey: statesKey) as? [String: String] ?? [:]
+    static func load() -> NewNotesTracker {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let tracker = try? JSONDecoder().decode(NewNotesTracker.self, from: data)
+        else { return NewNotesTracker() }
+        return tracker
     }
 
-    static func isSeeded() -> Bool {
-        UserDefaults.standard.bool(forKey: seededKey)
+    static func save(_ tracker: NewNotesTracker) {
+        guard let data = try? JSONEncoder().encode(tracker) else { return }
+        UserDefaults.standard.set(data, forKey: key)
     }
 
-    static func save(_ states: [String: String], seeded: Bool? = nil) {
-        UserDefaults.standard.set(states, forKey: statesKey)
-        if let seeded {
-            UserDefaults.standard.set(seeded, forKey: seededKey)
-        }
+    static func snapshot(_ capture: CaptureSummary) -> NoteSnapshot {
+        NoteSnapshot(
+            id: capture.id,
+            startedAt: capture.startedAt,
+            settledState: settledState(capture),
+            summary: capture.noteSummary
+        )
     }
 
-    /// Nil while a lecture is still in progress; a stable tag once notes arrive or fail.
-    static func stateTag(for capture: CaptureSummary) -> String? {
+    /// Nil while the server is still working on it — including a regeneration, where the old
+    /// notes are readable but a new version is coming. A word once notes arrive or fail.
+    private static func settledState(_ capture: CaptureSummary) -> String? {
         if let failure = capture.noteFailure, !failure.isEmpty {
             return capture.hasNotes ? "newVersionFailed" : "notesFailed"
         }
-        if capture.hasNotes { return "ready" }
         switch capture.status {
-        case "transcript_only": return "transcriptOnly"
+        case "generating", "transcribing", "syncing": return nil
         case "failed": return "failed"
-        default: return nil
+        case "transcript_only": return capture.hasNotes ? "ready" : "transcriptOnly"
+        default: return capture.hasNotes ? "ready" : nil
         }
     }
 }
