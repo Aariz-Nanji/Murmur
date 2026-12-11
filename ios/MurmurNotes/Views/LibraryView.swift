@@ -21,7 +21,7 @@ struct LibraryView: View {
     /// How Action Button / Shortcuts commands reach `startRecording` and `finishRecording`.
     @State private var remoteLink = RecordingRemote.Link()
     @State private var isRecording = false
-    @State private var error: String?
+    @State private var error: LibraryError?
     /// What is being transcribed on this phone, and how far along. Design §4 requires progress be
     /// shown: transcription of a 90-minute lecture takes a couple of minutes even at ~50× real
     /// time, and a Stop button that appears to do nothing for that long reads as a crash.
@@ -40,6 +40,9 @@ struct LibraryView: View {
     /// row-removal animation aborts the process, and holding the two halves apart made that
     /// happen on an ordinary reload as well as on delete.
     @State private var contents = LibraryContents()
+    /// Every recording still on this phone, whatever folder is on screen. `contents.waiting` is
+    /// only the current filter's share; Search looks through all of them.
+    @State private var allWaiting: [QueuedCapture] = []
     @State private var isLoading = false
     /// Distinguishes "we have not looked yet" from "we looked and there is nothing", so a fresh
     /// launch does not flash an empty-library message before the first request returns.
@@ -71,6 +74,7 @@ struct LibraryView: View {
             _contents = State(initialValue: LibraryContents(
                 waiting: preview.waiting, captures: preview.captures
             ))
+            _allWaiting = State(initialValue: preview.waiting)
             _folders = State(initialValue: preview.folders)
             _hasLoadedOnce = State(initialValue: true)
             _filter = State(initialValue: preview.filter)
@@ -129,6 +133,13 @@ struct LibraryView: View {
     /// Whether the folders screen should open straight into its new-folder sheet. Only true on the
     /// one route that has already asked for a new folder; cleared when that screen closes.
     @State private var foldersOpenToCreate = false
+    /// Which lectures changed since they were last opened, backing the 10pt "New" dot. Shared, so
+    /// a lecture opened from Search clears its dot too. See `NewNotesTracker`.
+    private let newNotes = NewNotes.shared
+    /// Which reload may publish, and the server's last rows for each filter (shown when it
+    /// cannot be asked). One value, because a confirmed change has to correct the rows *and*
+    /// outdate the reloads in flight — see `LibraryLoads` and `settle(after:change:)`.
+    @State private var loads = LibraryLoads<FolderFilter, CaptureSummary>()
 
     /// Split into a screen and a stack of presentations, and not for tidiness: as one chain this
     /// exceeded the Swift type checker's budget outright — "unable to type-check this expression
@@ -207,7 +218,7 @@ struct LibraryView: View {
             SearchView(
                 folders: folders,
                 localCaptures: contents.captures,
-                waiting: contents.waiting,
+                waiting: allWaiting,
                 isOffline: isOffline,
                 loadAll: { await loadEverythingForSearch() }
             )
@@ -231,12 +242,12 @@ struct LibraryView: View {
         // it, and this is a stuck dialog rather than a dead process. A real defect, found
         // alongside, fixed on its own merits.
         .alert(
-            "Something went wrong",
+            error?.title ?? "Couldn’t finish that",
             isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })
         ) {
             Button("OK") { error = nil }
         } message: {
-            Text(error ?? "")
+            Text(error?.message ?? "")
         }
     }
 
@@ -269,14 +280,29 @@ struct LibraryView: View {
         // Every mutation in this file publishes through the same broadcaster and lands here,
         // which is why none of them needs its own refresh path. The loop stays impossible because
         // `reload()` mutates nothing, so it publishes nothing.
+        //
+        // The event is recorded as a change the moment it arrives, and the reload is not awaited
+        // here. Awaiting it kept the next event waiting behind a whole server round trip, and the
+        // reload in flight — which had asked before that event's change — published and cached
+        // its answer meanwhile. A reload already in flight re-reads by itself once the change is
+        // recorded (see `reload`), so a burst of events is still one reload.
         .task {
             guard !isPreview else { return }
             for await _ in await SyncActivity.shared.events() {
-                await reload()
+                loads.commit(.edited)
+                if !isLoading {
+                    Task { await reload() }
+                }
             }
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, hasLoadedOnce else { return }
+            Task { await refresh() }
+        }
+        // Back online: offline reloads skip the server, so nothing else would fetch what changed
+        // while the phone was away, or push the uploads that waited.
+        .onChange(of: isOffline) { wasOffline, nowOffline in
+            guard wasOffline, !nowOffline, hasLoadedOnce else { return }
             Task { await refresh() }
         }
         // Changing which folder is on screen is a different query, not a filter over what is
@@ -336,7 +362,9 @@ struct LibraryView: View {
                         .padding(.top, 14)
                 }
 
-                chipRow
+                if !folders.isEmpty {
+                    chipRow
+                }
 
                 if contents.isEmpty && hasLoadedOnce && !isLoading {
                     emptyState
@@ -383,8 +411,8 @@ struct LibraryView: View {
         .padding(.top, 14)
     }
 
-    /// "One lecture is still being written up." — `HomePaneText`, so the Mac and the phone say
-    /// the same sentence. In `faint` on charcoal (4.93:1).
+    /// "One lecture needs attention.", and nothing at all when nothing does. In `faint` on
+    /// charcoal (4.93:1).
     @ViewBuilder
     private var subtitle: some View {
         if let line = subtitleLine {
@@ -397,19 +425,25 @@ struct LibraryView: View {
         }
     }
 
+    /// Only when something needs the user: a failed lecture, or one the note queue cannot move.
+    /// Lectures on their way already say so on their own dashed cards, directly below, so a
+    /// "still being written up" line here would be the same news twice.
     private var subtitleLine: String? {
         guard hasLoadedOnce else { return nil }
-        // The phone's outbox counts too: a lecture still on this phone is still being written up.
-        let count = contents.waiting.count + HomePaneText.working(contents.captures).count
-        switch count {
-        case 0: return HomePaneText.headline(contents.captures)
-        case 1: return "One lecture is still being written up."
-        default:
-            // Spelled out to ten, as `HomePaneText.headline` does on the Mac.
-            let words = ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
-            let number = count <= 10 ? words[count - 2] : "\(count)"
-            return "\(number) lectures are still being written up."
+        let queueNote = NoteQueueStatus.shared.alert?.rowNote
+        let failedCount = contents.captures.filter {
+            CaptureBadge.of($0, queueNote: queueNote)?.mark == .attention
+        }.count
+        if failedCount > 0 {
+            if failedCount == 1 { return "One lecture needs attention." }
+            return "\(Self.spelledCount(failedCount)) lectures need attention."
         }
+        return nil
+    }
+
+    private static func spelledCount(_ count: Int) -> String {
+        let words = ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"]
+        return (2...10).contains(count) ? words[count - 2] : "\(count)"
     }
 
     /// Empty library: a dashed slot saying where the first lecture will come from and the four
@@ -452,10 +486,6 @@ struct LibraryView: View {
                         .murmurText(.captionMuted)
                         .foregroundStyle(theme.palette.inkSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    PastelButton(title: "Record into this folder", systemImage: "mic") {
-                        startRecording()
-                    }
-                    .padding(.top, 4)
                 }
             }
         }
@@ -573,7 +603,6 @@ struct LibraryView: View {
                         // A transcription pass is already running; a second tap would find every
                         // item already in flight and do nothing, which reads as a dead button.
                         .disabled(transcribingProgress != nil)
-                        .opacity(transcribingProgress != nil ? 0.5 : 1)
                 }
 
                 if !contents.waiting.isEmpty {
@@ -605,7 +634,8 @@ struct LibraryView: View {
             meta: [CardMetaText.stamp(for: item.payload.startedAt)
                 + " · " + CaptureCardText.duration(seconds: item.payload.durationSeconds)],
             tint: tint,
-            treatment: .of(item, transcribingNow: transcribingProgress != nil && item.needsTranscription),
+            treatment: .of(item, transcribingNow: transcribingProgress != nil
+                && TranscribingMatch.isActive(item.payload.clientId, active: transcription.status?.clientId)),
             size: .wide
         )
         .contextMenu {
@@ -624,10 +654,15 @@ struct LibraryView: View {
     @ViewBuilder
     private var gridSection: some View {
         let queueNote = NoteQueueStatus.shared.alert?.rowNote
+        let hasInProgress = !contents.waiting.isEmpty || contents.captures.contains {
+            CardTreatment.of($0, queueNote: queueNote).isInProgress
+        }
         let settled = contents.captures.filter {
             !CardTreatment.of($0, queueNote: queueNote).isInProgress
         }
-        let featured = CardTreatment.featuredIndex(in: settled)
+        // Never stack a second full-width card beneath an in-progress card: keep settled cards
+        // in the two-column grid so the coloured cards sit immediately above the fold.
+        let featured = hasInProgress ? nil : CardTreatment.featuredIndex(in: settled)
 
         if !settled.isEmpty {
             MasonryLayout(columns: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
@@ -663,7 +698,10 @@ struct LibraryView: View {
             folderName: filter.folderId == nil
                 ? (capture.folderId == nil ? "No folder" : folderName(capture.folderId))
                 : nil,
+            subject: folderSubject(capture.folderId),
             queueNote: queueNote,
+            isChanged: isChanged(capture),
+            onOpen: { markSeen(capture) },
             onRename: { beginRename(capture) },
             onMove: { moving = capture },
             onDelete: { deleting = capture }
@@ -691,13 +729,48 @@ struct LibraryView: View {
     private func finishTranscribing() async {
         // Already durable and already visible, whatever this says. See
         // `TranscriptionAttemptFailure` for why the message names the speech model.
-        if let message = await transcription.finishTranscribing() { self.error = message }
+        if let message = await transcription.finishTranscribing() {
+            self.error = LibraryError(title: "Transcription paused", message: message)
+        }
         await reload()
     }
 
     private func folderName(_ id: String?) -> String? {
         guard let id else { return nil }
         return folders.first { $0.id == id }?.name
+    }
+
+    private func folderSubject(_ id: String?) -> FolderSubject? {
+        guard let id else { return nil }
+        return folders.first { $0.id == id }?.subject
+    }
+
+    private func isChanged(_ capture: CaptureSummary) -> Bool {
+        guard !isPreview else { return false }
+        return newNotes.isChanged(capture)
+    }
+
+    /// Called when the lecture screen appears, however it was opened.
+    private func markSeen(_ capture: CaptureSummary) {
+        guard !isPreview else { return }
+        newNotes.markSeen(capture)
+    }
+
+    private func observeNewNotes(_ captures: [CaptureSummary]) {
+        guard !isPreview else { return }
+        newNotes.observe(captures)
+    }
+
+    /// The server's last rows for `filter`, or the loaded page of All narrowed to it — never
+    /// another folder's rows.
+    private func cachedRows(for filter: FolderFilter) -> [CaptureSummary] {
+        loads.rows(for: filter, wider: .all) { capture, filter in
+            switch filter {
+            case .all: return true
+            case .unfiled: return capture.folderId == nil
+            case .folder(let id): return capture.folderId == id
+            }
+        }
     }
 
     /// The Record pill, and what is happening on this phone after Stop.
@@ -708,8 +781,13 @@ struct LibraryView: View {
             Spacer(minLength: 0)
 
             // A stop that appears to do nothing for two minutes reads as a crash, so the work after
-            // Stop is shown — as its stage, in words, never as a percentage (user decision).
-            if transcribingProgress != nil {
+            // Stop is shown — as its stage, in words, never as a percentage (user decision). When a
+            // waiting card on screen is itself showing "transcribing" it carries this status on its
+            // own; a queued row that only needs uploading does not, so it must not hide it.
+            if transcribingProgress != nil, TranscribingMatch.showsNotice(
+                waiting: contents.waiting.map(\.payload.clientId),
+                active: transcription.status?.clientId
+            ) {
                 transcribingNotice
             }
 
@@ -831,28 +909,52 @@ struct LibraryView: View {
     /// that costs a model call per turn.
     private func reload(pushingQueue: Bool = false) async {
         guard !isPreview else { return }
+        var ticket = loads.begin(for: filter)
         isLoading = true
-        defer { isLoading = false; hasLoadedOnce = true }
+        await load(ticket, pushingQueue: pushingQueue)
+        // A change was confirmed (a move, delete, rename, upload…) after this reload asked, so
+        // `load` published nothing. This is still the reload the screen is waiting for, so it
+        // asks again; returning would leave the spinner up and the old rows with nothing in
+        // flight. One more round per change, so it ends when the changes do.
+        while loads.mustRestart(ticket, filter: filter) {
+            ticket = loads.begin(for: filter)
+            await load(ticket, pushingQueue: pushingQueue)
+        }
+        if loads.isNewest(ticket) {
+            isLoading = false
+            hasLoadedOnce = true
+        }
+    }
 
-        // A capture in the outbox is on this phone and the server has never heard of it, so it is
-        // unfiled by definition. It belongs in All and in Unfiled, and in no folder's view — a
-        // folder listing that quietly included it would be showing something the folder does not
-        // contain and cannot be made to contain until it syncs.
+    /// One attempt at a reload. Publishes only while `ticket` may: newest, for the filter on
+    /// screen, and begun after the last confirmed change.
+    private func load(
+        _ ticket: LibraryLoads<FolderFilter, CaptureSummary>.Ticket, pushingQueue: Bool
+    ) async {
+        // Every await below is a point where the user can change folders, another reload can
+        // start, or a change can be confirmed.
+        let requested = ticket.filter
+
+        // Outbox recordings carry their own `filing` choice from when Record was tapped, so each
+        // folder view shows the local recordings filed into it rather than hiding them until sync.
         //
-        // Read into a local and held, rather than assigned to state here. This used to be an
-        // assignment, and it was the half of the delete crash that fired every single time: a
-        // reload triggered while a row-removal animation was still running changed the rows once
-        // here and again, a network round trip later, when the captures came back. One reload,
-        // one change to the rows — see `show(_:)`.
-        let pending = filter.folderId == nil ? await CaptureCoordinator.shared.pendingUploads() : []
+        // Read into a local and held, rather than assigned to state here. One reload, one change
+        // to the rows — see `show(_:)`.
+        let allPending = await CaptureCoordinator.shared.pendingUploads()
+        guard loads.mayPublish(ticket, filter: filter) else { return }
+        let pending = allPending.filter { Self.matches($0, filter: requested) }
 
         // Re-read here rather than once at launch: the user can leave for Settings, download the
         // model and come back, and a button still saying "Get the speech model" over a model that
         // has arrived is the same class of stale as the copy this section had before.
         isSpeechModelReady = SpeechModelFiles.isDownloadedOnThisDevice
 
-        guard let client = makeClient() else {
-            show(LibraryContents(waiting: pending, captures: contents.captures))
+        // Skip network calls while offline so the OfflineBar speaks on its own instead of popping
+        // a blocking alert over it. Local outbox rows and speech-model state still refresh above,
+        // and the server half is this filter's own cached rows, not whatever was last on screen.
+        guard !isOffline, let client = makeClient() else {
+            allWaiting = allPending
+            show(LibraryContents(waiting: pending, captures: cachedRows(for: requested)))
             return
         }
         do {
@@ -860,8 +962,20 @@ struct LibraryView: View {
             // the folder list to name what they are filed in, and the filter menu needs it to
             // offer anywhere to go.
             async let fetchedFolders = client.listFolders()
-            async let fetchedCaptures = client.listCaptures(in: filter)
+            async let fetchedCaptures = client.listCaptures(in: requested)
             let (loadedFolders, loadedCaptures) = try await (fetchedFolders, fetchedCaptures)
+
+            // A capture still `generating` means the server has queued work it has not finished,
+            // and nothing on the server side is scheduled to finish it — so this is the moment
+            // to push the queue. Matched positively rather than by exclusion: the server owns
+            // this vocabulary, and a status this build has never heard of should not start a
+            // loop that spends money. Before the staleness check: what the server said is true
+            // whichever reload is now current.
+            if pushingQueue, loadedCaptures.contains(where: { $0.status == "generating" }) {
+                NoteQueueNudger.shared.nudge()
+            }
+
+            guard loads.mayPublish(ticket, filter: filter) else { return }
 
             // The selected folder can be deleted from the sheet, or from another device. Its
             // recordings were *not* deleted — they are unfiled now — so falling back to All shows
@@ -871,7 +985,7 @@ struct LibraryView: View {
             // changing `filter` re-enters this function through `onChange`, so putting the dead
             // folder's listing on screen first would change the rows twice for one event. The
             // reload the filter change starts is the one that writes them.
-            if let id = filter.folderId, !loadedFolders.contains(where: { $0.id == id }) {
+            if let id = requested.folderId, !loadedFolders.contains(where: { $0.id == id }) {
                 folders = loadedFolders
                 filter = .all
                 return
@@ -882,22 +996,20 @@ struct LibraryView: View {
             // but keeping it in the same turn as the rows means there is one redraw rather than
             // two, and no window between them where a row names a folder the list no longer has.
             folders = loadedFolders
+            loads.publish(loadedCaptures, for: ticket, filter: filter)
+            observeNewNotes(loadedCaptures)
+            allWaiting = allPending
             show(LibraryContents(waiting: pending, captures: loadedCaptures))
-
-            // A capture still `generating` means the server has queued work it has not finished,
-            // and nothing on the server side is scheduled to finish it — so this is the moment
-            // to push the queue. Matched positively rather than by exclusion: the server owns
-            // this vocabulary, and a status this build has never heard of should not start a
-            // loop that spends money.
-            if pushingQueue, loadedCaptures.contains(where: { $0.status == "generating" }) {
-                NoteQueueNudger.shared.nudge()
-            }
         } catch {
-            // Deliberately keeps the captures already on screen: a failed refresh should leave
-            // what the user was reading rather than blanking a library. The outbox was read
-            // locally and did not fail, so that half is still worth showing.
-            show(LibraryContents(waiting: pending, captures: contents.captures))
-            self.error = error.localizedDescription
+            guard loads.mayPublish(ticket, filter: filter) else { return }
+            // Deliberately keeps this filter's rows from its last good load: a failed refresh
+            // should leave what the user was reading rather than blanking a library. The outbox
+            // was read locally and did not fail, so that half is still worth showing.
+            allWaiting = allPending
+            show(LibraryContents(waiting: pending, captures: cachedRows(for: requested)))
+            if !Self.isCancellation(error) && !isOffline && !Self.isOfflineError(error) {
+                self.error = Self.plainError(for: error, title: "Couldn’t update lectures")
+            }
         }
     }
 
@@ -916,9 +1028,15 @@ struct LibraryView: View {
     /// A failure keeps the folders already loaded rather than emptying them. An empty folder list
     /// would take away the filter menu's contents and the "Move to folder" submenu over a network
     /// blip, which is a bigger lie than a count that is one out.
+    ///
+    /// An answer that a later change overtook is dropped: it was read before that change, and
+    /// the change's own re-read (this function again, or a reload) is the one to believe.
     private func reloadFolders() async {
         guard let client = makeClient() else { return }
-        folders = (try? await client.listFolders()) ?? folders
+        let mark = loads.changeMark
+        guard let loaded = try? await client.listFolders() else { return }
+        guard loads.isUnchanged(since: mark) else { return }
+        folders = loaded
     }
 
     /// Put new contents on screen — **the only place the rows change.**
@@ -942,7 +1060,17 @@ struct LibraryView: View {
     /// One place, driven by the table in `LibraryAction`, so the dangerous combination — putting
     /// the rows right locally *and* asking for them to be re-read — cannot be assembled by
     /// accident at a call site. That combination is what crashed the app.
-    private func settle(after action: LibraryAction) async {
+    ///
+    /// **Also the one place a confirmed change is recorded**, and it is recorded first, with no
+    /// `await` before it: `loads.commit` corrects the cached rows and outdates every reload
+    /// already in flight, so one that asked the server before the change cannot put its answer
+    /// back on screen or into the cache. Call this straight after the server confirms. `change`
+    /// is what the caller knows about the rows; the folder screens know only the action.
+    private func settle(
+        after action: LibraryAction,
+        change: LibraryLoads<FolderFilter, CaptureSummary>.Change? = nil
+    ) async {
+        loads.commit(change ?? Self.change(for: action))
         if action.refresh.rows {
             // Through the broadcaster rather than by calling `reload()` here, so that anything
             // else listening learns at the same moment. The subscriber below turns it into
@@ -952,6 +1080,18 @@ struct LibraryView: View {
         }
         if action.refresh.folders {
             await reloadFolders()
+        }
+    }
+
+    /// What an action does to the rows when the caller can say no more than which action it was.
+    private static func change(
+        for action: LibraryAction
+    ) -> LibraryLoads<FolderFilter, CaptureSummary>.Change {
+        switch action {
+        // Rows changed folder, and which rows is not known here.
+        case .deleteFolder, .fileCapture: return .refiledUnknownRows
+        // No row changed filter. `deleteCapture` always arrives with its own `.removed`.
+        case .renameCapture, .createFolder, .editFolder, .deleteCapture: return .edited
         }
     }
 
@@ -989,9 +1129,9 @@ struct LibraryView: View {
             // request carries no `folderId` key, and a rename that sent `folderId: null` would
             // unfile the recording it renamed with nothing on screen to say so.
             try await client.updateCapture(id: capture.id, CaptureUpdate.rename(to: wanted))
-            await settle(after: .renameCapture)
+            await settle(after: .renameCapture, change: .edited)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t rename lecture")
         }
     }
 
@@ -1011,9 +1151,18 @@ struct LibraryView: View {
         guard let client = makeClient() else { return }
         do {
             try await client.updateCapture(id: capture.id, CaptureUpdate.file(filing))
-            await settle(after: .fileCapture)
+            // Every cached filter that held the lecture before the move is now wrong about it.
+            // `.unchanged` never reaches here — `CaptureUpdate.file(_:)` refuses it.
+            let destination: FolderFilter = {
+                if case .folder(let id) = filing { return .folder(id) }
+                return .unfiled
+            }()
+            await settle(
+                after: .fileCapture,
+                change: .moved(where: { $0.id == capture.id }, to: destination, wider: .all)
+            )
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t move lecture")
         }
     }
 
@@ -1043,9 +1192,11 @@ struct LibraryView: View {
         do {
             try await client.deleteCapture(id: capture.id)
             show(contents.removingCapture(id: capture.id))
-            await settle(after: .deleteCapture)
+            // Drops the row from every cached filter, and makes a reload that still lists it ask
+            // again instead of bringing it back.
+            await settle(after: .deleteCapture, change: .removed(where: { $0.id == capture.id }))
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t delete lecture")
             // A delete that failed may have failed because the row was already gone. Looking
             // again is how the list stops offering a recording that is not there — and it is one
             // change to the rows, because nothing was removed locally on this path.
@@ -1130,7 +1281,7 @@ struct LibraryView: View {
         do {
             try recorder.start(type: .lecture)
         } catch {
-            self.error = error.localizedDescription
+            self.error = Self.plainError(for: error, title: "Couldn’t start recording")
             return
         }
 
@@ -1235,9 +1386,169 @@ struct LibraryView: View {
             if let message = await stop.value {
                 // The audio file is still on disk and the capture keeps its clientId, so this is
                 // recoverable rather than a lost lecture (design §4).
-                self.error = message
+                self.error = LibraryError(title: "Transcription paused", message: message)
             }
             await refresh()
+        }
+    }
+
+    private static func matches(_ item: QueuedCapture, filter: FolderFilter) -> Bool {
+        switch filter {
+        case .all:
+            return true
+        case .unfiled:
+            switch item.filing {
+            case .unfiled, .unchanged: return true
+            case .folder: return false
+            }
+        case .folder(let id):
+            return item.filing == .folder(id)
+        }
+    }
+
+    /// Offline, whether the failure arrived as a `URLError`, wrapped in another error, or as
+    /// MurmurKit's `APIError.transport`, which keeps only the description. See `OfflineErrors`.
+    private static func isOfflineError(_ error: Error) -> Bool {
+        if case .transport(let detail)? = error as? APIError {
+            return OfflineErrors.isOffline(transportDetail: detail)
+        }
+        return OfflineErrors.isOffline(error)
+    }
+
+    /// A cancelled request is nobody's error, including one MurmurKit wrapped as transport.
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError { return urlError.code == .cancelled }
+        if case .transport(let detail)? = error as? APIError {
+            return detail == URLError(.cancelled).localizedDescription
+        }
+        return false
+    }
+
+    private static func plainError(for error: Error, title: String) -> LibraryError {
+        if isOfflineError(error) {
+            return LibraryError(
+                title: "You’re offline",
+                message: "Check your connection and try again."
+            )
+        }
+        if let apiError = error as? APIError {
+            switch apiError {
+            case .unauthorized:
+                return LibraryError(
+                    title: "Reconnect this iPhone",
+                    message: "This iPhone isn’t authorised with Murmur. Connect it again in Settings."
+                )
+            case .forbidden:
+                return LibraryError(
+                    title: title,
+                    message: "Murmur didn’t accept that request. Check your connection in Settings."
+                )
+            case .transport:
+                return LibraryError(
+                    title: "Can’t reach Murmur",
+                    message: "Check your connection and pull to refresh."
+                )
+            case .server:
+                return LibraryError(
+                    title: "Can’t reach Murmur",
+                    message: "Murmur is having trouble right now. Try again in a moment."
+                )
+            case .notConfigured:
+                return LibraryError(
+                    title: title,
+                    message: "Murmur isn’t set up for that yet."
+                )
+            case .rejected:
+                return LibraryError(
+                    title: title,
+                    message: "Murmur couldn’t complete that request. Try again in a moment."
+                )
+            }
+        }
+        if error is URLError {
+            return LibraryError(
+                title: "Can’t reach Murmur",
+                message: "Check your connection and try again."
+            )
+        }
+        return LibraryError(
+            title: title,
+            message: "Try again in a moment."
+        )
+    }
+}
+
+private struct LibraryError: Equatable {
+    let title: String
+    let message: String
+}
+
+/// The app's one "New" dot state: a `NewNotesTracker` kept between launches.
+///
+/// Shared rather than Library state so any screen that opens a lecture can clear its dot. The
+/// Library clears it from `CaptureCard`; another screen that pushes `CaptureDetailView` needs
+/// only `.onAppear { NewNotes.shared.markSeen(capture) }` on it.
+@MainActor
+@Observable
+final class NewNotes {
+    static let shared = NewNotes()
+
+    private static let key = "murmur.library.newNotesTracker"
+    private var tracker: NewNotesTracker
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.key),
+           let saved = try? JSONDecoder().decode(NewNotesTracker.self, from: data) {
+            tracker = saved
+        } else {
+            tracker = NewNotesTracker()
+        }
+    }
+
+    func isChanged(_ capture: CaptureSummary) -> Bool {
+        tracker.isChanged(Self.snapshot(capture))
+    }
+
+    func markSeen(_ capture: CaptureSummary) {
+        var next = tracker
+        next.markSeen(Self.snapshot(capture))
+        commit(next)
+    }
+
+    func observe(_ captures: [CaptureSummary]) {
+        var next = tracker
+        next.observe(captures.map(Self.snapshot), now: Date())
+        commit(next)
+    }
+
+    private func commit(_ next: NewNotesTracker) {
+        guard next != tracker else { return }
+        tracker = next
+        guard let data = try? JSONEncoder().encode(next) else { return }
+        UserDefaults.standard.set(data, forKey: Self.key)
+    }
+
+    private static func snapshot(_ capture: CaptureSummary) -> NoteSnapshot {
+        NoteSnapshot(
+            id: capture.id,
+            startedAt: capture.startedAt,
+            settledState: settledState(capture),
+            summary: capture.noteSummary
+        )
+    }
+
+    /// Nil while the server is still working on it — including a regeneration, where the old
+    /// notes are readable but a new version is coming. A word once notes arrive or fail.
+    private static func settledState(_ capture: CaptureSummary) -> String? {
+        if let failure = capture.noteFailure, !failure.isEmpty {
+            return capture.hasNotes ? "newVersionFailed" : "notesFailed"
+        }
+        switch capture.status {
+        case "generating", "transcribing", "syncing": return nil
+        case "failed": return "failed"
+        case "transcript_only": return capture.hasNotes ? "ready" : "transcriptOnly"
+        default: return capture.hasNotes ? "ready" : nil
         }
     }
 }

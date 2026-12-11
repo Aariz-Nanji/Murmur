@@ -1,0 +1,353 @@
+import XCTest
+
+/// The Library's reload bookkeeping and its "New" dot. `LibraryLoadLogic.swift` is compiled
+/// straight into this bundle, as `RecordingToggle.swift` is: no host app, no MurmurKit, no SwiftUI.
+final class LibraryLoadLogicTests: XCTestCase {
+
+    private enum Filter: Hashable { case all, unfiled, folder(String) }
+    private struct Row: Equatable { let id: String; let folder: String? }
+
+    private func belongs(_ row: Row, _ filter: Filter) -> Bool {
+        switch filter {
+        case .all: return true
+        case .unfiled: return row.folder == nil
+        case .folder(let id): return row.folder == id
+        }
+    }
+
+    // MARK: - Reload generations (finding 1)
+
+    /// Physics is tapped, then Chemistry before Physics answers. Physics' answer must not be
+    /// published under the Chemistry chip.
+    func testAnOlderReloadIsNotCurrentOnceANewerOneHasBegun() {
+        var gate = ReloadGeneration()
+        let physics = gate.begin()
+        let chemistry = gate.begin()
+        XCTAssertFalse(gate.isCurrent(physics))
+        XCTAssertTrue(gate.isCurrent(chemistry))
+    }
+
+    /// The chip changes and its `onChange` reload has not started yet: the older reload is still
+    /// the newest, but it asked about another folder and must not publish under this one.
+    func testAReloadForAnotherFilterMayNotPublishEvenIfNewest() {
+        var gate = ReloadGeneration()
+        let physics = gate.begin(for: Filter.folder("physics"))
+        XCTAssertTrue(gate.mayPublish(physics, filter: .folder("physics")))
+        XCTAssertFalse(gate.mayPublish(physics, filter: .folder("chemistry")))
+    }
+
+    func testAnOlderReloadForTheSameFilterMayNotPublish() {
+        var gate = ReloadGeneration()
+        let first = gate.begin(for: Filter.all)
+        let second = gate.begin(for: Filter.all)
+        XCTAssertFalse(gate.mayPublish(first, filter: .all))
+        XCTAssertTrue(gate.mayPublish(second, filter: .all))
+    }
+
+    // MARK: - Which waiting row is being transcribed (review 1)
+
+    /// Two recordings wait for transcription; the pass is on the second. Only that card says
+    /// "transcribing", and the floating notice is hidden only because that card is on screen.
+    func testOnlyTheActiveRecordingIsTranscribing() {
+        let a = UUID(), b = UUID()
+        XCTAssertFalse(TranscribingMatch.isActive(a, active: b))
+        XCTAssertTrue(TranscribingMatch.isActive(b, active: b))
+        XCTAssertFalse(TranscribingMatch.isActive(a, active: nil))
+    }
+
+    /// A folder view shows a recording that also needs transcription, but the pass is on one filed
+    /// elsewhere: the progress notice must stay.
+    func testTheNoticeStaysWhenTheActiveRecordingIsNotOnScreen() {
+        let shown = UUID(), elsewhere = UUID()
+        XCTAssertTrue(TranscribingMatch.showsNotice(waiting: [shown], active: elsewhere))
+        XCTAssertFalse(TranscribingMatch.showsNotice(waiting: [shown, elsewhere], active: elsewhere))
+        // Progress before the first status arrives names no recording: keep the notice.
+        XCTAssertTrue(TranscribingMatch.showsNotice(waiting: [shown], active: nil))
+    }
+
+    // MARK: - Rows per filter (finding 1)
+
+    /// Offline after switching folders: the screen used to keep the previous folder's server rows.
+    func testOfflineFallbackNeverShowsAnotherFoldersRows() {
+        var cache = FilteredRowCache<Filter, Row>()
+        cache.store([Row(id: "p1", folder: "physics")], for: .folder("physics"))
+        let rows = cache.rows(for: .folder("chemistry"), wider: .all, belongs: belongs)
+        XCTAssertEqual(rows, [])
+    }
+
+    func testOfflineFallbackUsesTheFiltersOwnRowsFirst() {
+        var cache = FilteredRowCache<Filter, Row>()
+        cache.store([Row(id: "c1", folder: "chemistry")], for: .folder("chemistry"))
+        cache.store([Row(id: "p1", folder: "physics")], for: .all)
+        XCTAssertEqual(
+            cache.rows(for: .folder("chemistry"), wider: .all, belongs: belongs),
+            [Row(id: "c1", folder: "chemistry")]
+        )
+    }
+
+    func testOfflineFallbackNarrowsAllWhenTheFilterWasNeverLoaded() {
+        var cache = FilteredRowCache<Filter, Row>()
+        cache.store(
+            [Row(id: "p1", folder: "physics"), Row(id: "u1", folder: nil)],
+            for: .all
+        )
+        XCTAssertEqual(
+            cache.rows(for: .unfiled, wider: .all, belongs: belongs),
+            [Row(id: "u1", folder: nil)]
+        )
+    }
+
+    /// Moving p1 from Physics to Chemistry: no cached filter may still show it where it was.
+    func testAMoveLeavesNoPreMoveRowInAnyCachedFilter() {
+        var cache = FilteredRowCache<Filter, Row>()
+        let p1 = Row(id: "p1", folder: "physics"), p2 = Row(id: "p2", folder: "physics")
+        let c1 = Row(id: "c1", folder: "chemistry")
+        cache.store([p1, p2], for: .folder("physics"))
+        cache.store([c1], for: .folder("chemistry"))
+        cache.store([p1, p2, c1], for: .all)
+
+        cache.invalidateAfterMove(where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all)
+
+        XCTAssertEqual(cache.rows(for: .folder("physics"), wider: .all, belongs: belongs), [p2])
+        // Chemistry and All no longer hold the pre-move p1 (they reload; offline, nothing stale).
+        XCTAssertFalse(cache.rows(for: .folder("chemistry"), wider: .all, belongs: belongs).contains(p1))
+        XCTAssertFalse(cache.rows(for: .all, wider: .all, belongs: belongs).contains(p1))
+    }
+
+    // MARK: - Changes outdate reloads in flight (review 3)
+
+    private typealias Loads = LibraryLoads<Filter, Row>
+    private let p1 = Row(id: "p1", folder: "physics")
+    private let p2 = Row(id: "p2", folder: "physics")
+    private let c1 = Row(id: "c1", folder: "chemistry")
+
+    private func cached(_ loads: Loads, _ filter: Filter) -> [Row] {
+        loads.rows(for: filter, wider: .all, belongs: belongs)
+    }
+
+    /// The reviewer's race. Physics is reloading when p1's move to Chemistry is confirmed. The
+    /// reload's answer was read before the move; it must not come back on screen or into the
+    /// cache, where a failed refresh would find it.
+    func testAReloadBegunBeforeAMoveCannotPublishOrCacheAfterIt() {
+        var loads = Loads()
+        let first = loads.begin(for: .folder("physics"))
+        XCTAssertTrue(loads.publish([p1, p2], for: first, filter: .folder("physics")))
+
+        let preMove = loads.begin(for: .folder("physics"))
+        loads.commit(.moved(where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all))
+
+        XCTAssertFalse(loads.mayPublish(preMove, filter: .folder("physics")))
+        XCTAssertFalse(loads.publish([p1, p2], for: preMove, filter: .folder("physics")))
+        XCTAssertEqual(cached(loads, .folder("physics")), [p2])
+    }
+
+    /// The outdated reload is still the one the screen is waiting for, so it asks again. Dropping
+    /// it would leave the spinner up with nothing in flight.
+    func testAReloadOutdatedByAChangeRestartsUnlessSuperseded() {
+        var loads = Loads()
+        let preMove = loads.begin(for: .folder("physics"))
+        XCTAssertFalse(loads.mustRestart(preMove, filter: .folder("physics")))
+        loads.commit(.moved(where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all))
+        XCTAssertTrue(loads.mustRestart(preMove, filter: .folder("physics")))
+        // The chip moved on: that filter's own reload reads instead.
+        XCTAssertFalse(loads.mustRestart(preMove, filter: .all))
+
+        let again = loads.begin(for: .folder("physics"))
+        XCTAssertFalse(loads.mustRestart(preMove, filter: .folder("physics")))
+        XCTAssertTrue(loads.isNewest(again))
+        XCTAssertTrue(loads.publish([p2], for: again, filter: .folder("physics")))
+        XCTAssertFalse(loads.mustRestart(again, filter: .folder("physics")))
+    }
+
+    /// A delete is confirmed while a reload that still lists the lecture is on its way back.
+    func testAReloadBegunBeforeADeleteCannotBringTheRowBack() {
+        var loads = Loads()
+        let first = loads.begin(for: .all)
+        loads.publish([p1, p2, c1], for: first, filter: .all)
+
+        let preDelete = loads.begin(for: .all)
+        loads.commit(.removed(where: { $0.id == "p1" }))
+
+        XCTAssertFalse(loads.publish([p1, p2, c1], for: preDelete, filter: .all))
+        XCTAssertEqual(cached(loads, .all), [p2, c1])
+    }
+
+    /// A rename, new notes, an upload, a folder edit: the cache keeps its rows, but an answer
+    /// read before the change is not published over it.
+    func testAReloadBegunBeforeAnEditCannotPublishAfterIt() {
+        var loads = Loads()
+        let first = loads.begin(for: .all)
+        loads.publish([p1], for: first, filter: .all)
+
+        let preEdit = loads.begin(for: .all)
+        loads.commit(.edited)
+
+        XCTAssertFalse(loads.publish([p2], for: preEdit, filter: .all))
+        XCTAssertTrue(loads.mustRestart(preEdit, filter: .all))
+        XCTAssertEqual(cached(loads, .all), [p1])
+    }
+
+    /// Physics is deleted: its lectures are unfiled now, and nothing says which they were. No
+    /// cached filter can be trusted — Physics is gone, No folder lacks them, All files them in
+    /// a folder that does not exist.
+    func testDeletingAFolderLeavesNoCachedRowsAndOutdatesReloads() {
+        var loads = Loads()
+        for (filter, rows) in [(Filter.folder("physics"), [p1, p2]), (.unfiled, []), (.all, [p1, p2, c1])] {
+            let ticket = loads.begin(for: filter)
+            loads.publish(rows, for: ticket, filter: filter)
+        }
+
+        let preDelete = loads.begin(for: .all)
+        loads.commit(.refiledUnknownRows)
+
+        XCTAssertFalse(loads.publish([p1, p2, c1], for: preDelete, filter: .all))
+        XCTAssertEqual(cached(loads, .folder("physics")), [])
+        XCTAssertEqual(cached(loads, .unfiled), [])
+        XCTAssertEqual(cached(loads, .all), [])
+    }
+
+    /// The folder list read on its own after a delete: if another change is confirmed before it
+    /// answers, the answer predates that change and must not replace a newer list.
+    func testAFolderReadIsOutdatedByALaterChange() {
+        var loads = Loads()
+        let mark = loads.changeMark
+        XCTAssertTrue(loads.isUnchanged(since: mark))
+        loads.commit(.edited)
+        XCTAssertFalse(loads.isUnchanged(since: mark))
+        XCTAssertTrue(loads.isUnchanged(since: loads.changeMark))
+    }
+
+    /// Rows reach the cache only with a ticket that may publish: not an older reload's, and not
+    /// one for a filter the screen has left.
+    func testOnlyAPublishableTicketWritesTheCache() {
+        var loads = Loads()
+        let older = loads.begin(for: .all)
+        let newer = loads.begin(for: .all)
+        XCTAssertFalse(loads.publish([p1], for: older, filter: .all))
+        XCTAssertFalse(loads.publish([p1], for: newer, filter: .folder("chemistry")))
+        XCTAssertEqual(cached(loads, .all), [])
+        XCTAssertTrue(loads.publish([p2], for: newer, filter: .all))
+        XCTAssertEqual(cached(loads, .all), [p2])
+    }
+
+    // MARK: - Offline errors (finding 2)
+
+    func testAPlainURLErrorOfflineIsOffline() {
+        XCTAssertTrue(OfflineErrors.isOffline(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(OfflineErrors.isOffline(URLError(.networkConnectionLost)))
+        XCTAssertFalse(OfflineErrors.isOffline(URLError(.badServerResponse)))
+    }
+
+    /// An offline failure wrapped in another error, as URLSession and others nest them.
+    func testAnUnderlyingOfflineErrorIsOffline() {
+        let wrapped = NSError(
+            domain: "Wrapper", code: 1,
+            userInfo: [NSUnderlyingErrorKey: URLError(.notConnectedToInternet) as NSError]
+        )
+        XCTAssertTrue(OfflineErrors.isOffline(wrapped))
+    }
+
+    /// MurmurKit's `APIError.transport` keeps only `localizedDescription`. That is the text this
+    /// check has to recognise, or the alert pops over the Offline bar.
+    func testATransportDetailFromAnOfflineURLErrorIsOffline() {
+        let detail = URLError(.notConnectedToInternet).localizedDescription
+        XCTAssertTrue(OfflineErrors.isOffline(transportDetail: detail))
+        XCTAssertTrue(OfflineErrors.isOffline(
+            transportDetail: URLError(.dataNotAllowed).localizedDescription
+        ))
+        XCTAssertFalse(OfflineErrors.isOffline(transportDetail: "The server is on fire"))
+        XCTAssertFalse(OfflineErrors.isOffline(
+            transportDetail: URLError(.badServerResponse).localizedDescription
+        ))
+    }
+
+    // MARK: - The "New" dot (finding 4)
+
+    private let seedDay = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func note(
+        _ id: String, state: String?, summary: String? = "Summary",
+        startedHoursAfterSeed: Double = -24
+    ) -> NoteSnapshot {
+        NoteSnapshot(
+            id: id,
+            startedAt: seedDay.addingTimeInterval(startedHoursAfterSeed * 3600),
+            settledState: state,
+            summary: summary
+        )
+    }
+
+    private func seeded(_ notes: [NoteSnapshot]) -> NewNotesTracker {
+        var tracker = NewNotesTracker()
+        tracker.observe(notes, now: seedDay)
+        return tracker
+    }
+
+    func testLecturesAlreadyThereOnFirstLoadAreNotNew() {
+        let tracker = seeded([note("a", state: "ready")])
+        XCTAssertFalse(tracker.isChanged(note("a", state: "ready")))
+    }
+
+    /// The first load only sees one folder's page; a lecture from before then, seen later in All,
+    /// is not new.
+    func testAnOlderLectureFirstSeenLaterIsNotNew() {
+        var tracker = seeded([note("a", state: "ready")])
+        let older = note("b", state: "ready", startedHoursAfterSeed: -48)
+        tracker.observe([older], now: seedDay.addingTimeInterval(3600))
+        XCTAssertFalse(tracker.isChanged(older))
+    }
+
+    /// Recorded on the Mac and finished while the phone app was closed.
+    func testALectureStartedAfterSeedingAndAlreadyFinishedIsNew() {
+        var tracker = seeded([])
+        let fresh = note("c", state: "ready", startedHoursAfterSeed: 2)
+        tracker.observe([fresh], now: seedDay.addingTimeInterval(5 * 3600))
+        XCTAssertTrue(tracker.isChanged(fresh))
+    }
+
+    func testNotesArrivingAfterBeingSeenInProgressAreNew() {
+        var tracker = seeded([note("a", state: nil)])
+        tracker.observe([note("a", state: "ready")], now: seedDay)
+        XCTAssertTrue(tracker.isChanged(note("a", state: "ready")))
+    }
+
+    func testOpeningTheLectureClearsNew() {
+        var tracker = seeded([note("a", state: nil)])
+        tracker.observe([note("a", state: "ready")], now: seedDay)
+        tracker.markSeen(note("a", state: "ready"))
+        XCTAssertFalse(tracker.isChanged(note("a", state: "ready")))
+    }
+
+    /// ready → generating → ready again: the state word is the same both times, so a tag of the
+    /// state alone missed every regeneration.
+    func testAWatchedRegenerationIsNewAgain() {
+        var tracker = seeded([note("a", state: "ready")])
+        tracker.observe([note("a", state: nil)], now: seedDay)
+        tracker.observe([note("a", state: "ready")], now: seedDay)
+        XCTAssertTrue(tracker.isChanged(note("a", state: "ready")))
+    }
+
+    /// The whole regeneration happened between two loads; only the summary changed.
+    func testARegenerationMissedBetweenLoadsIsNewByItsSummary() {
+        var tracker = seeded([note("a", state: "ready", summary: "First")])
+        let second = note("a", state: "ready", summary: "Second")
+        tracker.observe([second], now: seedDay)
+        XCTAssertTrue(tracker.isChanged(second))
+    }
+
+    func testInProgressLecturesNeverShowNew() {
+        var tracker = seeded([])
+        let working = note("a", state: nil, startedHoursAfterSeed: 1)
+        tracker.observe([working], now: seedDay)
+        XCTAssertFalse(tracker.isChanged(working))
+    }
+
+    func testTheTrackerSurvivesARoundTrip() throws {
+        var tracker = seeded([note("a", state: nil)])
+        tracker.observe([note("a", state: "ready")], now: seedDay)
+        let data = try JSONEncoder().encode(tracker)
+        let restored = try JSONDecoder().decode(NewNotesTracker.self, from: data)
+        XCTAssertTrue(restored.isChanged(note("a", state: "ready")))
+        XCTAssertEqual(restored, tracker)
+    }
+}

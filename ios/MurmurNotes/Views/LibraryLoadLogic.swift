@@ -1,0 +1,338 @@
+import Foundation
+
+// The Library's reload bookkeeping and its "New" dot, as plain values.
+//
+// Foundation only — no SwiftUI, no MurmurKit — so `MurmurNotesTests` compiles this file straight
+// into its bundle (it has no host app) and `LibraryLoadLogicTests` checks it. `LibraryView` maps
+// its MurmurKit types onto these.
+
+// MARK: - Which reload is the current one
+
+/// Counts reloads so one that finishes after a newer one began is dropped rather than published.
+///
+/// A reload awaits the outbox and then the server. Tapping Physics and then Chemistry starts two;
+/// if Physics answers last, publishing it shows Physics' lectures under the Chemistry chip.
+struct ReloadGeneration: Equatable, Sendable {
+    private(set) var current = 0
+    /// How many changes to the library have been confirmed. A reload that began before the
+    /// latest one asked the server too early to be believed.
+    private(set) var changes = 0
+
+    mutating func begin() -> Int {
+        current += 1
+        return current
+    }
+
+    func isCurrent(_ generation: Int) -> Bool { generation == current }
+
+    /// A reload's claim to publish: its generation, the filter it asked about, and how many
+    /// changes had been confirmed when it began.
+    struct Ticket<Filter: Hashable>: Equatable {
+        let generation: Int
+        let filter: Filter
+        let changes: Int
+    }
+
+    mutating func begin<Filter: Hashable>(for filter: Filter) -> Ticket<Filter> {
+        Ticket(generation: begin(), filter: filter, changes: changes)
+    }
+
+    /// A change was confirmed: no reload already in flight may publish what it fetched.
+    mutating func noteChange() {
+        changes += 1
+    }
+
+    /// Newest, still about the filter on screen, *and* begun after the last confirmed change.
+    /// The chip can change before the reload its `onChange` starts has begun, so the generation
+    /// alone is not enough; and a move, delete or rename can be confirmed while an older answer
+    /// is still on its way back, so the filter is not enough either.
+    func mayPublish<Filter: Hashable>(_ ticket: Ticket<Filter>, filter: Filter) -> Bool {
+        isCurrent(ticket.generation) && ticket.filter == filter && ticket.changes == changes
+    }
+
+    /// The reload is still the one the screen is waiting for, but a change was confirmed after
+    /// it began: it must ask again rather than publish or give up. Giving up would leave nothing
+    /// in flight — the screen would keep its spinner and its old rows.
+    ///
+    /// False when a newer reload has begun or the filter has moved on: that reload (the filter's
+    /// `onChange` starts one) is the one that reads.
+    func mustRestart<Filter: Hashable>(_ ticket: Ticket<Filter>, filter: Filter) -> Bool {
+        isCurrent(ticket.generation) && ticket.filter == filter && ticket.changes != changes
+    }
+}
+
+// MARK: - Which waiting recording is being transcribed
+
+/// Matches the phone's transcription pass to the one recording it is working on, by client id.
+/// "Any waiting row that needs transcription" lit every such card and hid the progress notice
+/// behind cards the pass was not touching.
+enum TranscribingMatch {
+
+    static func isActive<ID: Equatable>(_ id: ID, active: ID?) -> Bool {
+        active == id
+    }
+
+    /// The floating notice shows unless the recording being transcribed has its own card on
+    /// screen, which says the same thing.
+    static func showsNotice<ID: Equatable>(waiting: [ID], active: ID?) -> Bool {
+        guard let active else { return true }
+        return !waiting.contains(active)
+    }
+}
+
+// MARK: - The server's rows, per filter
+
+/// The last rows the server gave for each filter, for when it cannot be asked (offline, or the
+/// request failed). Keeping "whatever was on screen" instead showed the previous folder's lectures
+/// under a newly chosen chip.
+struct FilteredRowCache<Filter: Hashable, Row> {
+    private var rows: [Filter: [Row]] = [:]
+
+    mutating func store(_ rows: [Row], for filter: Filter) {
+        self.rows[filter] = rows
+    }
+
+    /// Drop a row everywhere — after a delete, so an offline fallback cannot bring it back.
+    mutating func removeAll(where shouldRemove: (Row) -> Bool) {
+        for key in rows.keys {
+            rows[key]?.removeAll(where: shouldRemove)
+        }
+    }
+
+    /// After a move: every filter that is the destination or the wider listing is dropped (it
+    /// lacks the row, or holds it with its old folder) and the row is removed from every other
+    /// filter (the place it left). The reload that follows the move refills the one on screen.
+    mutating func invalidateAfterMove(where isRow: (Row) -> Bool, to destination: Filter, wider: Filter) {
+        for key in Array(rows.keys) {
+            if key == destination || key == wider {
+                rows[key] = nil
+            } else {
+                rows[key]?.removeAll(where: isRow)
+            }
+        }
+    }
+
+    /// Forget every filter — after a change that refiles rows this phone cannot name.
+    mutating func removeEverything() {
+        rows.removeAll()
+    }
+
+    /// The filter's own rows; failing that, the wider listing's rows that belong to it (only
+    /// the loaded page of them, but never another filter's); failing that, nothing.
+    func rows(
+        for filter: Filter,
+        wider: Filter,
+        belongs: (Row, Filter) -> Bool
+    ) -> [Row] {
+        if let own = rows[filter] { return own }
+        if filter != wider, let all = rows[wider] {
+            return all.filter { belongs($0, filter) }
+        }
+        return []
+    }
+}
+
+// MARK: - Reloads and the changes that outdate them, under one rule
+
+/// The Library's reload gate and its row cache, behind the two doors that keep them in step.
+///
+/// **A confirmed change goes through `commit`, and rows enter the cache through `publish`.**
+/// `commit` both corrects the cache and outdates every reload already in flight, so a reload
+/// that asked the server before a move, delete or rename cannot put its answer on screen or in
+/// the cache afterwards. Doing the two halves at separate call sites is how each was forgotten
+/// in turn: the cache was corrected after a move while the pre-move reload stayed free to
+/// publish, restoring the row and caching it again.
+struct LibraryLoads<Filter: Hashable, Row> {
+    typealias Ticket = ReloadGeneration.Ticket<Filter>
+
+    /// What the server has confirmed, in as much detail as the phone knows it.
+    enum Change {
+        /// A row is gone for good. It is dropped from every cached filter.
+        case removed(where: (Row) -> Bool)
+        /// A row changed folder. See `FilteredRowCache.invalidateAfterMove`.
+        case moved(where: (Row) -> Bool, to: Filter, wider: Filter)
+        /// Rows changed folder and the phone cannot say which (a folder was deleted and its
+        /// lectures became unfiled). Any cached filter may hold or lack them: all are dropped.
+        case refiledUnknownRows
+        /// Something a row or the folder list shows changed (a rename, new notes, an upload, a
+        /// folder made or edited) and no row changed filter. The cache keeps its rows — an
+        /// older title offline is better than an empty library — but no reload already in
+        /// flight may publish.
+        case edited
+    }
+
+    private var gate = ReloadGeneration()
+    private var cache = FilteredRowCache<Filter, Row>()
+
+    mutating func begin(for filter: Filter) -> Ticket {
+        gate.begin(for: filter)
+    }
+
+    /// Whether no newer reload has begun — the one that owns the loading indicator.
+    func isNewest(_ ticket: Ticket) -> Bool {
+        gate.isCurrent(ticket.generation)
+    }
+
+    func mayPublish(_ ticket: Ticket, filter: Filter) -> Bool {
+        gate.mayPublish(ticket, filter: filter)
+    }
+
+    func mustRestart(_ ticket: Ticket, filter: Filter) -> Bool {
+        gate.mustRestart(ticket, filter: filter)
+    }
+
+    /// The only way rows enter the cache: with a ticket that may still publish. Returns whether
+    /// they were taken.
+    @discardableResult
+    mutating func publish(_ rows: [Row], for ticket: Ticket, filter: Filter) -> Bool {
+        guard gate.mayPublish(ticket, filter: filter) else { return false }
+        cache.store(rows, for: ticket.filter)
+        return true
+    }
+
+    /// The only way a confirmed change is recorded.
+    mutating func commit(_ change: Change) {
+        // First and for every case: whatever is in flight asked before this change.
+        gate.noteChange()
+        switch change {
+        case .removed(let isRow):
+            cache.removeAll(where: isRow)
+        case .moved(let isRow, let destination, let wider):
+            cache.invalidateAfterMove(where: isRow, to: destination, wider: wider)
+        case .refiledUnknownRows:
+            cache.removeEverything()
+        case .edited:
+            break
+        }
+    }
+
+    /// A mark for a read that is not a reload (the folder list on its own): taken before
+    /// asking, checked with `isUnchanged(since:)` before using the answer.
+    var changeMark: Int { gate.changes }
+
+    func isUnchanged(since mark: Int) -> Bool {
+        gate.changes == mark
+    }
+
+    func rows(for filter: Filter, wider: Filter, belongs: (Row, Filter) -> Bool) -> [Row] {
+        cache.rows(for: filter, wider: wider, belongs: belongs)
+    }
+}
+
+// MARK: - Offline errors
+
+/// Whether a failure means "this phone has no network" — the Offline bar's job, never an alert.
+enum OfflineErrors {
+
+    static let codes: [URLError.Code] = [
+        .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed,
+        .internationalRoamingOff, .callIsActive,
+    ]
+
+    /// A `URLError`, or an `NSURLErrorDomain` error, or one wrapping either as its underlying
+    /// error.
+    static func isOffline(_ error: Error) -> Bool {
+        isOffline(error, depth: 0)
+    }
+
+    /// MurmurKit's `APIError.transport` keeps only the failure's `localizedDescription`, so the
+    /// code is matched by its text.
+    static func isOffline(transportDetail detail: String) -> Bool {
+        codes.contains { URLError($0).localizedDescription == detail }
+    }
+
+    private static func isOffline(_ error: Error, depth: Int) -> Bool {
+        if let urlError = error as? URLError { return codes.contains(urlError.code) }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain, codes.contains(URLError.Code(rawValue: ns.code)) {
+            return true
+        }
+        if depth < 4, let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isOffline(underlying, depth: depth + 1)
+        }
+        return false
+    }
+}
+
+// MARK: - The "New" dot
+
+/// What the "New" dot needs to know about one lecture.
+struct NoteSnapshot: Equatable, Sendable {
+    let id: String
+    let startedAt: Date
+    /// A word for the settled state ("ready", "notesFailed"…), or nil while it is in progress.
+    let settledState: String?
+    let summary: String?
+}
+
+/// Which lectures have changed since they were last opened.
+///
+/// A lecture's version is its settled state, how many times it has been seen go back into
+/// progress (a regeneration: ready → generating → ready says "ready" both times), and a hash of
+/// its summary (for a regeneration that happened entirely between two loads). The dot shows when
+/// the version differs from the one last opened.
+///
+/// A lecture never observed before is new only if it started after the tracker was first seeded;
+/// older ones are baselined as seen. The first load sees one folder's page at most, so lectures
+/// from before that turning up later must not all light up.
+struct NewNotesTracker: Codable, Equatable, Sendable {
+
+    private struct Record: Codable, Equatable, Sendable {
+        var seen: String?
+        var epoch: Int
+        var inFlight: Bool
+    }
+
+    private var seededAt: Date?
+    private var records: [String: Record] = [:]
+
+    mutating func observe(_ notes: [NoteSnapshot], now: Date) {
+        let seeding = seededAt == nil
+        if seeding { seededAt = now }
+        let baselineBefore = seededAt ?? now
+
+        for note in notes {
+            var record = records[note.id]
+            if note.settledState == nil {
+                if record == nil {
+                    record = Record(seen: nil, epoch: 0, inFlight: true)
+                } else if record?.inFlight == false {
+                    record?.epoch += 1
+                    record?.inFlight = true
+                }
+            } else if record == nil {
+                let isOld = seeding || note.startedAt <= baselineBefore
+                record = Record(seen: isOld ? Self.tag(note, epoch: 0) : nil, epoch: 0, inFlight: false)
+            } else {
+                record?.inFlight = false
+            }
+            records[note.id] = record
+        }
+    }
+
+    func isChanged(_ note: NoteSnapshot) -> Bool {
+        guard note.settledState != nil, let record = records[note.id] else { return false }
+        return record.seen != Self.tag(note, epoch: record.epoch)
+    }
+
+    mutating func markSeen(_ note: NoteSnapshot) {
+        guard note.settledState != nil, var record = records[note.id] else { return }
+        record.seen = Self.tag(note, epoch: record.epoch)
+        record.inFlight = false
+        records[note.id] = record
+    }
+
+    private static func tag(_ note: NoteSnapshot, epoch: Int) -> String {
+        "\(note.settledState ?? "")|\(epoch)|\(stableHash(note.summary ?? ""))"
+    }
+
+    /// FNV-1a. `hashValue` is seeded per launch, so it cannot be stored.
+    private static func stableHash(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return String(hash, radix: 16)
+    }
+}

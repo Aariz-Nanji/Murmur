@@ -23,9 +23,16 @@ struct CaptureCard: View {
     /// The folder this is filed in ("No folder" when unfiled), when the library is not already
     /// showing one folder's worth. Nil in a single-folder view, where it says nothing.
     let folderName: String?
+    /// The folder's subject, used for subject-specific progress wording ("Writing science notes…").
+    var subject: FolderSubject? = nil
     /// Why the note queue is not moving, when it is not moving for a reason a person can fix.
     let queueNote: String?
+    /// Notes arrived or failed since this lecture was last opened.
+    var isChanged = false
 
+    /// Called when the lecture screen this card opens appears — however it was opened (tap,
+    /// VoiceOver activate, keyboard), which a tap gesture on the card would not all catch.
+    var onOpen: () -> Void = {}
     let onRename: () -> Void
     /// Raise the move-to-folder sheet for this recording.
     let onMove: () -> Void
@@ -34,14 +41,17 @@ struct CaptureCard: View {
     var body: some View {
         NavigationLink {
             CaptureDetailView(summary: capture)
+                .onAppear { onOpen() }
         } label: {
             LectureCard(
                 title: capture.title,
                 meta: meta,
                 summary: capture.noteSummary,
                 tint: tint,
-                treatment: CardTreatment.of(capture, queueNote: queueNote),
-                size: size
+                treatment: CardTreatment.of(capture, queueNote: queueNote, subject: subject),
+                size: size,
+                isChanged: isChanged,
+                metaLineLimit: 1
             )
         }
         .buttonStyle(PressedFill())
@@ -64,14 +74,20 @@ struct CaptureCard: View {
         }
     }
 
-    /// "Today, 09:00", then "52 min · Physics": two lines on a grid card, where a half-width line
-    /// holding both would truncate, and one line on a wide card.
+    /// Wide cards carry "Today, 09:00 · 52 min · Physics" on one line; grid cards omit duration
+    /// and give the date and folder one line each. Every line truncates rather than wraps (see
+    /// `metaLineLimit`), so a long folder name cannot push a card to three lines.
     private var meta: [String] {
-        let stamp = CardMetaText.stamp(for: capture.startedAt)
-        let footer = CaptureCardText.footer(seconds: capture.durationSeconds, folderName: folderName)
-        let lines = [stamp, footer].filter { !$0.isEmpty }
-        // A wide card has the room for one line; a half-width one does not.
-        return size == .wide ? [lines.joined(separator: " · ")] : lines
+        let stamp = CardMetaText.libraryStamp(for: capture.startedAt)
+        if size == .wide {
+            let footer = CaptureCardText.footer(seconds: capture.durationSeconds, folderName: folderName)
+            let lines = [stamp, footer].filter { !$0.isEmpty }
+            return [lines.joined(separator: " · ")]
+        }
+        return [stamp, folderName].compactMap { line in
+            guard let line, !line.isEmpty else { return nil }
+            return line
+        }
     }
 }
 

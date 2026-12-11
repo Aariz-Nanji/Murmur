@@ -192,10 +192,10 @@ extension PageHeading where Trailing == EmptyView {
     }
 }
 
-/// A settings row: the title, a quiet value, and a chevron when it opens a page. 52pt minimum.
+/// A settings row: the title, a muted value, and a chevron when it opens a page. 52pt minimum.
 ///
-/// The value is `quiet` (#A3A3A3), which holds 5.86:1 on `raised` — never `faint`, which fails
-/// there (DESIGN.md › Text greys on charcoal).
+/// The value and chevron use `tertiary` (`inkMuted`, #B5B5B5), which holds 6.53:1 on `raised` and
+/// 5.46:1 on `control` when pressed — `quiet` (#A3A3A3) fails AA on `control` (4.44:1).
 struct SettingsRow: View {
 
     let title: String
@@ -236,7 +236,7 @@ struct SettingsRow: View {
                 if let value {
                     Text(value)
                         .murmurText(.row)
-                        .foregroundStyle(theme.palette.inkQuiet)
+                        .foregroundStyle(theme.palette.inkMuted)
                         .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -245,7 +245,7 @@ struct SettingsRow: View {
             if showsChevron {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(theme.palette.inkQuiet)
+                    .foregroundStyle(theme.palette.inkMuted)
                     .accessibilityHidden(true)
             }
         }
@@ -453,8 +453,10 @@ struct WideAccentButton: View {
     let action: () -> Void
 
     @Environment(\.murmurTheme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
+        let disabled = isDisabled || !isEnabled
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: systemImage)
@@ -466,16 +468,16 @@ struct WideAccentButton: View {
             }
             // Disabled is a `control` button with a `tertiary` label (5.46:1) rather than a faded
             // white one: still readable, plainly not the thing to press yet.
-            .foregroundStyle(isDisabled ? theme.palette.inkMuted : theme.palette.onAccent)
+            .foregroundStyle(disabled ? theme.palette.inkMuted : theme.palette.onAccent)
             .frame(maxWidth: .infinity)
             .frame(minHeight: PastelMetrics.primaryButtonHeight)
             .background(
                 RoundedRectangle(cornerRadius: PastelMetrics.controlRadius, style: .continuous)
-                    .fill(isDisabled ? theme.palette.control : theme.palette.accent)
+                    .fill(disabled ? theme.palette.control : theme.palette.accent)
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(PressedFill(dims: !isDisabled))
+        .buttonStyle(PressedFill(dims: !disabled))
         .disabled(isDisabled)
     }
 }

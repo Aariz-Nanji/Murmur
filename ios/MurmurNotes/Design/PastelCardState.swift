@@ -78,7 +78,11 @@ struct StageStrip: Equatable, Sendable {
 
     /// A lecture the server has. Nil when the card should be filled: notes ready, or a new
     /// version on its way with the old notes still readable.
-    static func of(_ capture: CaptureSummary, queueNote: String? = nil) -> StageStrip? {
+    static func of(
+        _ capture: CaptureSummary,
+        queueNote: String? = nil,
+        subject: FolderSubject? = nil
+    ) -> StageStrip? {
         let words = CaptureBadge.of(capture, queueNote: queueNote)?.label ?? capture.status
         if let failure = capture.noteFailure, !failure.isEmpty {
             return capture.hasNotes
@@ -92,8 +96,14 @@ struct StageStrip: Equatable, Sendable {
         case "syncing":
             return StageStrip(stages: [.done, .done, .current, .pending], words: words, needsAttention: false)
         case "generating":
+            let generatingWords: String = {
+                if queueNote == nil, let subject {
+                    return "Writing \(subject.displayName.lowercased()) notes…"
+                }
+                return words
+            }()
             return StageStrip(
-                stages: [.done, .done, .done, .current], words: words,
+                stages: [.done, .done, .done, .current], words: generatingWords,
                 needsAttention: queueNote != nil
             )
         case "transcript_only":
@@ -115,7 +125,11 @@ enum CardTreatment: Equatable, Sendable {
     /// `raised` card, 2pt solid pastel rim, dark chip. The transcript is inside.
     case rimmed(chip: String, showsAlertGlyph: Bool)
 
-    static func of(_ capture: CaptureSummary, queueNote: String? = nil) -> CardTreatment {
+    static func of(
+        _ capture: CaptureSummary,
+        queueNote: String? = nil,
+        subject: FolderSubject? = nil
+    ) -> CardTreatment {
         if let failure = capture.noteFailure, !failure.isEmpty {
             return capture.hasNotes
                 ? .filled(chip: "New version failed")
@@ -128,7 +142,9 @@ enum CardTreatment: Equatable, Sendable {
             default: break
             }
         }
-        if let strip = StageStrip.of(capture, queueNote: queueNote) { return .outline(strip) }
+        if let strip = StageStrip.of(capture, queueNote: queueNote, subject: subject) {
+            return .outline(strip)
+        }
         return .filled(chip: nil)
     }
 
@@ -159,8 +175,30 @@ enum CardTreatment: Equatable, Sendable {
 /// can change.
 enum CardMetaText {
 
-    static func stamp(for date: Date, now: Date = Date()) -> String {
-        let raw = CaptureCardText.stamp(for: date, now: now, style: .full)
+    /// Day and time wherever the day is one word ("Today, 09:00", "Yesterday, 14:00"). What
+    /// Search and the lecture screen show.
+    static func stamp(
+        for date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        sentenceCase(CaptureCardText.stamp(for: date, now: now, style: .full, calendar: calendar))
+    }
+
+    /// The Library card's shorter line: the time only for today ("Today, 09:00"), the day alone
+    /// otherwise ("Yesterday", "11 Nov"), so a half-width card's date never wraps.
+    static func libraryStamp(
+        for date: Date,
+        now: Date = Date(),
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> String {
+        let style: CaptureCardText.StampStyle = calendar.isDate(date, inSameDayAs: now)
+            ? .full
+            : .compact
+        return sentenceCase(CaptureCardText.stamp(for: date, now: now, style: style, calendar: calendar))
+    }
+
+    private static func sentenceCase(_ raw: String) -> String {
         let parts = raw.components(separatedBy: " · ")
         let day = parts[0].lowercased().localizedCapitalized
         guard parts.count > 1 else { return day }
