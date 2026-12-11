@@ -21,6 +21,41 @@ struct ReloadGeneration: Equatable, Sendable {
     }
 
     func isCurrent(_ generation: Int) -> Bool { generation == current }
+
+    /// A reload's claim to publish: its generation and the filter it asked about.
+    struct Ticket<Filter: Hashable>: Equatable {
+        let generation: Int
+        let filter: Filter
+    }
+
+    mutating func begin<Filter: Hashable>(for filter: Filter) -> Ticket<Filter> {
+        Ticket(generation: begin(), filter: filter)
+    }
+
+    /// Newest, *and* still about the filter on screen. The chip can change before the reload its
+    /// `onChange` starts has begun, so the generation alone is not enough.
+    func mayPublish<Filter: Hashable>(_ ticket: Ticket<Filter>, filter: Filter) -> Bool {
+        isCurrent(ticket.generation) && ticket.filter == filter
+    }
+}
+
+// MARK: - Which waiting recording is being transcribed
+
+/// Matches the phone's transcription pass to the one recording it is working on, by client id.
+/// "Any waiting row that needs transcription" lit every such card and hid the progress notice
+/// behind cards the pass was not touching.
+enum TranscribingMatch {
+
+    static func isActive<ID: Equatable>(_ id: ID, active: ID?) -> Bool {
+        active == id
+    }
+
+    /// The floating notice shows unless the recording being transcribed has its own card on
+    /// screen, which says the same thing.
+    static func showsNotice<ID: Equatable>(waiting: [ID], active: ID?) -> Bool {
+        guard let active else { return true }
+        return !waiting.contains(active)
+    }
 }
 
 // MARK: - The server's rows, per filter
@@ -39,6 +74,19 @@ struct FilteredRowCache<Filter: Hashable, Row> {
     mutating func removeAll(where shouldRemove: (Row) -> Bool) {
         for key in rows.keys {
             rows[key]?.removeAll(where: shouldRemove)
+        }
+    }
+
+    /// After a move: every filter that is the destination or the wider listing is dropped (it
+    /// lacks the row, or holds it with its old folder) and the row is removed from every other
+    /// filter (the place it left). The reload that follows the move refills the one on screen.
+    mutating func invalidateAfterMove(where isRow: (Row) -> Bool, to destination: Filter, wider: Filter) {
+        for key in Array(rows.keys) {
+            if key == destination || key == wider {
+                rows[key] = nil
+            } else {
+                rows[key]?.removeAll(where: isRow)
+            }
         }
     }
 

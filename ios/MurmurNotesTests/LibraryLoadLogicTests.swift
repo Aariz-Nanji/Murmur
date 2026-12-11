@@ -27,6 +27,44 @@ final class LibraryLoadLogicTests: XCTestCase {
         XCTAssertTrue(gate.isCurrent(chemistry))
     }
 
+    /// The chip changes and its `onChange` reload has not started yet: the older reload is still
+    /// the newest, but it asked about another folder and must not publish under this one.
+    func testAReloadForAnotherFilterMayNotPublishEvenIfNewest() {
+        var gate = ReloadGeneration()
+        let physics = gate.begin(for: Filter.folder("physics"))
+        XCTAssertTrue(gate.mayPublish(physics, filter: .folder("physics")))
+        XCTAssertFalse(gate.mayPublish(physics, filter: .folder("chemistry")))
+    }
+
+    func testAnOlderReloadForTheSameFilterMayNotPublish() {
+        var gate = ReloadGeneration()
+        let first = gate.begin(for: Filter.all)
+        let second = gate.begin(for: Filter.all)
+        XCTAssertFalse(gate.mayPublish(first, filter: .all))
+        XCTAssertTrue(gate.mayPublish(second, filter: .all))
+    }
+
+    // MARK: - Which waiting row is being transcribed (review 1)
+
+    /// Two recordings wait for transcription; the pass is on the second. Only that card says
+    /// "transcribing", and the floating notice is hidden only because that card is on screen.
+    func testOnlyTheActiveRecordingIsTranscribing() {
+        let a = UUID(), b = UUID()
+        XCTAssertFalse(TranscribingMatch.isActive(a, active: b))
+        XCTAssertTrue(TranscribingMatch.isActive(b, active: b))
+        XCTAssertFalse(TranscribingMatch.isActive(a, active: nil))
+    }
+
+    /// A folder view shows a recording that also needs transcription, but the pass is on one filed
+    /// elsewhere: the progress notice must stay.
+    func testTheNoticeStaysWhenTheActiveRecordingIsNotOnScreen() {
+        let shown = UUID(), elsewhere = UUID()
+        XCTAssertTrue(TranscribingMatch.showsNotice(waiting: [shown], active: elsewhere))
+        XCTAssertFalse(TranscribingMatch.showsNotice(waiting: [shown, elsewhere], active: elsewhere))
+        // Progress before the first status arrives names no recording: keep the notice.
+        XCTAssertTrue(TranscribingMatch.showsNotice(waiting: [shown], active: nil))
+    }
+
     // MARK: - Rows per filter (finding 1)
 
     /// Offline after switching folders: the screen used to keep the previous folder's server rows.
@@ -57,6 +95,23 @@ final class LibraryLoadLogicTests: XCTestCase {
             cache.rows(for: .unfiled, wider: .all, belongs: belongs),
             [Row(id: "u1", folder: nil)]
         )
+    }
+
+    /// Moving p1 from Physics to Chemistry: no cached filter may still show it where it was.
+    func testAMoveLeavesNoPreMoveRowInAnyCachedFilter() {
+        var cache = FilteredRowCache<Filter, Row>()
+        let p1 = Row(id: "p1", folder: "physics"), p2 = Row(id: "p2", folder: "physics")
+        let c1 = Row(id: "c1", folder: "chemistry")
+        cache.store([p1, p2], for: .folder("physics"))
+        cache.store([c1], for: .folder("chemistry"))
+        cache.store([p1, p2, c1], for: .all)
+
+        cache.invalidateAfterMove(where: { $0.id == "p1" }, to: .folder("chemistry"), wider: .all)
+
+        XCTAssertEqual(cache.rows(for: .folder("physics"), wider: .all, belongs: belongs), [p2])
+        // Chemistry and All no longer hold the pre-move p1 (they reload; offline, nothing stale).
+        XCTAssertFalse(cache.rows(for: .folder("chemistry"), wider: .all, belongs: belongs).contains(p1))
+        XCTAssertFalse(cache.rows(for: .all, wider: .all, belongs: belongs).contains(p1))
     }
 
     // MARK: - Offline errors (finding 2)
