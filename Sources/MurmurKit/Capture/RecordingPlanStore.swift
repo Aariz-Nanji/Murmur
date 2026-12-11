@@ -164,6 +164,26 @@ public final class RecordingPlanStore: @unchecked Sendable {
         return retire(clientId)
     }
 
+    /// Forget every plan, in memory and on disk: the phone signed out or enrolled, and a name or
+    /// folder chosen under one enrolment must not be applied to a recording under another.
+    ///
+    /// Plans only; audio and the outbox are not touched, so a recording from before is still
+    /// adopted, under the suggested name and no folder (never lost, never filed into the previous
+    /// account's folder). A plan file that cannot be removed or emptied is marked superseded,
+    /// which reads as no plan.
+    public func removeAll() {
+        lock.withLock {
+            let inMemory = Set(latest.keys)
+            latest = [:]
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+            let onDisk = names.compactMap { name -> UUID? in
+                guard name.hasSuffix(Self.suffix) else { return nil }
+                return UUID(uuidString: String(name.dropLast(Self.suffix.count)))
+            }
+            for id in inMemory.union(onDisk) { _ = retire(id) }
+        }
+    }
+
     /// Remove plans an earlier process left for recordings that have no audio.
     ///
     /// Decides nothing from a snapshot. For each plan file, under the lock `save` takes:

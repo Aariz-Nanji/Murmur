@@ -418,6 +418,32 @@ final class RecordingPlanStoreTests: XCTestCase {
         XCTAssertEqual(entry?.filing, .folder("f"))
     }
 
+    /// The account boundary (sign-out, enrolment) forgets every plan, in this process and on
+    /// disk. The audio is not touched: the recording is still adopted, under no plan, so it is
+    /// neither lost nor filed into the previous account's folder. Discard markers stay.
+    func testTheAccountBoundaryForgetsEveryPlanButNoRecording() async throws {
+        let (orphan, discarded) = orderedIds()
+        let store = RecordingPlanStore(directory: plansDirectory)
+        try store.save(CapturePlan(title: "Old account's name", filing: .folder("folder-old")), for: orphan)
+        _ = try writeAudio(for: orphan)
+        _ = try writeAudio(for: discarded)
+        try discards.mark(discarded)
+
+        store.removeAll()
+
+        XCTAssertNil(store.plan(for: orphan), "kept in memory across the boundary")
+        XCTAssertNil(RecordingPlanStore(directory: plansDirectory).plan(for: orphan), "kept on disk")
+        XCTAssertTrue(isMarked(discarded), "a discard marker must survive the account boundary")
+
+        let queue = makeQueue()
+        let adopted = await makeFinisher(queue, plans: RecordingPlanStore(directory: plansDirectory))
+            .adoptOrphans()
+        XCTAssertEqual(adopted, [orphan], "the recording was lost, or the discarded one came back")
+        let entry = await queue.pending().first
+        XCTAssertNotEqual(entry?.filing, .folder("folder-old"))
+        XCTAssertNotEqual(entry?.payload.title, "Old account's name")
+    }
+
     /// Plans that cannot be listed, or cannot be removed, are left alone without harm.
     func testPruningThatCannotListOrRemoveLeavesPlansAlone() throws {
         let id = UUID()
