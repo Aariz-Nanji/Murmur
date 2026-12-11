@@ -129,11 +129,12 @@ public struct LibraryWindow: View {
         .task { await drive.refresh() }
         .task { await refreshWaiting() }
         // The Mac's account or its Google Drive changed (in Settings, while this window stayed
-        // open): a folder sheet or export popover opened for the one before goes with it. The
-        // model dismisses `librarySheet` itself.
+        // open): a folder sheet or export popover opened for the one before goes with it, and so
+        // do the open lecture's Drive locations. The model dismisses `librarySheet` itself.
         .onChange(of: drive.accountGeneration) {
             folderSheet = nil
             showsSingleExport = false
+            model.driveAccountChanged()
         }
         .sheet(item: $drive.librarySheet) { which in
             DriveExportFlow(
